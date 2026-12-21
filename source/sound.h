@@ -57,6 +57,14 @@ void sound_play_extinguish(void);
 /* Starts decoding a mob kind's sounds in the background, so the first sound it makes is not delayed. */
 void sound_mob_prefetch(int mob_kind);
 void sound_play_player_hurt(void);
+int material_is_wood(int block);
+void sound_play_door(f32 x, f32 y, f32 z);
+void sound_play_levelup(int level);
+void sound_play_note(int instrument, int note, f32 x, f32 y, f32 z);
+void sound_play_cave(f32 x, f32 y, f32 z);
+/* Jukebox: plays one disc (0 to 11, the ITEM_RECORD_* order) in place of the background music, which resumes when it ends or is stopped. */
+void music_play_record(int index);
+void music_stop_record(void);
 void sound_play_fall(int big, int mob_kind, f32 x, f32 y, f32 z);
 void sound_play_mob(int mob_kind, MobSoundEvent event);
 /* The same from a place in the world: quieter with distance, panned to the listener, silent past 16 blocks. */

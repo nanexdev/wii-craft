@@ -85,6 +85,9 @@ MOB_VARIANT_CAP = 2
 # random.bow and random.bowhit, staged as numbered variants like the other sets.
 RANDOM_SOUNDS = [("explode1", "explode1"), ("explode2", "explode2"), ("explode3", "explode3"), ("explode4", "explode4"), ("bow", "bow1"), ("bowhit1", "bowhit1"), ("bowhit2", "bowhit2"), ("bowhit3", "bowhit3"), ("bowhit4", "bowhit4"), ("pop", "pop1"), ("orb", "orb1"), ("fizz", "fizz1"), ("fuse", "fuse1"), ("anvil_land", "anvil1"), ("eat1", "eat1"), ("eat2", "eat2"), ("eat3", "eat3"), ("burp", "burp1"), ("break", "break1"), ("chestopen", "chestopen1"), ("chestclosed", "chestclosed1"), ("drink", "drink1")]
 
+# The jukebox discs, in the order of the ITEM_RECORD_* items
+RECORDS = ["11", "13", "blocks", "cat", "chirp", "far", "mall", "mellohi", "stal", "strad", "wait", "ward"]
+
 SFX_RATE = 48000 # the Wii mixer runs at 48 kHz, and a clip at any other rate is resampled with audible aliasing on bright sounds
 SFX_QUALITY = 4
 MUSIC_RATE = 22050
@@ -132,6 +135,12 @@ def build_random_sound_jobs(objects):
 		jobs.append(("minecraft/sounds/damage/hit%d.ogg" % n, "sounds/random/hurt%d.ogg" % n, 1, SFX_QUALITY, SFX_RATE)) # game.player.hurt and game.neutral.hurt
 	jobs.append(("minecraft/sounds/damage/fallbig.ogg", "sounds/random/fallbig1.ogg", 1, SFX_QUALITY, SFX_RATE))
 	jobs.append(("minecraft/sounds/damage/fallsmall.ogg", "sounds/random/fallsmall1.ogg", 1, SFX_QUALITY, SFX_RATE))
+	for name in ("door_open", "door_close", "levelup"): # BlockDoor (level event 1003) and EntityPlayer.addExperienceLevel
+		jobs.append(("minecraft/sounds/random/%s.ogg" % name, "sounds/random/%s1.ogg" % name, 1, SFX_QUALITY, SFX_RATE))
+	for name in ("harp", "bd", "snare", "hat", "bassattack"): # the five note block instruments
+		jobs.append(("minecraft/sounds/note/%s.ogg" % name, "sounds/note/%s1.ogg" % name, 1, SFX_QUALITY, SFX_RATE))
+	for out_n, n in ((1, 1), (2, 4)): # ambient.cave.cave: two of the thirteen, as each costs decoded PCM
+		jobs.append(("minecraft/sounds/ambient/cave/cave%d.ogg" % n, "sounds/ambient/cave%d.ogg" % out_n, 1, SFX_QUALITY, SFX_RATE))
 	jobs.append(("minecraft/sounds/fire/fire.ogg", "sounds/random/fire1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.fire, played as a crackle
 	jobs.append(("minecraft/sounds/fire/ignite.ogg", "sounds/random/ignite1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.ignite, flint and steel
 	return jobs
@@ -160,6 +169,8 @@ def build_jobs(assets, objects, mobs_only=False):
 		jobs.append(("minecraft/sounds/music/game/%s.ogg" % track, "music/survival/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
 	for track in CREATIVE_TRACKS:
 		jobs.append(("minecraft/sounds/music/game/creative/%s.ogg" % track, "music/creative/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
+	for record in RECORDS:
+		jobs.append(("minecraft/sounds/records/%s.ogg" % record, "music/records/%s.ogg" % record, 2, MUSIC_QUALITY, MUSIC_RATE))
 	return jobs + build_mob_sound_jobs(assets, objects) + build_random_sound_jobs(objects)
 
 

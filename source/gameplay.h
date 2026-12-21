@@ -9,6 +9,7 @@ void respawn_player(void);
 int hurt_player(f32 amount); /* 1 when the hit counted: armour and resistance apply */
 extern int bed_set, bed_x, bed_y, bed_z; /* respawn point set by sleeping */
 void update_sleep(f32 dt);
+void jukebox_removed(int x, int y, int z, int data);
 f32 eating_ticks(void); /* ticks of the meal so far, 0 when not eating: drives the hand's bite animation */
 f32 sleep_fade(void); /* 0 to 1 black overlay while sleeping */
 int hurt_player_raw(f32 amount); /* the same for damage that ignores armour: falling, hunger, poison, drowning */

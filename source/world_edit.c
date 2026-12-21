@@ -1,6 +1,7 @@
 #include "world_edit.h"
 #include "blocks.h"
 #include "blockdata.h"
+#include "gameplay.h"
 #include "items.h"
 #include "lighting.h"
 #include "state.h"
@@ -29,6 +30,7 @@ static void write_block(int world_x, int y, int world_z, u8 block)
 	if (!chunk) return;
 	chunk_set_block(chunk, local_x, y, local_z, block);
 	/* a block that keeps data loses it when it becomes another kind; chests and furnaces spill their contents */
+	if (old == BLOCK_JUKEBOX && block != BLOCK_JUKEBOX) jukebox_removed(world_x, y, world_z, bdata_get(world_x, y, world_z));
 	if (old == BLOCK_BED && block != BLOCK_BED) {
 		/* a bed goes as a pair: the other half follows its partner */
 		int data = bdata_get(world_x, y, world_z), dir = data & 7, head = (data >> 3) & 1;

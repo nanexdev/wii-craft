@@ -2,6 +2,7 @@
 #include "blast.h"
 #include "blocks.h"
 #include "gameplay.h"
+#include "lighting.h"
 #include "menu.h"
 #include "world_edit.h"
 #include "particles.h"
@@ -258,8 +259,31 @@ static void lava_ignite(int x, int y, int z)
 }
 
 /* Samples random cells around the player, as Block.randomDisplayTick does, at the vanilla rate for each cell. Torches put out smoke and a flame. Fire crackles and smokes, and burns. Lava pops sparks and sometimes a sound, and lights fires. Water and lava over a ceiling-less floor drip. Flowing water may play a sound. ticks is the simulation ticks this frame. */
+/* World.func_147467_a: once in 300 to 900 seconds a dark, sky-less cell within 8 blocks of the player and more than 2 away sounds ambient.cave.cave. The countdown starts at a random share of 600 seconds and runs down tick by tick, then tries cells until one fits. */
+static void cave_ambience(f32 ticks)
+{
+	static f32 countdown = -1.0f;
+	int tries;
+	if (countdown < 0.0f) countdown = ambience_random() * 12000.0f;
+	if (countdown > 0.0f) {
+		countdown -= ticks;
+		return;
+	}
+	for (tries = 0; tries < 6; ++tries) {
+		int x = (int)floorf(player_x) + (int)(ambience_random() * 17.0f) - 8, y = (int)floorf(player_y) + (int)(ambience_random() * 17.0f) - 8, z = (int)floorf(player_z) + (int)(ambience_random() * 17.0f) - 8;
+		f32 dx = (f32)x + 0.5f - player_x, dy = (f32)y + 0.5f - player_y, dz = (f32)z + 0.5f - player_z;
+		if (y < 1 || y >= CHUNK_HEIGHT || block_at(x, y, z) != BLOCK_AIR) continue;
+		if (light_level_at(LIGHT_BLOCK, x, y, z) > (int)(ambience_random() * 8.0f) || light_level_at(LIGHT_SKY, x, y, z) > 0) continue;
+		if (dx * dx + dy * dy + dz * dz <= 4.0f) continue;
+		sound_play_cave((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+		countdown = 6000.0f + ambience_random() * 12000.0f;
+		return;
+	}
+}
+
 void update_ambience(f32 ticks)
 {
+	cave_ambience(ticks);
 	static f32 carry;
 	int i, samples;
 	int px = (int)floorf(player_x), py = (int)floorf(player_y), pz = (int)floorf(player_z);

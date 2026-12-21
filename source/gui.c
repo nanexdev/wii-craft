@@ -792,6 +792,7 @@ static const char *const splash_texts[] = {
 	"never gonna give you up",
 	"yes",
 	"please don't sue me"
+	"'insert inspirational quote'"
 
 	
 };

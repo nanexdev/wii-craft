@@ -60,6 +60,8 @@
 #define MUSIC_MENU 1
 #define MUSIC_SURVIVAL 2
 #define MUSIC_CREATIVE 3
+#define MUSIC_RECORD 4
+#define music_category() (music_wanted == MUSIC_RECORD ? SOUND_CATEGORY_RECORDS : SOUND_CATEGORY_MUSIC)
 
 /* Ogg Vorbis only. Raw PCM stalled on the SD card, so it is not supported. */
 static const char *const menu_music_files[] = {
@@ -174,10 +176,16 @@ static u32 sound_random(void)
 	return sound_rng;
 }
 
+void music_stop_record(void);
+
 /* Sets when the next track may start. Menu music waits MUSIC_GAP_MS. In-game music waits 10 to 20 minutes, as Minecraft does. */
 static void music_wait(void)
 {
 	u32 gap_ms = MUSIC_GAP_MS;
+	if (music_wanted == MUSIC_RECORD) { /* a disc plays once: the music before it comes back */
+		music_stop_record();
+		return;
+	}
 	if (music_wanted == MUSIC_SURVIVAL || music_wanted == MUSIC_CREATIVE) gap_ms = GAME_MUSIC_GAP_MIN_MS + sound_random() % GAME_MUSIC_GAP_RANGE_MS;
 	music_next_start = gettime() + millisecs_to_ticks(gap_ms);
 }
@@ -230,9 +238,9 @@ static void music_open_track(void)
 		return;
 	}
 	ASND_SetVoice(SOUND_MUSIC_VOICE, VOICE_STEREO_16BIT, (s32)music_rate, 0,
-		music_buffer[0], frames * 4, scaled_volume(MUSIC_VOLUME, SOUND_CATEGORY_MUSIC), scaled_volume(MUSIC_VOLUME, SOUND_CATEGORY_MUSIC), NULL);
+		music_buffer[0], frames * 4, scaled_volume(MUSIC_VOLUME, music_category()), scaled_volume(MUSIC_VOLUME, music_category()), NULL);
 	voice_base_volume[SOUND_MUSIC_VOICE] = MUSIC_VOLUME;
-	voice_category[SOUND_MUSIC_VOICE] = SOUND_CATEGORY_MUSIC;
+	voice_category[SOUND_MUSIC_VOICE] = music_category();
 	music_fill = 1;
 }
 
@@ -257,9 +265,9 @@ static void music_restart_voice(void)
 		return;
 	}
 	ASND_SetVoice(SOUND_MUSIC_VOICE, VOICE_STEREO_16BIT, (s32)music_rate, 0,
-		music_buffer[music_fill], frames * 4, scaled_volume(MUSIC_VOLUME, SOUND_CATEGORY_MUSIC), scaled_volume(MUSIC_VOLUME, SOUND_CATEGORY_MUSIC), NULL);
+		music_buffer[music_fill], frames * 4, scaled_volume(MUSIC_VOLUME, music_category()), scaled_volume(MUSIC_VOLUME, music_category()), NULL);
 	voice_base_volume[SOUND_MUSIC_VOICE] = MUSIC_VOLUME;
-	voice_category[SOUND_MUSIC_VOICE] = SOUND_CATEGORY_MUSIC;
+	voice_category[SOUND_MUSIC_VOICE] = music_category();
 	music_fill ^= 1;
 }
 
@@ -315,7 +323,7 @@ static SfxSet sfx_orb;
 static SfxSet sfx_fizz, sfx_fuse;
 static SfxSet sfx_fire;
 static SfxSet sfx_ignite;
-static SfxSet sfx_player_hurt, sfx_fall_big, sfx_fall_small, sfx_eat, sfx_burp, sfx_itembreak, sfx_chest_open, sfx_chest_close, sfx_drink;
+static SfxSet sfx_door_open, sfx_door_close, sfx_levelup, sfx_note[5], sfx_cave, sfx_player_hurt, sfx_fall_big, sfx_fall_small, sfx_eat, sfx_burp, sfx_itembreak, sfx_chest_open, sfx_chest_close, sfx_drink;
 /* Arrow clips from sounds/random/. random.bow is one file, random.bowhit has four variants. */
 static SfxSet sfx_bow;
 static SfxSet sfx_bowhit;
@@ -579,6 +587,15 @@ void sound_init(void)
 	sfx_load_set(&sfx_fire, "random", "fire");
 	sfx_load_set(&sfx_ignite, "random", "ignite");
 	sfx_load_set(&sfx_eat, "random", "eat");
+	sfx_load_set(&sfx_door_open, "random", "door_open");
+	sfx_load_set(&sfx_door_close, "random", "door_close");
+	sfx_load_set(&sfx_levelup, "random", "levelup");
+	sfx_load_set(&sfx_note[0], "note", "harp");
+	sfx_load_set(&sfx_note[1], "note", "bd");
+	sfx_load_set(&sfx_note[2], "note", "snare");
+	sfx_load_set(&sfx_note[3], "note", "hat");
+	sfx_load_set(&sfx_note[4], "note", "bassattack");
+	sfx_load_set(&sfx_cave, "ambient", "cave");
 	sfx_load_set(&sfx_player_hurt, "random", "hurt");
 	sfx_load_set(&sfx_fall_big, "random", "fallbig");
 	sfx_load_set(&sfx_fall_small, "random", "fallsmall");
@@ -729,6 +746,40 @@ void sound_play_extinguish(void)
 void sound_play_eat(void)
 {
 	sfx_play(SOUND_HIT_VOICE, sfx_pick(&sfx_eat), pitch_percent(1.0f + (sound_unit() - sound_unit()) * 0.2f), 50 + (int)(sound_unit() * 2.0f) * 50, SOUND_CATEGORY_PLAYERS);
+}
+
+/* Whether a block sounds like wood: planks, logs, fences, doors and the rest of what Material.wood covers. */
+int material_is_wood(int block) { return material_for_block(block) == MAT_WOOD; }
+
+/* A door opened or closed (level event 1003 of 1.7.10): open or close at random, half and half, volume 1, pitch 0.9 to 1, from the middle of the block. */
+void sound_play_door(f32 x, f32 y, f32 z)
+{
+	f32 gain, pan;
+	if (!mob_sound_mix(x, y, z, 1.0f, &gain, &pan)) return;
+	sfx_play_pan(SOUND_CLICK_VOICE, sfx_pick(sound_unit() < 0.5f ? &sfx_door_open : &sfx_door_close), pitch_percent(0.9f + sound_unit() * 0.1f), (int)(100.0f * gain), SOUND_CATEGORY_BLOCKS, pan);
+}
+
+/* EntityPlayer.addExperienceLevel: random.levelup at 0.75 of the share of level 30, pitch 1. */
+void sound_play_levelup(int level)
+{
+	f32 share = level > 30 ? 1.0f : (f32)level / 30.0f;
+	sfx_play(SOUND_BOWHIT_VOICE, sfx_pick(&sfx_levelup), 100, (int)(share * 75.0f), SOUND_CATEGORY_PLAYERS);
+}
+
+/* TileEntityNote.triggerNote: the instrument's clip at volume 3 (so it carries 48 blocks) and pitch 2 ^ ((note - 12) / 12). Instruments: 0 harp, 1 bass drum, 2 snare, 3 hat, 4 bass attack. */
+void sound_play_note(int instrument, int note, f32 x, f32 y, f32 z)
+{
+	f32 gain, pan;
+	if (instrument < 0 || instrument > 4 || !mob_sound_mix(x, y, z, 3.0f, &gain, &pan)) return;
+	sfx_play_pan(SOUND_BOW_VOICE, sfx_pick(&sfx_note[instrument]), pitch_percent(powf(2.0f, (f32)(note - 12) / 12.0f)), (int)(100.0f * gain), SOUND_CATEGORY_BLOCKS, pan);
+}
+
+/* World.func_147467_a: ambient.cave.cave at volume 0.7, pitch 0.8 to 1. */
+void sound_play_cave(f32 x, f32 y, f32 z)
+{
+	f32 gain, pan;
+	if (!mob_sound_mix(x, y, z, 0.7f, &gain, &pan)) return;
+	sfx_play_pan(SOUND_EXPLOSION_VOICE, sfx_pick(&sfx_cave), pitch_percent(0.8f + sound_unit() * 0.2f), (int)(70.0f * gain), SOUND_CATEGORY_AMBIENT, pan);
 }
 
 /* EntityPlayer.getHurtSound: game.player.hurt, one of the three hits at volume 1 and pitch 1 +- 0.2. */
@@ -1067,6 +1118,37 @@ static void music_request(int kind, const char *const *files, int count)
 	music_files = files;
 	music_file_count = count;
 	music_last_index = -1;
+}
+
+/* The jukebox: the disc replaces whatever music was wanted and plays once from the start, then that music comes back. */
+static const char *const record_names[12] = { "11", "13", "blocks", "cat", "chirp", "far", "mall", "mellohi", "stal", "strad", "wait", "ward" };
+static char record_path[96];
+static const char *record_files[1] = { record_path };
+static int music_before_record;
+
+void music_play_record(int index)
+{
+	if (index < 0 || index > 11) return;
+	if (music_wanted != MUSIC_RECORD) music_before_record = music_wanted;
+	music_halt();
+	snprintf(record_path, sizeof record_path, MUSIC_DIRECTORY "/records/%s.ogg", record_names[index]);
+	music_wanted = MUSIC_RECORD;
+	music_files = record_files;
+	music_file_count = 1;
+	music_last_index = -1;
+	music_next_start = 0;
+}
+
+void music_stop_record(void)
+{
+	int before = music_before_record;
+	if (music_wanted != MUSIC_RECORD) return;
+	music_halt();
+	music_wanted = MUSIC_NONE;
+	if (before == MUSIC_SURVIVAL) music_play_game(1);
+	else if (before == MUSIC_CREATIVE) music_play_game(0);
+	else if (before == MUSIC_MENU) music_play_menu();
+	if (before == MUSIC_SURVIVAL || before == MUSIC_CREATIVE) music_next_start = gettime() + millisecs_to_ticks(GAME_MUSIC_GAP_MIN_MS + sound_random() % GAME_MUSIC_GAP_RANGE_MS);
 }
 
 /* Requests menu music. Playback starts from sound_update(). */

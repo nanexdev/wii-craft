@@ -327,6 +327,31 @@ void spawn_entity_item(f32 x, f32 y, f32 z, int item, int count)
 	e->vz = entity_random() * 0.2f - 0.1f;
 }
 
+/* The level a total of experience points reaches: 2 level + 7 points to climb to the next below 16, 5 level - 38 below 31, 9 level - 158 after. */
+static int level_of(u32 total)
+{
+	int level = 0;
+	for (;;) {
+		u32 need = level < 16 ? (u32)(2 * level + 7) : level < 31 ? (u32)(5 * level - 38) : (u32)(9 * level - 158);
+		if (total < need) return level;
+		total -= need;
+		++level;
+	}
+}
+
+/* Experience gained. Every fifth level reached sounds random.levelup, at most once in 100 ticks (5 seconds), as EntityPlayer.addExperienceLevel does. */
+static void add_experience(u32 points)
+{
+	static u64 last_sound;
+	int before = level_of(experience), after;
+	experience += points;
+	after = level_of(experience);
+	if (after > before && after % 5 == 0 && (!last_sound || gettime() - last_sound > millisecs_to_ticks(5000))) {
+		sound_play_levelup(after);
+		last_sound = gettime();
+	}
+}
+
 /* A new orb: EntityXPOrb's constructor, twice the throw of an item. With no free slot the experience is granted at once. */
 void spawn_entity_xp(f32 x, f32 y, f32 z, int xp)
 {
@@ -334,7 +359,7 @@ void spawn_entity_xp(f32 x, f32 y, f32 z, int xp)
 	if (xp <= 0) return;
 	e = spawn_entity(ENTITY_XP, x, y, z);
 	if (!e) {
-		experience += (u32)xp;
+		add_experience((u32)xp);
 		return;
 	}
 	e->xp = (u32)xp;
@@ -709,7 +734,7 @@ static void collect_entity(Entity *e)
 {
 	int left, give;
 	if (entity_def(e->kind)->carry == CARRY_XP) {
-		experience += e->xp;
+		add_experience(e->xp);
 		e->active = 0;
 		sound_play_orb();
 		return;

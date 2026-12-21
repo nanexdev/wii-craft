@@ -76,6 +76,7 @@ static f32 place_delay;
 /* Opens or closes the door at x, y, z by flipping the open bit of both halves. */
 static void toggle_door(int x, int y, int z)
 {
+	sound_play_door((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
 	int block = block_at(x, y, z), base = door_base(block);
 	int other = (block - base) & 1 ? y - 1 : y + 1;
 	int partner = block_at(x, other, z);
@@ -207,6 +208,65 @@ static int equip_armor(void)
 }
 
 static f32 sleep_timer; /* seconds left of the sleep fade */
+
+/* The instrument under a note block, as TileEntityNote picks it from the material below: rock a bass drum, sand and gravel a snare, glass a hat, wood a bass, anything else a harp. 0 harp, 1 bass drum, 2 snare, 3 hat, 4 bass. */
+static int note_instrument(int below)
+{
+	const BlockDef *def = block_def(below);
+	switch (below) {
+	case BLOCK_SAND: case BLOCK_RED_SAND: case BLOCK_GRAVEL: case BLOCK_SOUL_SAND: return 2;
+	case BLOCK_GLOWSTONE: case BLOCK_REDSTONE_LAMP_OFF: case BLOCK_REDSTONE_LAMP_ON: return 3;
+	/* metal blocks are Material.iron, not rock */
+	case BLOCK_IRON_BLOCK: case BLOCK_GOLD_BLOCK: case BLOCK_DIAMOND_BLOCK: case BLOCK_EMERALD_BLOCK: case BLOCK_LAPIS_BLOCK: case BLOCK_REDSTONE_BLOCK: case BLOCK_MOB_SPAWNER: return 0;
+	default: break;
+	}
+	if (material_is_wood(below)) return 4;
+	if ((def->flags & BF_SOLID) && (def->flags & BF_TOOL)) return 1;
+	return 0;
+}
+
+/* TileEntityNote.triggerNote: sounds only with air above, and the note is kept per block. */
+static void play_note(int x, int y, int z)
+{
+	if (block_at(x, y + 1, z) != BLOCK_AIR) return;
+	sound_play_note(note_instrument(block_at(x, y - 1, z)), bdata_get(x, y, z), (f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+}
+
+static int jukebox_x, jukebox_y, jukebox_z, jukebox_on;
+
+/* The record of a jukebox leaves it: the disc pops out and its music stops if it was the one playing. Called when the block goes or the disc is taken out. */
+void jukebox_removed(int x, int y, int z, int data)
+{
+	if (data > 0) spawn_entity_item((f32)x + 0.5f, (f32)y + 1.0f, (f32)z + 0.5f, ITEM_RECORD_11 + data - 1, 1);
+	if (jukebox_on && jukebox_x == x && jukebox_y == y && jukebox_z == z) {
+		jukebox_on = 0;
+		music_stop_record();
+	}
+}
+
+/* Right click on a jukebox: with a disc inside it comes out, otherwise a disc in hand goes in and plays, with its title shown above the hotbar. Returns 1 when the press was used. */
+static int use_jukebox(int x, int y, int z)
+{
+	static const char *const titles[12] = { "C418 - 11", "C418 - 13", "C418 - blocks", "C418 - cat", "C418 - chirp", "C418 - far", "C418 - mall", "C418 - mellohi", "C418 - stal", "C418 - strad", "C418 - wait", "C418 - ward" };
+	int data = bdata_get(x, y, z), item = hand_item();
+	if (data > 0) {
+		bdata_set(x, y, z, 0);
+		jukebox_removed(x, y, z, data);
+		return 1;
+	}
+	if (item < ITEM_RECORD_11 || item > ITEM_RECORD_WARD) return 0;
+	bdata_set(x, y, z, (u8)(item - ITEM_RECORD_11 + 1));
+	if (survival_active) consume_hand_item();
+	music_play_record(item - ITEM_RECORD_11);
+	jukebox_on = 1; jukebox_x = x; jukebox_y = y; jukebox_z = z;
+	{
+		char text[40];
+		snprintf(text, sizeof text, "Now playing: %s", titles[item - ITEM_RECORD_11]);
+		show_status(text);
+	}
+	hand_swing();
+	return 1;
+}
 
 /* Right click on a bed: at night the player sleeps, the night is skipped and the bed becomes the respawn point. The screen fades to black, the time jumps at its darkest and the fade lifts. */
 static void use_bed(int x, int y, int z)
@@ -378,6 +438,16 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			if (pressed & IN_PLACE) use_bed(target_x, target_y, target_z);
 			return;
 		}
+		if (tb == BLOCK_NOTEBLOCK) {
+			if (pressed & IN_PLACE) {
+				/* BlockNote.onBlockActivated: one step up the two octaves, then it sounds */
+				bdata_set(target_x, target_y, target_z, (u8)((bdata_get(target_x, target_y, target_z) + 1) % 25));
+				play_note(target_x, target_y, target_z);
+				return;
+			}
+			if (pressed & IN_DESTROY) play_note(target_x, target_y, target_z); /* BlockNote.onBlockClicked */
+		}
+		if (tb == BLOCK_JUKEBOX && (pressed & IN_PLACE) && use_jukebox(target_x, target_y, target_z)) return;
 		if (tb == BLOCK_CRAFTING_TABLE || tb == BLOCK_FURNACE || tb == BLOCK_FURNACE_LIT || tb == BLOCK_CHEST) {
 			/* a block with a screen takes the press; a chest with a solid block on it stays shut */
 			if (pressed & IN_PLACE) {
