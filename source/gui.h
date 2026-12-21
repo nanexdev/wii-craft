@@ -1,0 +1,28 @@
+#pragma once
+#include "common.h"
+
+void draw_debug_overlay(void);
+void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 render_start, u64 wait_start, u64 gpu_done, u64 flip_done, u64 frame_end);
+void show_status(const char *message);
+void begin_gui(void);
+void end_gui(void);
+void gui_text_centered(const char *text, f32 center_x, f32 y, GXColor color);
+void add_slot(f32 x, f32 y, f32 w, f32 h, int row, int col, int kind, int action, int value, const char *label);
+int menu_current_index(void);
+void ensure_world_visible(void);
+void draw_slot_sprites(int current);
+void draw_slot_labels(int current);
+void draw_list_box(const MenuSlot *list);
+void draw_world_list(const MenuSlot *list);
+f32 panorama_ticks(void);
+void draw_panorama(void);
+void draw_dirt_background(void);
+void draw_logo(void);
+void draw_splash(void);
+void draw_controls_panel(void);
+void draw_title_footer(void);
+void draw_title_timing(const char *text, u32 row);
+void draw_loading_bar(f32 center_x, f32 y, f32 width, f32 fraction);
+void draw_hud(void);
+void draw_inventory_screen(void);
+void draw_status_message(void);

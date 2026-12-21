@@ -1,0 +1,52 @@
+#pragma once
+#include "common.h"
+
+int block_overlaps_player(int x, int y, int z);
+int block_for_placement(int item);
+extern int survival_active;
+extern int survival_peaceful;
+extern ItemStack inventory[INVENTORY_SLOTS];
+extern int hotbar_selection;
+extern int inventory_open;
+extern ItemStack held_stack;
+extern f32 health ;
+extern f32 food ;
+extern f32 exhaustion;
+extern f32 saturation; /* hunger buffer: exhaustion eats it before the food bar, not saved */
+extern f32 heal_timer;
+extern f32 starve_timer;
+extern f32 fall_peak;
+extern Entity entities[ENTITY_MAX];
+extern u32 experience;
+extern f32 break_progress;
+extern f32 break_total;
+extern int break_x, break_y, break_z;
+f32 block_hardness(int block);
+f32 block_break_seconds(int block);
+int hand_block(void);
+int hand_item(void);
+void hand_item_damage(int amount);
+extern ItemStack armor[4];
+int armor_points(void);
+f32 armor_absorb(f32 damage);
+int hand_spawn_egg(void);
+const ItemDef *item_def(int item);
+int is_block_item(int item);
+int item_stack_max(int item);
+void consume_hand_item(void);
+int inventory_give(int item, int count);
+int inventory_count(int item);
+int inventory_take(int item);
+void spawn_entity_item(f32 x, f32 y, f32 z, int item, int count);
+void spawn_entity_xp(f32 x, f32 y, f32 z, int xp);
+int random_between(int lo, int hi);
+int xp_round(int hundredths);
+void drop_all_items(void);
+const EntityDef *entity_def(int kind);
+void open_inventory(void);
+int inventory_cursor_slot(void);
+void close_inventory(void);
+void inventory_move(int dx, int dy);
+void inventory_click(void);
+void break_target_block(void);
+void update_entities(f32 ticks);

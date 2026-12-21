@@ -1,0 +1,308 @@
+/*
+ * Block and item table. One BLOCK_ENTRY per id, in enum order.
+ * common.h builds the Block enum from this file and blocks.c builds the BlockDef table from it.
+ *
+ * Adding a block or item: add one entry here. Add a new atlas tile in common.h and the Python atlas tools only if it needs one.
+ *
+ * Fields (see BlockDef in common.h). Unset fields are zero, so set .layer, .tint and .hardness on every entry:
+ *   .name         HUD name, for placeable blocks. Omit to show "?".
+ *   .flags        BF_* bits.
+ *   .layer        render layer for fluids, cross sprites and wall sprites. Opaque blocks keep the default.
+ *   .fluid        FLUID_* kind, for fluids.
+ *   .level        fluid amount, 8 for a source.
+ *   .tile         atlas tiles: top, side, bottom. Sprites use .tile[0] only.
+ *   .tint         TINT_* colour kind.
+ *   .tint_tile    tint atlas tile for face 0, and for the other faces. Used with .tint_faces.
+ *   .tint_faces   bit per face drawn in the tint layer (bit 0 top, bit 1 bottom, bits 2-5 sides).
+ *   .tint_opaque_faces  subset of .tint_faces with no alpha test; drawn in LAYER_TINT_OPAQUE (early Z).
+ *   .skip_opaque  bit per face not drawn in the opaque layer (same bit order).
+ *   .wall_side    side of a wall sprite: 0 west, 1 east, 2 north, 3 south.
+ *   .model, .model_count  box model (block_models.h), in 1/16 units. BF_COLLIDE makes its boxes solid for the player.
+ *   .height       top of the cell for targeting and collision of partial blocks, in block units.
+ *   .wall_variant on a wall item, the first wall variant id. Variants follow in W, E, N, S order.
+ *   .drop         block left behind when broken. Omit to drop itself.
+ *   .xp           experience orbs when broken.
+ *   .emission     block light emitted, 0 to 15.
+ *   .hardness     break time factor. -1 is unbreakable.
+ *
+ * Ordering rules the code relies on:
+ *   - Flow levels 1 to 7 follow their source. fluid_for_amount() adds the level to the source id.
+ *   - Wall variants follow their wall item in W, E, N, S order. wall_variant() adds the side to the item's first variant.
+ *   - A slab's top half follows its bottom item directly. shape_for_placement() adds 1 for the top half.
+ *   - Stair variants follow their item as facing * 2 + top, with facing W, E, N, S (the high side) and bottom before top.
+ *   - Door cells follow the oak door item as facing * 4 + open * 2 + upper, with facing W, E, N, S. Door variants drop the item.
+ */
+
+/* Solid blocks */
+BLOCK_ENTRY(AIR, BDEF(.flags = 0, .hardness = 0.0f))
+BLOCK_ENTRY(GRASS, BDEF(.name = "GRASS", .flags = BF_SOLID | BF_PLACEABLE, .tile = {DIRT_TILE, DIRT_TILE, DIRT_TILE}, .tint = TINT_GRASS, .tint_tile = {GRASS_TOP_TILE, GRASS_OVERLAY_TILE}, .tint_faces = 0x3D, .tint_opaque_faces = 0x01, .skip_opaque = 0x01, .drop = BLOCK_DIRT, .hardness = 0.6f))
+BLOCK_ENTRY(DIRT, BDEF(.name = "DIRT", .flags = BF_SOLID | BF_PLACEABLE, .tile = {DIRT_TILE, DIRT_TILE, DIRT_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(STONE, BDEF(.name = "STONE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STONE_TILE, STONE_TILE, STONE_TILE}, .hardness = 1.5f))
+BLOCK_ENTRY(SAND, BDEF(.name = "SAND", .flags = BF_SOLID | BF_PLACEABLE, .tile = {SAND_TILE, SAND_TILE, SAND_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(SNOWY_GRASS, BDEF(.name = "SNOWY", .flags = BF_SOLID | BF_PLACEABLE, .tile = {SNOW_TILE, GRASS_SIDE_SNOWED_TILE, DIRT_TILE}, .drop = BLOCK_DIRT, .hardness = 0.6f))
+BLOCK_ENTRY(COAL_ORE, BDEF(.name = "COAL", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {COAL_ORE_TILE, COAL_ORE_TILE, COAL_ORE_TILE}, .xp = 1, .hardness = 3.0f))
+BLOCK_ENTRY(IRON_ORE, BDEF(.name = "IRON", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {IRON_ORE_TILE, IRON_ORE_TILE, IRON_ORE_TILE}, .hardness = 3.0f))
+BLOCK_ENTRY(GOLD_ORE, BDEF(.name = "GOLD", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {GOLD_ORE_TILE, GOLD_ORE_TILE, GOLD_ORE_TILE}, .hardness = 3.0f))
+BLOCK_ENTRY(DIAMOND_ORE, BDEF(.name = "DIAMOND", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {DIAMOND_ORE_TILE, DIAMOND_ORE_TILE, DIAMOND_ORE_TILE}, .xp = 5, .hardness = 3.0f))
+BLOCK_ENTRY(REDSTONE_ORE, BDEF(.name = "REDSTONE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {REDSTONE_ORE_TILE, REDSTONE_ORE_TILE, REDSTONE_ORE_TILE}, .xp = 3, .hardness = 3.0f))
+BLOCK_ENTRY(LAPIS_ORE, BDEF(.name = "LAPIS", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {LAPIS_ORE_TILE, LAPIS_ORE_TILE, LAPIS_ORE_TILE}, .xp = 3, .hardness = 3.0f))
+BLOCK_ENTRY(LOG, BDEF(.name = "LOG", .flags = BF_SOLID | BF_PLACEABLE, .tile = {LOG_TOP_TILE, LOG_SIDE_TILE, LOG_TOP_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(LEAVES, BDEF(.name = "LEAVES", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {OAK_LEAVES_TILE, OAK_LEAVES_TILE, OAK_LEAVES_TILE}, .tint = TINT_FOLIAGE, .tint_tile = {OAK_LEAVES_TINT_TILE, OAK_LEAVES_TINT_TILE}, .tint_faces = 0x3F, .tint_opaque_faces = 0x3F, .skip_opaque = 0x3F, .hardness = 0.2f))
+BLOCK_ENTRY(BEDROCK, BDEF(.name = "BEDROCK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {BEDROCK_TILE, BEDROCK_TILE, BEDROCK_TILE}, .hardness = -1.0f))
+BLOCK_ENTRY(GRAVEL, BDEF(.name = "GRAVEL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {GRAVEL_TILE, GRAVEL_TILE, GRAVEL_TILE}, .hardness = 0.6f))
+BLOCK_ENTRY(CLAY, BDEF(.name = "CLAY", .flags = BF_SOLID | BF_PLACEABLE, .tile = {CLAY_TILE, CLAY_TILE, CLAY_TILE}, .hardness = 0.6f))
+BLOCK_ENTRY(SANDSTONE, BDEF(.name = "SANDSTONE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(RED_SAND, BDEF(.name = "REDSAND", .flags = BF_SOLID | BF_PLACEABLE, .tile = {RED_SAND_TILE, RED_SAND_TILE, RED_SAND_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(CACTUS, BDEF(.flags = BF_COLLIDE | BF_PLACEABLE, .tile = {CACTUS_TOP_TILE, CACTUS_SIDE_TILE, CACTUS_BOTTOM_TILE}, .model = cactus_model, .model_count = 1, .height = 1.0f, .hardness = 0.4f))
+BLOCK_ENTRY(PUMPKIN, BDEF(.name = "PUMPKIN", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PUMPKIN_TOP_TILE, PUMPKIN_SIDE_TILE, PUMPKIN_SIDE_TILE}, .hardness = 1.0f))
+BLOCK_ENTRY(MELON, BDEF(.name = "MELON", .flags = BF_SOLID | BF_PLACEABLE, .tile = {MELON_TOP_TILE, MELON_SIDE_TILE, MELON_TOP_TILE}, .hardness = 1.0f))
+BLOCK_ENTRY(ICE, BDEF(.name = "ICE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {ICE_TILE, ICE_TILE, ICE_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(PACKED_ICE, BDEF(.name = "PACKEDICE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {PACKED_ICE_TILE, PACKED_ICE_TILE, PACKED_ICE_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(SNOW, BDEF(.name = "SNOW", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {SNOW_TILE, SNOW_TILE, SNOW_TILE}, .hardness = 0.1f))
+BLOCK_ENTRY(PODZOL, BDEF(.name = "PODZOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PODZOL_TOP_TILE, PODZOL_SIDE_TILE, DIRT_TILE}, .drop = BLOCK_DIRT, .hardness = 0.5f))
+BLOCK_ENTRY(MYCELIUM, BDEF(.name = "MYCEL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {MYCELIUM_TOP_TILE, MYCELIUM_SIDE_TILE, DIRT_TILE}, .drop = BLOCK_DIRT, .hardness = 0.6f))
+BLOCK_ENTRY(COBBLESTONE, BDEF(.name = "COBBLE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(TERRACOTTA, BDEF(.name = "TERRA", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {TERRACOTTA_TILE, TERRACOTTA_TILE, TERRACOTTA_TILE}, .hardness = 1.25f))
+
+/* 1.7.10 solid blocks, in 1.7.10 id order. Cube faces only: blocks with a special face or a shape are not here yet. */
+BLOCK_ENTRY(OAK_PLANKS, BDEF(.name = "OAKPLANK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(SPRUCE_PLANKS, BDEF(.name = "SPRUCEPLANK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(BIRCH_PLANKS, BDEF(.name = "BIRCHPLANK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(JUNGLE_PLANKS, BDEF(.name = "JUNGLEPLANK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(ACACIA_PLANKS, BDEF(.name = "ACACIAPLANK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(DARK_OAK_PLANKS, BDEF(.name = "DARKOAKPLANK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(SPONGE, BDEF(.name = "SPONGE", .flags = BF_SOLID | BF_PLACEABLE, .tile = {SPONGE_TILE, SPONGE_TILE, SPONGE_TILE}, .hardness = 0.6f))
+BLOCK_ENTRY(LAPIS_BLOCK, BDEF(.name = "LAPISBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {LAPIS_BLOCK_TILE, LAPIS_BLOCK_TILE, LAPIS_BLOCK_TILE}, .hardness = 3.0f))
+BLOCK_ENTRY(SMOOTH_SANDSTONE, BDEF(.name = "SMOOTHSAND", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SMOOTH_TILE, SANDSTONE_BOTTOM_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(CARVED_SANDSTONE, BDEF(.name = "CARVEDSAND", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_CARVED_TILE, SANDSTONE_BOTTOM_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(NOTEBLOCK, BDEF(.name = "NOTEBLOCK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {NOTEBLOCK_TILE, NOTEBLOCK_TILE, NOTEBLOCK_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(WHITE_WOOL, BDEF(.name = "WHITEWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_WHITE_TILE, WOOL_WHITE_TILE, WOOL_WHITE_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(ORANGE_WOOL, BDEF(.name = "ORANGEWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_ORANGE_TILE, WOOL_ORANGE_TILE, WOOL_ORANGE_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(MAGENTA_WOOL, BDEF(.name = "MAGENTAWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_MAGENTA_TILE, WOOL_MAGENTA_TILE, WOOL_MAGENTA_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(LIGHT_BLUE_WOOL, BDEF(.name = "LTBLUEWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_LIGHT_BLUE_TILE, WOOL_LIGHT_BLUE_TILE, WOOL_LIGHT_BLUE_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(YELLOW_WOOL, BDEF(.name = "YELLOWWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_YELLOW_TILE, WOOL_YELLOW_TILE, WOOL_YELLOW_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(LIME_WOOL, BDEF(.name = "LIMEWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_LIME_TILE, WOOL_LIME_TILE, WOOL_LIME_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(PINK_WOOL, BDEF(.name = "PINKWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_PINK_TILE, WOOL_PINK_TILE, WOOL_PINK_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(GRAY_WOOL, BDEF(.name = "GRAYWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_GRAY_TILE, WOOL_GRAY_TILE, WOOL_GRAY_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(SILVER_WOOL, BDEF(.name = "SILVERWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_SILVER_TILE, WOOL_SILVER_TILE, WOOL_SILVER_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(CYAN_WOOL, BDEF(.name = "CYANWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_CYAN_TILE, WOOL_CYAN_TILE, WOOL_CYAN_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(PURPLE_WOOL, BDEF(.name = "PURPLEWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_PURPLE_TILE, WOOL_PURPLE_TILE, WOOL_PURPLE_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(BLUE_WOOL, BDEF(.name = "BLUEWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_BLUE_TILE, WOOL_BLUE_TILE, WOOL_BLUE_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(BROWN_WOOL, BDEF(.name = "BROWNWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_BROWN_TILE, WOOL_BROWN_TILE, WOOL_BROWN_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(GREEN_WOOL, BDEF(.name = "GREENWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_GREEN_TILE, WOOL_GREEN_TILE, WOOL_GREEN_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(RED_WOOL, BDEF(.name = "REDWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_RED_TILE, WOOL_RED_TILE, WOOL_RED_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(BLACK_WOOL, BDEF(.name = "BLACKWOOL", .flags = BF_SOLID | BF_PLACEABLE, .tile = {WOOL_BLACK_TILE, WOOL_BLACK_TILE, WOOL_BLACK_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(GOLD_BLOCK, BDEF(.name = "GOLDBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {GOLD_BLOCK_TILE, GOLD_BLOCK_TILE, GOLD_BLOCK_TILE}, .hardness = 3.0f))
+BLOCK_ENTRY(IRON_BLOCK, BDEF(.name = "IRONBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {IRON_BLOCK_TILE, IRON_BLOCK_TILE, IRON_BLOCK_TILE}, .hardness = 5.0f))
+BLOCK_ENTRY(BRICKS, BDEF(.name = "BRICKS", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(TNT, BDEF(.name = "TNT", .flags = BF_SOLID | BF_PLACEABLE, .tile = {TNT_TOP_TILE, TNT_SIDE_TILE, TNT_BOTTOM_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(BOOKSHELF, BDEF(.name = "BOOKSHELF", .flags = BF_SOLID | BF_PLACEABLE, .tile = {PLANKS_OAK_TILE, BOOKSHELF_TILE, PLANKS_OAK_TILE}, .hardness = 1.5f))
+BLOCK_ENTRY(MOSSY_COBBLESTONE, BDEF(.name = "MOSSYCOBBLE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {MOSSY_COBBLESTONE_TILE, MOSSY_COBBLESTONE_TILE, MOSSY_COBBLESTONE_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(OBSIDIAN, BDEF(.name = "OBSIDIAN", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {OBSIDIAN_TILE, OBSIDIAN_TILE, OBSIDIAN_TILE}, .hardness = 50.0f))
+BLOCK_ENTRY(MOB_SPAWNER, BDEF(.name = "SPAWNER", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {SPAWNER_TILE, SPAWNER_TILE, SPAWNER_TILE}, .hardness = 5.0f))
+BLOCK_ENTRY(DIAMOND_BLOCK, BDEF(.name = "DIAMONDBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {DIAMOND_BLOCK_TILE, DIAMOND_BLOCK_TILE, DIAMOND_BLOCK_TILE}, .hardness = 5.0f))
+BLOCK_ENTRY(JUKEBOX, BDEF(.name = "JUKEBOX", .flags = BF_SOLID | BF_PLACEABLE, .tile = {JUKEBOX_TOP_TILE, JUKEBOX_SIDE_TILE, JUKEBOX_SIDE_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(NETHERRACK, BDEF(.name = "NETHERRACK", .flags = BF_SOLID | BF_PLACEABLE, .tile = {NETHERRACK_TILE, NETHERRACK_TILE, NETHERRACK_TILE}, .hardness = 0.4f))
+BLOCK_ENTRY(SOUL_SAND, BDEF(.name = "SOULSAND", .flags = BF_SOLID | BF_PLACEABLE, .tile = {SOUL_SAND_TILE, SOUL_SAND_TILE, SOUL_SAND_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(GLOWSTONE, BDEF(.name = "GLOWSTONE", .flags = BF_SOLID | BF_PLACEABLE, .tile = {GLOWSTONE_TILE, GLOWSTONE_TILE, GLOWSTONE_TILE}, .emission = 15, .hardness = 0.3f))
+BLOCK_ENTRY(STONEBRICK, BDEF(.name = "STONEBRICK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STONEBRICK_TILE, STONEBRICK_TILE, STONEBRICK_TILE}, .hardness = 1.5f))
+BLOCK_ENTRY(MOSSY_STONEBRICK, BDEF(.name = "MOSSYBRICK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STONEBRICK_MOSSY_TILE, STONEBRICK_MOSSY_TILE, STONEBRICK_MOSSY_TILE}, .hardness = 1.5f))
+BLOCK_ENTRY(CRACKED_STONEBRICK, BDEF(.name = "CRACKBRICK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STONEBRICK_CRACKED_TILE, STONEBRICK_CRACKED_TILE, STONEBRICK_CRACKED_TILE}, .hardness = 1.5f))
+BLOCK_ENTRY(CARVED_STONEBRICK, BDEF(.name = "CARVEDBRICK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STONEBRICK_CARVED_TILE, STONEBRICK_CARVED_TILE, STONEBRICK_CARVED_TILE}, .hardness = 1.5f))
+BLOCK_ENTRY(NETHER_BRICK, BDEF(.name = "NETHERBRICK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {NETHER_BRICK_TILE, NETHER_BRICK_TILE, NETHER_BRICK_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(END_STONE, BDEF(.name = "ENDSTONE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {END_STONE_TILE, END_STONE_TILE, END_STONE_TILE}, .hardness = 3.0f))
+BLOCK_ENTRY(REDSTONE_LAMP_OFF, BDEF(.name = "LAMP", .flags = BF_SOLID | BF_PLACEABLE, .tile = {REDSTONE_LAMP_OFF_TILE, REDSTONE_LAMP_OFF_TILE, REDSTONE_LAMP_OFF_TILE}, .hardness = 0.3f))
+BLOCK_ENTRY(REDSTONE_LAMP_ON, BDEF(.flags = BF_SOLID, .tile = {REDSTONE_LAMP_ON_TILE, REDSTONE_LAMP_ON_TILE, REDSTONE_LAMP_ON_TILE}, .emission = 15, .drop = BLOCK_REDSTONE_LAMP_OFF, .hardness = 0.3f))
+BLOCK_ENTRY(EMERALD_ORE, BDEF(.name = "EMERALDORE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {EMERALD_ORE_TILE, EMERALD_ORE_TILE, EMERALD_ORE_TILE}, .xp = 3, .hardness = 3.0f))
+BLOCK_ENTRY(EMERALD_BLOCK, BDEF(.name = "EMERALDBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {EMERALD_BLOCK_TILE, EMERALD_BLOCK_TILE, EMERALD_BLOCK_TILE}, .hardness = 5.0f))
+BLOCK_ENTRY(REDSTONE_BLOCK, BDEF(.name = "REDSTONEBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {REDSTONE_BLOCK_TILE, REDSTONE_BLOCK_TILE, REDSTONE_BLOCK_TILE}, .hardness = 5.0f))
+BLOCK_ENTRY(QUARTZ_ORE, BDEF(.name = "QUARTZORE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {QUARTZ_ORE_TILE, QUARTZ_ORE_TILE, QUARTZ_ORE_TILE}, .xp = 2, .hardness = 3.0f))
+BLOCK_ENTRY(QUARTZ_BLOCK, BDEF(.name = "QUARTZBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_BOTTOM_TILE}, .hardness = 0.8f))
+BLOCK_ENTRY(WHITE_CLAY, BDEF(.name = "WHITECLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_WHITE_TILE, STAINED_CLAY_WHITE_TILE, STAINED_CLAY_WHITE_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(ORANGE_CLAY, BDEF(.name = "ORANGECLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_ORANGE_TILE, STAINED_CLAY_ORANGE_TILE, STAINED_CLAY_ORANGE_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(MAGENTA_CLAY, BDEF(.name = "MAGENTACLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_MAGENTA_TILE, STAINED_CLAY_MAGENTA_TILE, STAINED_CLAY_MAGENTA_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(LIGHT_BLUE_CLAY, BDEF(.name = "LTBLUECLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_LIGHT_BLUE_TILE, STAINED_CLAY_LIGHT_BLUE_TILE, STAINED_CLAY_LIGHT_BLUE_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(YELLOW_CLAY, BDEF(.name = "YELLOWCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_YELLOW_TILE, STAINED_CLAY_YELLOW_TILE, STAINED_CLAY_YELLOW_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(LIME_CLAY, BDEF(.name = "LIMECLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_LIME_TILE, STAINED_CLAY_LIME_TILE, STAINED_CLAY_LIME_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(PINK_CLAY, BDEF(.name = "PINKCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_PINK_TILE, STAINED_CLAY_PINK_TILE, STAINED_CLAY_PINK_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(GRAY_CLAY, BDEF(.name = "GRAYCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_GRAY_TILE, STAINED_CLAY_GRAY_TILE, STAINED_CLAY_GRAY_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(SILVER_CLAY, BDEF(.name = "SILVERCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_SILVER_TILE, STAINED_CLAY_SILVER_TILE, STAINED_CLAY_SILVER_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(CYAN_CLAY, BDEF(.name = "CYANCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_CYAN_TILE, STAINED_CLAY_CYAN_TILE, STAINED_CLAY_CYAN_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(PURPLE_CLAY, BDEF(.name = "PURPLECLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_PURPLE_TILE, STAINED_CLAY_PURPLE_TILE, STAINED_CLAY_PURPLE_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(BLUE_CLAY, BDEF(.name = "BLUECLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_BLUE_TILE, STAINED_CLAY_BLUE_TILE, STAINED_CLAY_BLUE_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(BROWN_CLAY, BDEF(.name = "BROWNCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_BROWN_TILE, STAINED_CLAY_BROWN_TILE, STAINED_CLAY_BROWN_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(GREEN_CLAY, BDEF(.name = "GREENCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_GREEN_TILE, STAINED_CLAY_GREEN_TILE, STAINED_CLAY_GREEN_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(RED_CLAY, BDEF(.name = "REDCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_RED_TILE, STAINED_CLAY_RED_TILE, STAINED_CLAY_RED_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(BLACK_CLAY, BDEF(.name = "BLACKCLAY", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {STAINED_CLAY_BLACK_TILE, STAINED_CLAY_BLACK_TILE, STAINED_CLAY_BLACK_TILE}, .hardness = 1.25f))
+BLOCK_ENTRY(HAY_BLOCK, BDEF(.name = "HAY", .flags = BF_SOLID | BF_PLACEABLE, .tile = {HAY_TOP_TILE, HAY_SIDE_TILE, HAY_TOP_TILE}, .hardness = 0.5f))
+BLOCK_ENTRY(COAL_BLOCK, BDEF(.name = "COALBLOCK", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL, .tile = {COAL_BLOCK_TILE, COAL_BLOCK_TILE, COAL_BLOCK_TILE}, .hardness = 5.0f))
+
+/* Logs and leaves of each tree kind */
+BLOCK_ENTRY(BIRCH_LOG, BDEF(.name = "BIRCHLOG", .flags = BF_SOLID | BF_PLACEABLE, .tile = {BIRCH_LOG_TOP_TILE, BIRCH_LOG_SIDE_TILE, BIRCH_LOG_TOP_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(SPRUCE_LOG, BDEF(.name = "SPRUCELOG", .flags = BF_SOLID | BF_PLACEABLE, .tile = {SPRUCE_LOG_TOP_TILE, SPRUCE_LOG_SIDE_TILE, SPRUCE_LOG_TOP_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(JUNGLE_LOG, BDEF(.name = "JUNGLELOG", .flags = BF_SOLID | BF_PLACEABLE, .tile = {JUNGLE_LOG_TOP_TILE, JUNGLE_LOG_SIDE_TILE, JUNGLE_LOG_TOP_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(ACACIA_LOG, BDEF(.name = "ACACIALOG", .flags = BF_SOLID | BF_PLACEABLE, .tile = {ACACIA_LOG_TOP_TILE, ACACIA_LOG_SIDE_TILE, ACACIA_LOG_TOP_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(DARK_OAK_LOG, BDEF(.name = "DARKOAKLOG", .flags = BF_SOLID | BF_PLACEABLE, .tile = {DARK_OAK_LOG_TOP_TILE, DARK_OAK_LOG_SIDE_TILE, DARK_OAK_LOG_TOP_TILE}, .hardness = 2.0f))
+BLOCK_ENTRY(BIRCH_LEAVES, BDEF(.name = "BIRCHLEAVES", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {BIRCH_LEAVES_TILE, BIRCH_LEAVES_TILE, BIRCH_LEAVES_TILE}, .hardness = 0.2f))
+BLOCK_ENTRY(SPRUCE_LEAVES, BDEF(.name = "SPRUCELEAVES", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {SPRUCE_LEAVES_TILE, SPRUCE_LEAVES_TILE, SPRUCE_LEAVES_TILE}, .hardness = 0.2f))
+BLOCK_ENTRY(JUNGLE_LEAVES, BDEF(.name = "JUNGLELEAVES", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {JUNGLE_LEAVES_TILE, JUNGLE_LEAVES_TILE, JUNGLE_LEAVES_TILE}, .tint = TINT_FOLIAGE, .tint_tile = {JUNGLE_LEAVES_TINT_TILE, JUNGLE_LEAVES_TINT_TILE}, .tint_faces = 0x3F, .tint_opaque_faces = 0x3F, .skip_opaque = 0x3F, .hardness = 0.2f))
+BLOCK_ENTRY(ACACIA_LEAVES, BDEF(.name = "ACACIALEAVES", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {ACACIA_LEAVES_TILE, ACACIA_LEAVES_TILE, ACACIA_LEAVES_TILE}, .tint = TINT_FOLIAGE, .tint_tile = {ACACIA_LEAVES_TINT_TILE, ACACIA_LEAVES_TINT_TILE}, .tint_faces = 0x3F, .tint_opaque_faces = 0x3F, .skip_opaque = 0x3F, .hardness = 0.2f))
+BLOCK_ENTRY(DARK_OAK_LEAVES, BDEF(.name = "DARKOAKLEAVES", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {DARK_OAK_LEAVES_TILE, DARK_OAK_LEAVES_TILE, DARK_OAK_LEAVES_TILE}, .tint = TINT_FOLIAGE, .tint_tile = {DARK_OAK_LEAVES_TINT_TILE, DARK_OAK_LEAVES_TINT_TILE}, .tint_faces = 0x3F, .tint_opaque_faces = 0x3F, .skip_opaque = 0x3F, .hardness = 0.2f))
+
+/* Plants: cross sprites that stand on a solid block */
+BLOCK_ENTRY(TALL_GRASS, BDEF(.name = "TALLGRASS", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE | BF_NO_DROP, .layer = LAYER_VINE, .tile = {TALL_GRASS_TILE}, .tint = TINT_GRASS, .hardness = 0.0f))
+BLOCK_ENTRY(FERN, BDEF(.name = "FERN", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE | BF_NO_DROP, .layer = LAYER_VINE, .tile = {FERN_TINT_TILE}, .tint = TINT_GRASS, .hardness = 0.0f))
+BLOCK_ENTRY(DEAD_BUSH, BDEF(.name = "DEADBUSH", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {DEAD_BUSH_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(ROSE, BDEF(.name = "ROSE", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {ROSE_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(DANDELION, BDEF(.name = "DANDELION", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {DANDELION_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(RED_MUSHROOM, BDEF(.name = "REDSHROOM", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {RED_MUSHROOM_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(BROWN_MUSHROOM, BDEF(.name = "BROWNSHROOM", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {BROWN_MUSHROOM_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(SUGAR_CANE, BDEF(.name = "CANE", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {SUGAR_CANE_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(OAK_SAPLING, BDEF(.name = "OAKSAPLING", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {SAPLING_OAK_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(SPRUCE_SAPLING, BDEF(.name = "SPRUCESAPLING", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {SAPLING_SPRUCE_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(BIRCH_SAPLING, BDEF(.name = "BIRCHSAPLING", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {SAPLING_BIRCH_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(JUNGLE_SAPLING, BDEF(.name = "JUNGLESAPLING", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {SAPLING_JUNGLE_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(DARK_OAK_SAPLING, BDEF(.name = "DARKOAKSAPLING", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {SAPLING_DARK_OAK_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(BLUE_ORCHID, BDEF(.name = "BLUEORCHID", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_BLUE_ORCHID_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(ALLIUM, BDEF(.name = "ALLIUM", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_ALLIUM_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(HOUSTONIA, BDEF(.name = "HOUSTONIA", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_HOUSTONIA_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(RED_TULIP, BDEF(.name = "REDTULIP", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_TULIP_RED_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(ORANGE_TULIP, BDEF(.name = "ORANGETULIP", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_TULIP_ORANGE_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(WHITE_TULIP, BDEF(.name = "WHITETULIP", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_TULIP_WHITE_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(PINK_TULIP, BDEF(.name = "PINKTULIP", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_TULIP_PINK_TILE}, .hardness = 0.0f))
+BLOCK_ENTRY(OXEYE_DAISY, BDEF(.name = "OXEYEDAISY", .flags = BF_PLANT | BF_CROSS | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {FLOWER_OXEYE_DAISY_TILE}, .hardness = 0.0f))
+
+/* Torches: the standing torch is the item. Its wall variants are placed on walls. */
+BLOCK_ENTRY(TORCH, BDEF(.name = "TORCH", .flags = BF_TORCH | BF_CROSS | BF_STANDS | BF_WALL_ITEM | BF_PLACEABLE, .layer = LAYER_CUTOUT, .tile = {TORCH_TILE}, .model = torch_standing_model, .model_count = 1, .emission = TORCH_LIGHT, .wall_variant = BLOCK_TORCH_WEST, .hardness = 0.0f))
+BLOCK_ENTRY(TORCH_WEST, BDEF(.flags = BF_TORCH | BF_WALL, .layer = LAYER_WALL, .tile = {TORCH_TILE}, .wall_side = 0, .model = torch_wall_model, .model_count = 1, .emission = TORCH_LIGHT, .drop = BLOCK_TORCH, .hardness = 0.0f))
+BLOCK_ENTRY(TORCH_EAST, BDEF(.flags = BF_TORCH | BF_WALL, .layer = LAYER_WALL, .tile = {TORCH_TILE}, .wall_side = 1, .model = torch_wall_model, .model_count = 1, .emission = TORCH_LIGHT, .drop = BLOCK_TORCH, .hardness = 0.0f))
+BLOCK_ENTRY(TORCH_NORTH, BDEF(.flags = BF_TORCH | BF_WALL, .layer = LAYER_WALL, .tile = {TORCH_TILE}, .wall_side = 2, .model = torch_wall_model, .model_count = 1, .emission = TORCH_LIGHT, .drop = BLOCK_TORCH, .hardness = 0.0f))
+BLOCK_ENTRY(TORCH_SOUTH, BDEF(.flags = BF_TORCH | BF_WALL, .layer = LAYER_WALL, .tile = {TORCH_TILE}, .wall_side = 3, .model = torch_wall_model, .model_count = 1, .emission = TORCH_LIGHT, .drop = BLOCK_TORCH, .hardness = 0.0f))
+
+/* Ladders: the item is placed as one of the wall variants */
+BLOCK_ENTRY(LADDER, BDEF(.name = "LADDER", .flags = BF_WALL_ITEM | BF_PLACEABLE, .layer = LAYER_WALL, .tile = {LADDER_TILE}, .wall_variant = BLOCK_LADDER_WEST, .hardness = 0.4f))
+BLOCK_ENTRY(LADDER_WEST, BDEF(.flags = BF_WALL | BF_CLIMB, .layer = LAYER_WALL, .tile = {LADDER_TILE}, .wall_side = 0, .drop = BLOCK_LADDER, .hardness = 0.4f))
+BLOCK_ENTRY(LADDER_EAST, BDEF(.flags = BF_WALL | BF_CLIMB, .layer = LAYER_WALL, .tile = {LADDER_TILE}, .wall_side = 1, .drop = BLOCK_LADDER, .hardness = 0.4f))
+BLOCK_ENTRY(LADDER_NORTH, BDEF(.flags = BF_WALL | BF_CLIMB, .layer = LAYER_WALL, .tile = {LADDER_TILE}, .wall_side = 2, .drop = BLOCK_LADDER, .hardness = 0.4f))
+BLOCK_ENTRY(LADDER_SOUTH, BDEF(.flags = BF_WALL | BF_CLIMB, .layer = LAYER_WALL, .tile = {LADDER_TILE}, .wall_side = 3, .drop = BLOCK_LADDER, .hardness = 0.4f))
+
+/* Vines: the item is placed as one of the wall variants. Vines hang in air, so they need no support. */
+BLOCK_ENTRY(VINE, BDEF(.name = "VINE", .flags = BF_WALL_ITEM | BF_PLACEABLE, .layer = LAYER_VINE, .tile = {VINE_TINT_TILE}, .tint = TINT_FOLIAGE, .wall_variant = BLOCK_VINE_WEST, .hardness = 0.2f))
+BLOCK_ENTRY(VINE_WEST, BDEF(.flags = BF_WALL | BF_CLIMB | BF_VINE | BF_FLOATING, .layer = LAYER_VINE, .tile = {VINE_TINT_TILE}, .tint = TINT_FOLIAGE, .wall_side = 0, .drop = BLOCK_VINE, .hardness = 0.2f))
+BLOCK_ENTRY(VINE_EAST, BDEF(.flags = BF_WALL | BF_CLIMB | BF_VINE | BF_FLOATING, .layer = LAYER_VINE, .tile = {VINE_TINT_TILE}, .tint = TINT_FOLIAGE, .wall_side = 1, .drop = BLOCK_VINE, .hardness = 0.2f))
+BLOCK_ENTRY(VINE_NORTH, BDEF(.flags = BF_WALL | BF_CLIMB | BF_VINE | BF_FLOATING, .layer = LAYER_VINE, .tile = {VINE_TINT_TILE}, .tint = TINT_FOLIAGE, .wall_side = 2, .drop = BLOCK_VINE, .hardness = 0.2f))
+BLOCK_ENTRY(VINE_SOUTH, BDEF(.flags = BF_WALL | BF_CLIMB | BF_VINE | BF_FLOATING, .layer = LAYER_VINE, .tile = {VINE_TINT_TILE}, .tint = TINT_FOLIAGE, .wall_side = 3, .drop = BLOCK_VINE, .hardness = 0.2f))
+
+/* Fluids: each source is followed by its seven flow levels */
+BLOCK_ENTRY(WATER_SOURCE, BDEF(.name = "WATER", .flags = BF_FLUID | BF_PLACEABLE | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 8, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_1, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 1, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_2, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 2, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_3, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 3, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_4, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 4, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_5, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 5, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_6, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 6, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(WATER_FLOW_7, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_WATER, .fluid = FLUID_WATER, .level = 7, .tint = TINT_WATER, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_SOURCE, BDEF(.name = "LAVA", .flags = BF_FLUID | BF_PLACEABLE | BF_NO_DROP, .layer = LAYER_LAVA, .fluid = FLUID_LAVA, .level = 8, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_1, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 1, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_2, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 2, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_3, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 3, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_4, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 4, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_5, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 5, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_6, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 6, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LAVA_FLOW_7, BDEF(.flags = BF_FLUID | BF_NO_DROP, .layer = LAYER_LAVA_FLOW, .fluid = FLUID_LAVA, .level = 7, .tint = TINT_WATER, .emission = LAVA_LIGHT, .hardness = 1.0f))
+BLOCK_ENTRY(LILY_PAD, BDEF(.name = "LILYPAD", .flags = BF_FLAT | BF_PLACEABLE, .layer = LAYER_VINE, .tile = {LILY_PAD_TINT_TILE}, .tint = TINT_GRASS, .height = 0.015625f, .hardness = 0.0f))
+BLOCK_ENTRY(SNOW_LAYER, BDEF(.flags = BF_PARTIAL | BF_NO_DROP | BF_PLACEABLE, .layer = LAYER_WALL, .tile = {SNOW_TILE, SNOW_TILE, SNOW_TILE}, .skip_opaque = 0x3F, .height = 0.125f, .hardness = 0.1f))
+BLOCK_ENTRY(ANVIL, BDEF(.name = "ANVIL", .flags = BF_PLACEABLE | BF_COLLIDE | BF_TOOL, .tile = {ANVIL_BASE_TILE, ANVIL_BASE_TILE, ANVIL_BASE_TILE}, .model = anvil_model, .model_count = 4, .height = 1.0f, .hardness = 5.0f))
+BLOCK_ENTRY(STONE_SLAB, BDEF(.name = "STONE_SLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE | BF_TOOL, .tile = {STONE_SLAB_TOP_TILE, STONE_SLAB_SIDE_TILE, STONE_SLAB_TOP_TILE}, .model = stone_slab_model, .model_count = 1, .height = 0.5f, .hardness = 2.0f))
+BLOCK_ENTRY(STONE_SLAB_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {STONE_SLAB_TOP_TILE, STONE_SLAB_SIDE_TILE, STONE_SLAB_TOP_TILE}, .model = stone_slab_top_model, .model_count = 1, .drop = BLOCK_STONE_SLAB, .hardness = 2.0f))
+
+/* Wood slabs: item then top half */
+BLOCK_ENTRY(OAK_SLAB, BDEF(.name = "OAKSLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_SLAB_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_slab_top_model, .model_count = 1, .drop = BLOCK_OAK_SLAB, .hardness = 2.0f))
+BLOCK_ENTRY(SPRUCE_SLAB, BDEF(.name = "SPRUCESLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE, .tile = {PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE}, .model = spruce_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(SPRUCE_SLAB_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE}, .model = spruce_slab_top_model, .model_count = 1, .drop = BLOCK_SPRUCE_SLAB, .hardness = 2.0f))
+BLOCK_ENTRY(BIRCH_SLAB, BDEF(.name = "BIRCHSLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE, .tile = {PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE}, .model = birch_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(BIRCH_SLAB_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE}, .model = birch_slab_top_model, .model_count = 1, .drop = BLOCK_BIRCH_SLAB, .hardness = 2.0f))
+BLOCK_ENTRY(JUNGLE_SLAB, BDEF(.name = "JUNGLESLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE, .tile = {PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE}, .model = jungle_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(JUNGLE_SLAB_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE}, .model = jungle_slab_top_model, .model_count = 1, .drop = BLOCK_JUNGLE_SLAB, .hardness = 2.0f))
+BLOCK_ENTRY(ACACIA_SLAB, BDEF(.name = "ACACIASLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE, .tile = {PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE}, .model = acacia_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(ACACIA_SLAB_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE}, .model = acacia_slab_top_model, .model_count = 1, .drop = BLOCK_ACACIA_SLAB, .hardness = 2.0f))
+BLOCK_ENTRY(DARK_OAK_SLAB, BDEF(.name = "DARKOAKSLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE, .tile = {PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE}, .model = dark_oak_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(DARK_OAK_SLAB_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE}, .model = dark_oak_slab_top_model, .model_count = 1, .drop = BLOCK_DARK_OAK_SLAB, .hardness = 2.0f))
+
+/* Stone-family slabs: item then top half */
+BLOCK_ENTRY(COBBLE_SLAB, BDEF(.name = "COBBLESLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_SLAB_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_slab_top_model, .model_count = 1, .drop = BLOCK_COBBLE_SLAB, .hardness = 2.0f))
+BLOCK_ENTRY(SANDSTONE_SLAB, BDEF(.name = "SANDSLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_slab_model, .model_count = 1, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_SLAB_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_slab_top_model, .model_count = 1, .drop = BLOCK_SANDSTONE_SLAB, .hardness = 0.8f))
+BLOCK_ENTRY(BRICK_SLAB, BDEF(.name = "BRICKSLAB", .flags = BF_PLACEABLE | BF_SLAB | BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_slab_model, .model_count = 1, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_SLAB_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_slab_top_model, .model_count = 1, .drop = BLOCK_BRICK_SLAB, .hardness = 2.0f))
+
+/* Stairs: eight variants per kind, in facing * 2 + top order (W, W top, E, E top, N, N top, S, S top). The first is the item. */
+BLOCK_ENTRY(OAK_STAIRS, BDEF(.name = "OAKSTAIRS", .flags = BF_PLACEABLE | BF_STAIRS | BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[0], .model_count = 2, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_WEST_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[1], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_EAST, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[2], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_EAST_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[3], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_NORTH, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[4], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_NORTH_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[5], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_SOUTH, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[6], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(OAK_STAIRS_SOUTH_TOP, BDEF(.flags = BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = oak_stairs_model[7], .model_count = 2, .drop = BLOCK_OAK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS, BDEF(.name = "COBBLESTAIRS", .flags = BF_PLACEABLE | BF_STAIRS | BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[0], .model_count = 2, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_WEST_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[1], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_EAST, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[2], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_EAST_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[3], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_NORTH, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[4], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_NORTH_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[5], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_SOUTH, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[6], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(COBBLE_STAIRS_SOUTH_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {COBBLESTONE_TILE, COBBLESTONE_TILE, COBBLESTONE_TILE}, .model = cobble_stairs_model[7], .model_count = 2, .drop = BLOCK_COBBLE_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(SANDSTONE_STAIRS, BDEF(.name = "SANDSTAIRS", .flags = BF_PLACEABLE | BF_STAIRS | BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[0], .model_count = 2, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_WEST_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[1], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_EAST, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[2], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_EAST_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[3], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_NORTH, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[4], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_NORTH_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[5], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_SOUTH, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[6], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(SANDSTONE_STAIRS_SOUTH_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {SANDSTONE_TOP_TILE, SANDSTONE_SIDE_TILE, SANDSTONE_BOTTOM_TILE}, .model = sandstone_stairs_model[7], .model_count = 2, .drop = BLOCK_SANDSTONE_STAIRS, .hardness = 0.8f))
+BLOCK_ENTRY(BRICK_STAIRS, BDEF(.name = "BRICKSTAIRS", .flags = BF_PLACEABLE | BF_STAIRS | BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[0], .model_count = 2, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_WEST_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[1], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_EAST, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[2], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_EAST_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[3], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_NORTH, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[4], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_NORTH_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[5], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_SOUTH, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[6], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+BLOCK_ENTRY(BRICK_STAIRS_SOUTH_TOP, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {BRICK_TILE, BRICK_TILE, BRICK_TILE}, .model = brick_stairs_model[7], .model_count = 2, .drop = BLOCK_BRICK_STAIRS, .hardness = 2.0f))
+
+/* Fence: the post is the model, rails come from model_boxes */
+BLOCK_ENTRY(OAK_FENCE, BDEF(.name = "OAKFENCE", .flags = BF_PLACEABLE | BF_FENCE | BF_COLLIDE, .tile = {PLANKS_OAK_TILE, PLANKS_OAK_TILE, PLANKS_OAK_TILE}, .model = fence_post_model, .model_count = 1, .hardness = 2.0f))
+
+/* Oak door: 16 cells, two per door (lower and upper). Index is facing * 4 + open * 2 + upper, facing W, E, N, S. The item is index 0. */
+BLOCK_ENTRY(OAK_DOOR, BDEF(.name = "OAKDOOR", .flags = BF_PLACEABLE | BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[0], .model_count = 1, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_WEST_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[1], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_WEST_OPEN, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[2], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_WEST_OPEN_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[3], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_EAST, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[4], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_EAST_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[5], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_EAST_OPEN, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[6], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_EAST_OPEN_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[7], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_NORTH, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[8], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_NORTH_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[9], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_NORTH_OPEN, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[10], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_NORTH_OPEN_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[11], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_SOUTH, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[12], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_SOUTH_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[13], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_SOUTH_OPEN, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE, DOOR_WOOD_LOWER_TILE}, .model = oak_door_model[14], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(OAK_DOOR_SOUTH_OPEN_TOP, BDEF(.flags = BF_DOOR | BF_COLLIDE, .tile = {DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE, DOOR_WOOD_UPPER_TILE}, .model = oak_door_model[15], .model_count = 1, .drop = BLOCK_OAK_DOOR, .hardness = 3.0f))
+BLOCK_ENTRY(BROWN_MUSHROOM_BLOCK, BDEF(.name = "BROWNCAP", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {MUSHROOM_BLOCK_SKIN_BROWN_TILE, MUSHROOM_BLOCK_SKIN_BROWN_TILE, MUSHROOM_BLOCK_INSIDE_TILE}, .hardness = 0.2f))
+BLOCK_ENTRY(RED_MUSHROOM_BLOCK, BDEF(.name = "REDCAP", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {MUSHROOM_BLOCK_SKIN_RED_TILE, MUSHROOM_BLOCK_SKIN_RED_TILE, MUSHROOM_BLOCK_INSIDE_TILE}, .hardness = 0.2f))
+BLOCK_ENTRY(MUSHROOM_STEM, BDEF(.name = "STEM", .flags = BF_SOLID | BF_PLACEABLE | BF_NO_DROP, .tile = {MUSHROOM_BLOCK_STEM_TILE, MUSHROOM_BLOCK_STEM_TILE, MUSHROOM_BLOCK_STEM_TILE}, .hardness = 0.2f))
+BLOCK_ENTRY(FIRE, BDEF(.name = "FIRE", .flags = BF_CROSS | BF_PLACEABLE | BF_NO_DROP, .layer = LAYER_CUTOUT, .tile = {FIRE_TILE}, .emission = 15, .hardness = 0.0f))
+BLOCK_ENTRY(ANVIL_X, BDEF(.flags = BF_COLLIDE | BF_TOOL, .tile = {ANVIL_BASE_TILE, ANVIL_BASE_TILE, ANVIL_BASE_TILE}, .model = anvil_x_model, .model_count = 4, .height = 1.0f, .drop = BLOCK_ANVIL, .hardness = 5.0f))
+BLOCK_ENTRY(CRAFTING_TABLE, BDEF(.name = "WORKBENCH", .flags = BF_SOLID | BF_PLACEABLE, .tile = {CRAFTING_TABLE_TOP_TILE, CRAFTING_TABLE_SIDE_TILE, PLANKS_OAK_TILE}, .model = crafting_table_model, .model_count = 1, .height = 1.0f, .hardness = 2.5f))
+BLOCK_ENTRY(FURNACE, BDEF(.name = "FURNACE", .flags = BF_SOLID | BF_PLACEABLE | BF_TOOL | BF_DATA, .tile = {FURNACE_TOP_TILE, FURNACE_SIDE_TILE, FURNACE_TOP_TILE}, .model = furnace_model, .model_count = 1, .height = 1.0f, .hardness = 3.5f))
+BLOCK_ENTRY(FURNACE_LIT, BDEF(.flags = BF_SOLID | BF_TOOL | BF_DATA, .tile = {FURNACE_TOP_TILE, FURNACE_SIDE_TILE, FURNACE_TOP_TILE}, .model = furnace_lit_model, .model_count = 1, .height = 1.0f, .emission = 13, .drop = BLOCK_FURNACE, .hardness = 3.5f))
+BLOCK_ENTRY(CHEST, BDEF(.name = "CHEST", .flags = BF_PLACEABLE | BF_COLLIDE | BF_DATA, .tile = {CHEST_TOP_TILE, CHEST_SIDE_TILE, CHEST_TOP_TILE}, .model = chest_model, .model_count = 2, .height = 0.875f, .hardness = 2.5f))
+BLOCK_ENTRY(FARMLAND, BDEF(.name = "FARMLAND", .flags = BF_COLLIDE | BF_DATA, .tile = {FARMLAND_DRY_TILE, DIRT_TILE, DIRT_TILE}, .model = farmland_model, .model_count = 1, .height = 0.9375f, .drop = BLOCK_DIRT, .hardness = 0.6f))
+BLOCK_ENTRY(WHEAT, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {WHEAT_TILE, WHEAT_TILE, WHEAT_TILE}, .model = crop_model, .model_count = 1, .hardness = 0.0f))
+BLOCK_ENTRY(CARROTS, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {CARROTS_TILE, CARROTS_TILE, CARROTS_TILE}, .model = crop_model, .model_count = 1, .hardness = 0.0f))
+BLOCK_ENTRY(POTATOES, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {POTATOES_TILE, POTATOES_TILE, POTATOES_TILE}, .model = crop_model, .model_count = 1, .hardness = 0.0f))
+BLOCK_ENTRY(BED, BDEF(.flags = BF_COLLIDE | BF_DATA, .tile = {BED_FEET_TOP_TILE, BED_FEET_SIDE_TILE, PLANKS_OAK_TILE}, .model = bed_model, .model_count = 2, .height = 0.5625f, .hardness = 0.2f))

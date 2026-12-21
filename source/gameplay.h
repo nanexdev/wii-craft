@@ -1,0 +1,32 @@
+#pragma once
+#include "common.h"
+
+void update_target(void);
+void interact_with_target(u32 pressed, u32 held, f32 seconds);
+int solid_at(int x, int y, int z);
+const char *placeable_block_name(int block);
+void respawn_player(void);
+int hurt_player(f32 amount); /* 1 when the hit counted: armour and resistance apply */
+extern int bed_set, bed_x, bed_y, bed_z; /* respawn point set by sleeping */
+void update_sleep(f32 dt);
+f32 eating_ticks(void); /* ticks of the meal so far, 0 when not eating: drives the hand's bite animation */
+f32 sleep_fade(void); /* 0 to 1 black overlay while sleeping */
+int hurt_player_raw(f32 amount); /* the same for damage that ignores armour: falling, hunger, poison, drowning */
+void player_hurt_tick(f32 ticks);
+/* Collision for any body: whether a model block's boxes overlap a box in a cell, and the top of the surface under a box. */
+int block_model_hits(int bx, int by, int bz, f32 x, f32 feet, f32 z, f32 hw, f32 h);
+f32 body_surface_below(f32 x, f32 feet, f32 z, f32 hw);
+void player_knockback(f32 from_x, f32 from_z);
+/* Adds motion to the player, as an explosion does. */
+void player_push(f32 vx, f32 vy, f32 vz);
+/* Camera roll of the hit just taken, radians (EntityRenderer.hurtCameraEffect). */
+f32 player_hurt_roll(void);
+int player_sprinting(void);
+void player_stop_sprint(void);
+f32 difficulty_scaled_damage(f32 amount);
+extern f32 player_burn_ticks;
+void update_player(const InputState *in);
+void unstick_player(void);
+void set_spectator_mode(int on);
+void update_view_fov(void);
+void place_player(f32 x, f32 z);

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Pack the non-block item textures into one 16x16-tile atlas.
+
+Reads the entries of source/item_list.h in order, so tile i holds item ITEM_FIRST + i.
+Animated textures (clock, compass) use their first 16x16 frame.
+Usage: prepare_item_atlas.py OUTPUT.png
+"""
+import re
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+ITEM_LIST = ROOT / "source" / "item_list.h"
+TEXTURE_DIR = ROOT / "textures" / "items"
+
+TILE_SIZE = 16
+COLUMNS = 16
+ROWS = 16
+MAX_ITEMS = COLUMNS * ROWS
+
+ENTRY = re.compile(r'ITEM_ENTRY\((\w+),.*?\.texture = "([^"]+)"')
+
+
+def read_texture_names():
+    names = []
+    for line in ITEM_LIST.read_text().splitlines():
+        match = ENTRY.search(line)
+        if match:
+            names.append(match.group(2))
+    return names
+
+
+def load_tile(name):
+    image = Image.open(TEXTURE_DIR / name).convert("RGBA")
+    if image.width != TILE_SIZE:
+        raise SystemExit(f"{name}: expected width {TILE_SIZE}, got {image.width}")
+    return image.crop((0, 0, TILE_SIZE, TILE_SIZE))
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: prepare_item_atlas.py OUTPUT.png")
+
+    names = read_texture_names()
+    if len(names) > MAX_ITEMS:
+        raise SystemExit(f"{len(names)} items do not fit in {MAX_ITEMS} tiles")
+
+    atlas = Image.new("RGBA", (COLUMNS * TILE_SIZE, ROWS * TILE_SIZE), (0, 0, 0, 0))
+    for index, name in enumerate(names):
+        x = (index % COLUMNS) * TILE_SIZE
+        y = (index // COLUMNS) * TILE_SIZE
+        atlas.paste(load_tile(name), (x, y))
+
+    atlas.save(sys.argv[1])
+    print(f"item atlas: {len(names)} tiles")
+
+
+if __name__ == "__main__":
+    main()

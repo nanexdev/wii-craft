@@ -1,0 +1,1019 @@
+#include "gameplay.h"
+#include "ambience.h"
+#include "effects.h"
+#include "blockdata.h"
+#include "container.h"
+#include "farming.h"
+#include "blast.h"
+#include "blocks.h"
+#include "chunks.h"
+#include "hand.h"
+#include "gui.h"
+#include "lighting.h"
+#include "items.h"
+#include "menu.h"
+#include "mesh.h"
+#include "mobs.h"
+#include "particles.h"
+#include "sound.h"
+#include "state.h"
+#include "survival.h"
+#include "world.h"
+#include "world_edit.h"
+
+int solid_at(int x, int y, int z);
+
+/* Solids, models, wall sprites, plants, plates and partial blocks can be targeted. Fluids cannot, so the ray passes them. */
+static int targetable_at(int x, int y, int z)
+{
+	int block = block_at(x, y, z);
+	if (block == BLOCK_FIRE) return 0; /* BlockFire.isCollidable is false: the ray passes it and hits what it burns on */
+	return is_solid(block) || is_model(block) || is_wall_sprite(block) || is_plant(block) || is_cross(block) || is_flat(block) || is_partial(block);
+}
+
+void update_target(void)
+{
+	f32 direction_x = sinf(yaw) * cosf(pitch);
+	f32 direction_y = sinf(pitch);
+	f32 direction_z = cosf(yaw) * cosf(pitch);
+	int cell_x = (int)floorf(player_x), cell_y = (int)floorf(player_y), cell_z = (int)floorf(player_z);
+	int previous_x = cell_x, previous_y = cell_y, previous_z = cell_z;
+	int step_x = direction_x > 0.0f ? 1 : (direction_x < 0.0f ? -1 : 0);
+	int step_y = direction_y > 0.0f ? 1 : (direction_y < 0.0f ? -1 : 0);
+	int step_z = direction_z > 0.0f ? 1 : (direction_z < 0.0f ? -1 : 0);
+	f32 delta_x = step_x ? fabsf(1.0f / direction_x) : 1.0e30f;
+	f32 delta_y = step_y ? fabsf(1.0f / direction_y) : 1.0e30f;
+	f32 delta_z = step_z ? fabsf(1.0f / direction_z) : 1.0e30f;
+	f32 max_x = step_x > 0 ? (cell_x + 1.0f - player_x) * delta_x : (step_x < 0 ? (player_x - cell_x) * delta_x : 1.0e30f);
+	f32 max_y = step_y > 0 ? (cell_y + 1.0f - player_y) * delta_y : (step_y < 0 ? (player_y - cell_y) * delta_y : 1.0e30f);
+	f32 max_z = step_z > 0 ? (cell_z + 1.0f - player_z) * delta_z : (step_z < 0 ? (player_z - cell_z) * delta_z : 1.0e30f);
+	f32 distance = 0.0f;
+	target_valid = 0;
+	if (spectator_mode) return;
+	while (distance <= 6.0f) {
+		if (cell_y < 0 || cell_y >= CHUNK_HEIGHT) return;
+		if (targetable_at(cell_x, cell_y, cell_z)) {
+			target_x = cell_x; target_y = cell_y; target_z = cell_z;
+			place_x = previous_x; place_y = previous_y; place_z = previous_z;
+			target_valid = 1;
+			return;
+		}
+		previous_x = cell_x; previous_y = cell_y; previous_z = cell_z;
+		if (max_x <= max_y && max_x <= max_z) { distance = max_x; max_x += delta_x; cell_x += step_x; }
+		else if (max_y <= max_z) { distance = max_y; max_y += delta_y; cell_y += step_y; }
+		else { distance = max_z; max_z += delta_z; cell_z += step_z; }
+	}
+}
+
+/* Vanilla creative break repeats every 5 ticks while held, and placement every 4 ticks. */
+#define CREATIVE_BREAK_DELAY 0.25f
+#define PLACE_REPEAT_DELAY 0.2f
+
+/* Seconds until the next creative break and placement may repeat. */
+static f32 break_delay;
+static f32 place_delay;
+
+/* Opens or closes the door at x, y, z by flipping the open bit of both halves. */
+static void toggle_door(int x, int y, int z)
+{
+	int block = block_at(x, y, z), base = door_base(block);
+	int other = (block - base) & 1 ? y - 1 : y + 1;
+	int partner = block_at(x, other, z);
+	set_block(x, y, z, (u8)(base + ((block - base) ^ 2)));
+	if (door_base(partner) == base) set_block(x, other, z, (u8)(base + ((partner - base) ^ 2)));
+}
+
+/* ItemFlintAndSteel and BlockTNT.onBlockActivated: TNT is lit where it stands with the full fuse, any other block gets fire in the air cell in front of the clicked face. A fire with nothing to hold it is removed by its own first tick. */
+static void use_flint_and_steel(void)
+{
+	if (block_at(target_x, target_y, target_z) == BLOCK_TNT) {
+		set_block(target_x, target_y, target_z, BLOCK_AIR);
+		tnt_prime(target_x + 0.5f, (f32)target_y, target_z + 0.5f, 80);
+	} else if (place_y >= 0 && place_y < CHUNK_HEIGHT && block_at(place_x, place_y, place_z) == BLOCK_AIR) {
+		sound_play_ignite();
+		fire_light(place_x, place_y, place_z);
+	} else return;
+	hand_item_damage(1);
+	hand_swing();
+}
+
+/* Set after a punch that put out a fire: that press must not also dig the block behind it. */
+static int fire_punch;
+
+/* Effects of finishing a food or drink, with vanilla's chances: rotten flesh and raw chicken may bring hunger, spider eyes and bad potatoes poison, a golden apple regeneration, milk clears everything. */
+static u32 xorshift_value(void)
+{
+	static u32 s = 0x9E3779B9u;
+	s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+	return s;
+}
+
+#define sound_play_bucket(lava) ((void)(lava)) /* vanilla fills and empties a bucket silently */
+
+static void food_effects(int item)
+{
+	f32 r = (f32)(xorshift_value() & 1023u) / 1024.0f;
+	switch (item) {
+	case ITEM_ROTTEN_FLESH: if (r < 0.8f) effect_add(FX_HUNGER, 600, 0); break;
+	case ITEM_RAW_CHICKEN: if (r < 0.3f) effect_add(FX_HUNGER, 600, 0); break;
+	case ITEM_SPIDER_EYE: effect_add(FX_POISON, 100, 0); break;
+	case ITEM_POISONOUS_POTATO: if (r < 0.6f) effect_add(FX_POISON, 100, 0); break;
+	case ITEM_PUFFERFISH: effect_add(FX_HUNGER, 300, 2); effect_add(FX_POISON, 1200, 3); effect_add(FX_NAUSEA, 300, 0); break;
+	case ITEM_GOLDEN_APPLE: effect_add(FX_REGEN, 100, 1); break;
+	case ITEM_MILK_BUCKET: effects_clear(); break;
+	default: break;
+	}
+}
+
+/* Holding place with food in hand eats it after 32 ticks (EntityPlayer.updateItemUse), with a bite sound every 4 ticks and a burp at the end. Food restores its points and a saturation of points * modifier * 2, capped at the food bar. A meal needs room in the bar unless the item is always edible. Milk drinks the same way, with no food. */
+static f32 eat_time;
+
+f32 eating_ticks(void) { return eat_time * 20.0f; }
+
+static void update_eating(u32 held, f32 seconds)
+{
+	static int eat_locked;
+	ItemStack *stack = &inventory[hotbar_selection];
+	const ItemDef *def = item_def(hand_item());
+	int milk = hand_item() == ITEM_MILK_BUCKET;
+	f32 before = eat_time;
+	if (!(held & IN_PLACE)) eat_locked = 0;
+	if (!survival_active || inventory_open || eat_locked || (!def->food && !milk) || !(held & IN_PLACE) || (!milk && food >= FOOD_MAX && !(def->flags & IF_ALWAYS_EAT))) {
+		eat_time = 0.0f;
+		return;
+	}
+	eat_time += seconds;
+	if (eat_time > 0.35f && (int)(eat_time * 5.0f) != (int)(before * 5.0f)) {
+		if (milk) sound_play_swallow();
+		else {
+			/* EntityPlayer.updateItemUse: five crumbs of the item in front of the mouth with every bite */
+			f32 fx = sinf(yaw) * cosf(pitch), fy = sinf(pitch), fz = cosf(yaw) * cosf(pitch);
+			f32 rx = cosf(yaw), rz = -sinf(yaw);
+			f32 ux = -sinf(yaw) * sinf(pitch), uy = cosf(pitch), uz = -cosf(yaw) * sinf(pitch);
+			int k;
+			sound_play_eat();
+			for (k = 0; k < 5; ++k) {
+				f32 sx = ((f32)(xorshift_value() & 1023u) / 1024.0f - 0.5f) * 0.3f, sy = -((f32)(xorshift_value() & 1023u) / 1024.0f) * 0.6f - 0.3f;
+				f32 mx = ((f32)(xorshift_value() & 1023u) / 1024.0f - 0.5f) * 0.1f, my = ((f32)(xorshift_value() & 1023u) / 1024.0f) * 0.1f + 0.1f;
+				spawn_item_crack(hand_item(), player_x + rx * sx + ux * sy + fx * 0.6f, player_y + uy * sy + fy * 0.6f, player_z + rz * sx + uz * sy + fz * 0.6f,
+					rx * mx + ux * my, uy * my + 0.05f, rz * mx + uz * my);
+			}
+		}
+	}
+	if (eat_time < 1.6f) return;
+	eat_time = 0.0f;
+	eat_locked = 1;
+	food += (f32)def->food;
+	if (food > FOOD_MAX) food = FOOD_MAX;
+	saturation += (f32)def->food * ((f32)def->saturation / 10.0f) * 2.0f;
+	if (saturation > food) saturation = food;
+	sound_play_burp();
+	food_effects(stack->item);
+	if (stack->item == ITEM_MUSHROOM_STEW) {
+		stack->item = ITEM_BOWL; /* the stew leaves its bowl */
+	} else if (stack->item == ITEM_MILK_BUCKET) {
+		stack->item = ITEM_BUCKET;
+	} else {
+		consume_hand_item();
+	}
+}
+
+/* The face a furnace or chest shows the player: the opposite of the look direction, as a face number. */
+static int facing_to_player(void)
+{
+	if (fabsf(cosf(yaw)) > fabsf(sinf(yaw))) return cosf(yaw) > 0.0f ? 3 : 2;
+	return sinf(yaw) > 0.0f ? 4 : 5;
+}
+
+/* Right click with armour in hand puts it on when its slot is free. */
+static int equip_armor(void)
+{
+	const ItemDef *def = item_def(hand_item());
+	ItemStack *hand = &inventory[hotbar_selection];
+	if (!def->armor_slot || armor[def->armor_slot - 1].count) return 0;
+	armor[def->armor_slot - 1] = *hand;
+	armor[def->armor_slot - 1].count = 1;
+	if (survival_active) consume_hand_item();
+	hand_swing();
+	return 1;
+}
+
+static f32 sleep_timer; /* seconds left of the sleep fade */
+
+/* Right click on a bed: at night the player sleeps, the night is skipped and the bed becomes the respawn point. The screen fades to black, the time jumps at its darkest and the fade lifts. */
+static void use_bed(int x, int y, int z)
+{
+	if (frame_daylight_color.r > 150) {
+		show_status("You can only sleep at night");
+		return;
+	}
+	if (sleep_timer > 0.0f) return;
+	sleep_timer = 3.0f;
+	bed_set = 1;
+	bed_x = x; bed_y = y; bed_z = z;
+}
+
+void update_sleep(f32 dt)
+{
+	f32 before = sleep_timer;
+	if (sleep_timer <= 0.0f) return;
+	sleep_timer -= dt;
+	if (before > 2.0f && sleep_timer <= 2.0f) day_epoch = gettime() - millisecs_to_ticks((u32)(0.02f * (f32)DAY_LENGTH_MS)); /* just after dawn */
+	if (sleep_timer < 0.0f) sleep_timer = 0.0f;
+}
+
+f32 sleep_fade(void)
+{
+	f32 elapsed = 3.0f - sleep_timer;
+	if (sleep_timer <= 0.0f) return 0.0f;
+	return elapsed < 1.0f ? elapsed : (elapsed < 2.0f ? 1.0f : 3.0f - elapsed);
+}
+
+/* Places a bed: the foot on the clicked top face, the head one cell ahead of the player, both on solid ground. */
+static int place_bed(void)
+{
+	int dir, sx, sz, hx, hz;
+	if (!(place_x == target_x && place_z == target_z && place_y == target_y + 1)) return 0;
+	if (fabsf(cosf(yaw)) > fabsf(sinf(yaw))) { dir = cosf(yaw) > 0.0f ? 2 : 3; }
+	else { dir = sinf(yaw) > 0.0f ? 5 : 4; }
+	sx = dir == 5 ? 1 : dir == 4 ? -1 : 0;
+	sz = dir == 2 ? 1 : dir == 3 ? -1 : 0;
+	hx = place_x + sx; hz = place_z + sz;
+	if (!replaceable_block(block_at(place_x, place_y, place_z)) || !replaceable_block(block_at(hx, place_y, hz))) return 0;
+	if (!is_solid(block_at(place_x, place_y - 1, place_z)) || !is_solid(block_at(hx, place_y - 1, hz))) return 0;
+	if (block_overlaps_player(place_x, place_y, place_z) || block_overlaps_player(hx, place_y, hz)) return 0;
+	set_block(place_x, place_y, place_z, BLOCK_BED);
+	set_block(hx, place_y, hz, BLOCK_BED);
+	bdata_set(place_x, place_y, place_z, (u8)dir);
+	bdata_set(hx, place_y, hz, (u8)(dir | 8));
+	mark_neighbourhood_dirty(place_x, place_z);
+	mark_neighbourhood_dirty(hx, hz);
+	sound_play_place(BLOCK_BED);
+	if (survival_active) consume_hand_item();
+	hand_swing();
+	return 1;
+}
+
+/* ItemBucket: the first fluid cell or solid block along the look ray. An empty bucket takes a source block, a full one pours into the cell in front of a solid block or over a flowing fluid. */
+static void use_bucket(void)
+{
+	f32 dx = sinf(yaw) * cosf(pitch), dy = sinf(pitch), dz = cosf(yaw) * cosf(pitch);
+	f32 t;
+	int px = (int)floorf(player_x), py = (int)floorf(player_y), pz = (int)floorf(player_z);
+	int item = hand_item();
+	for (t = 0.0f; t < 5.0f; t += 0.05f) {
+		int x = (int)floorf(player_x + dx * t), y = (int)floorf(player_y + dy * t), z = (int)floorf(player_z + dz * t);
+		int b = block_at(x, y, z);
+		if (x == px && y == py && z == pz && !is_fluid(b)) continue;
+		if (item == ITEM_BUCKET) {
+			if (is_fluid(b)) {
+				if (b != BLOCK_WATER_SOURCE && b != BLOCK_LAVA_SOURCE) return;
+				set_block(x, y, z, BLOCK_AIR);
+				if (survival_active) {
+					consume_hand_item();
+					if (inventory_give(fluid_kind(b) == FLUID_WATER ? ITEM_WATER_BUCKET : ITEM_LAVA_BUCKET, 1)) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, fluid_kind(b) == FLUID_WATER ? ITEM_WATER_BUCKET : ITEM_LAVA_BUCKET, 1);
+				}
+				sound_play_bucket(fluid_kind(b) == FLUID_LAVA);
+				hand_swing();
+				return;
+			}
+			if (is_solid(b) || is_model(b)) return;
+		} else {
+			if (is_fluid(b) || is_solid(b) || is_model(b)) {
+				/* the cell before the hit, found by stepping back along the ray */
+				int bx = (int)floorf(player_x + dx * (t - 0.05f)), by = (int)floorf(player_y + dy * (t - 0.05f)), bz = (int)floorf(player_z + dz * (t - 0.05f));
+				int cell_x = is_fluid(b) ? x : bx, cell_y = is_fluid(b) ? y : by, cell_z = is_fluid(b) ? z : bz;
+				if (b == BLOCK_WATER_SOURCE || b == BLOCK_LAVA_SOURCE) return;
+				if (is_solid(block_at(cell_x, cell_y, cell_z)) || block_overlaps_player(cell_x, cell_y, cell_z)) return;
+				set_block(cell_x, cell_y, cell_z, item == ITEM_WATER_BUCKET ? BLOCK_WATER_SOURCE : BLOCK_LAVA_SOURCE);
+				sound_play_bucket(item == ITEM_LAVA_BUCKET);
+				if (survival_active) inventory[hotbar_selection].item = ITEM_BUCKET;
+				selected_block = hand_block();
+				hand_swing();
+				return;
+			}
+		}
+	}
+}
+
+/* Uses of the held item on the targeted block: hoe, seeds, bone meal. Returns 1 when the press was taken. */
+static int use_item_on_target(void)
+{
+	int item = hand_item();
+	const ItemDef *def = item_def(item);
+	if (item == ITEM_BED) {
+		place_bed();
+		return 1;
+	}
+	if (def->tool == TOOL_HOE) {
+		if (farm_use_hoe(target_x, target_y, target_z)) hand_swing();
+		return 1;
+	}
+	if (item == ITEM_DYE_WHITE) {
+		if (farm_bonemeal(target_x, target_y, target_z)) hand_swing();
+		return 1;
+	}
+	if (item == ITEM_WHEAT_SEEDS || item == ITEM_CARROT || item == ITEM_POTATO) {
+		if (place_x == target_x && place_z == target_z && place_y == target_y + 1 && farm_plant(item, place_x, place_y, place_z)) hand_swing();
+		return item != ITEM_CARROT && item != ITEM_POTATO ? 1 : 0; /* carrots and potatoes are food: when they cannot be planted the press falls through */
+	}
+	return 0;
+}
+
+/* Survival mines over time and places the hotbar item. Creative breaks repeat while held. Placing repeats while held. A door is opened or closed by a press instead of placing. */
+void interact_with_target(u32 pressed, u32 held, f32 seconds)
+{
+	if ((pressed | held) & IN_DESTROY) hand_swing();
+	selected_block = hand_block();
+	if (break_delay > 0.0f) break_delay -= seconds;
+	if (place_delay > 0.0f) place_delay -= seconds;
+	update_eating(held, seconds);
+	if (pressed & IN_PLACE) {
+		int item = hand_item();
+		if (item_def(item)->armor_slot && equip_armor()) return;
+		if (item == ITEM_BUCKET || item == ITEM_WATER_BUCKET || item == ITEM_LAVA_BUCKET) {
+			use_bucket();
+			return;
+		}
+	}
+	if (!target_valid) {
+		break_progress = 0.0f;
+		return;
+	}
+	if (!((pressed | held) & IN_DESTROY)) fire_punch = 0;
+	if ((pressed & IN_DESTROY) && block_at(place_x, place_y, place_z) == BLOCK_FIRE) {
+		/* World.extinguishFire: punching a block puts out the fire on the face that was hit, with a fizz and no debris. The block behind it is left alone until the button is let go. */
+		set_block(place_x, place_y, place_z, BLOCK_AIR);
+		sound_play_extinguish();
+		fire_punch = 1;
+	}
+	if (fire_punch) {
+		break_progress = 0.0f;
+	} else if (survival_active) {
+		survival_mine(held, seconds);
+	} else if (((pressed | held) & IN_DESTROY) && break_delay <= 0.0f) {
+		int block = block_at(target_x, target_y, target_z);
+		set_block(target_x, target_y, target_z, BLOCK_AIR);
+		spawn_break_particles(block, target_x, target_y, target_z);
+		sound_play_break(block);
+		target_valid = 0;
+		break_delay = CREATIVE_BREAK_DELAY;
+		return;
+	}
+	if (is_door(block_at(target_x, target_y, target_z))) {
+		if (pressed & IN_PLACE) toggle_door(target_x, target_y, target_z);
+		return;
+	}
+	{
+		int tb = block_at(target_x, target_y, target_z);
+		if (tb == BLOCK_BED) {
+			if (pressed & IN_PLACE) use_bed(target_x, target_y, target_z);
+			return;
+		}
+		if (tb == BLOCK_CRAFTING_TABLE || tb == BLOCK_FURNACE || tb == BLOCK_FURNACE_LIT || tb == BLOCK_CHEST) {
+			/* a block with a screen takes the press; a chest with a solid block on it stays shut */
+			if (pressed & IN_PLACE) {
+				if (tb == BLOCK_CRAFTING_TABLE) container_open(UI_TABLE, NULL);
+				else if (tb == BLOCK_CHEST) {
+					if (!is_solid(block_at(target_x, target_y + 1, target_z))) {
+						TileEntity *te = tile_open(target_x, target_y, target_z, TILE_CHEST);
+						if (te) container_open(UI_CHEST, te);
+					}
+				} else {
+					TileEntity *te = tile_open(target_x, target_y, target_z, TILE_FURNACE);
+					if (te) container_open(UI_FURNACE, te);
+				}
+			}
+			return;
+		}
+	}
+	if ((pressed & IN_PLACE) && place_delay <= 0.0f && use_item_on_target()) return;
+	if (!target_valid || !((pressed | held) & IN_PLACE) || place_delay > 0.0f) return;
+	if (inventory[hotbar_selection].count && inventory[hotbar_selection].item == ITEM_FLINT_AND_STEEL) {
+		if (pressed & IN_PLACE) use_flint_and_steel();
+		return;
+	}
+	{
+		int egg = hand_spawn_egg();
+		if (egg >= 0) {
+			if ((pressed & IN_PLACE) && place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
+				!block_overlaps_player(place_x, place_y, place_z)) {
+				mobs_spawn_egg(egg, place_x + 0.5f, (f32)place_y, place_z + 0.5f);
+				hand_swing();
+				if (survival_active) consume_hand_item();
+			}
+			return;
+		}
+	}
+	{
+		int block = selected_block;
+		int below = block_at(place_x, place_y - 1, place_z);
+		if (is_wall_item(block) || is_shape_item(block) || is_door(block)) block = block_for_placement(block);
+		if (block == BLOCK_ANVIL && fabsf(cosf(yaw)) > fabsf(sinf(yaw))) block = BLOCK_ANVIL_X; /* the horn points to the player's side, as in vanilla */
+		if (block == BLOCK_AIR || (is_plant(block) && !plant_can_stand(block, place_x, place_y, place_z))) return;
+		if (is_flat(block) && !(is_fluid(below) && fluid_kind(below) == FLUID_WATER)) return;
+		if (place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
+			!block_overlaps_player(place_x, place_y, place_z)) {
+			set_block(place_x, place_y, place_z, (u8)block);
+			if (block == BLOCK_FURNACE || block == BLOCK_CHEST) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
+			sound_play_place(block);
+			if (is_door(block)) set_block(place_x, place_y + 1, place_z, (u8)(block + 1));
+			if (block == BLOCK_PUMPKIN) mobs_try_build_golem(place_x, place_y, place_z);
+			hand_swing();
+			if (survival_active) consume_hand_item();
+			place_delay = PLACE_REPEAT_DELAY;
+		}
+	}
+}
+
+const char *placeable_block_name(int block);
+
+int solid_at(int x, int y, int z)
+{
+	return is_solid(block_at(x, y, z));
+}
+
+/* True when the player box at x, feet, z overlaps a BF_COLLIDE model box in cell (bx, by, bz). */
+/* True when a box of half width hw and height h, standing at x, feet, z, overlaps a collidable model block (slab, stair, fence, door, anvil...) in the cell. */
+int block_model_hits(int bx, int by, int bz, f32 x, f32 feet, f32 z, f32 hw, f32 h)
+{
+	int block = block_at(bx, by, bz);
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int count, box;
+	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE)) return 0;
+	count = model_boxes(block, model_links(block, bx, by, bz), boxes);
+	for (box = 0; box < count; ++box) {
+		f32 lo[3], hi[3];
+		model_bounds(block, &boxes[box], lo, hi);
+		if (x + hw > bx + lo[0] && x - hw < bx + hi[0] &&
+			z + hw > bz + lo[2] && z - hw < bz + hi[2] &&
+			feet < by + hi[1] && feet + h > by + lo[1]) return 1;
+	}
+	return 0;
+}
+
+static int model_collides(int bx, int by, int bz, f32 x, f32 feet, f32 z)
+{
+	return block_model_hits(bx, by, bz, x, feet, z, PLAYER_RADIUS, PLAYER_HEIGHT);
+}
+
+/* Highest box top, in block units above cell (bx, by, bz), of a BF_COLLIDE model under the player footprint at x, z. Returns 0 when none. */
+static f32 model_top_under(int block, int bx, int by, int bz, f32 x, f32 z, f32 hw)
+{
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int count, box;
+	f32 top = 0.0f;
+	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE)) return 0.0f;
+	count = model_boxes(block, model_links(block, bx, by, bz), boxes);
+	for (box = 0; box < count; ++box) {
+		f32 lo[3], hi[3];
+		model_bounds(block, &boxes[box], lo, hi);
+		if (x + hw > bx + lo[0] && x - hw < bx + hi[0] &&
+			z + hw > bz + lo[2] && z - hw < bz + hi[2] && hi[1] > top) top = hi[1];
+	}
+	return top;
+}
+
+static int collides_at(f32 x, f32 feet, f32 z)
+{
+	int x0 = (int)floorf(x - PLAYER_RADIUS);
+	int x1 = (int)ceilf(x + PLAYER_RADIUS) - 1;
+	int y0 = (int)floorf(feet + 0.001f);
+	int y1 = (int)ceilf(feet + PLAYER_HEIGHT - 0.001f) - 1;
+	int z0 = (int)floorf(z - PLAYER_RADIUS);
+	int z1 = (int)ceilf(z + PLAYER_RADIUS) - 1;
+	int block_x, block_y, block_z;
+	for (block_x = x0; block_x <= x1; ++block_x)
+		for (block_y = y0; block_y <= y1; ++block_y)
+			for (block_z = z0; block_z <= z1; ++block_z)
+				if (solid_at(block_x, block_y, block_z) || model_collides(block_x, block_y, block_z, x, feet, z)) return 1;
+	return 0;
+}
+
+/* Highest top under the feet, or -1. Solids, snow layers and lily pads all count. Cells whose origin is above the feet are skipped. */
+/* The top of the highest surface under a box of half width hw whose feet are at the given height, or -1. Partial and model blocks count by their real tops. */
+f32 body_surface_below(f32 x, f32 feet, f32 z, f32 hw)
+{
+	int x0 = (int)floorf(x - hw);
+	int x1 = (int)ceilf(x + hw) - 1;
+	int z0 = (int)floorf(z - hw);
+	int z1 = (int)ceilf(z + hw) - 1;
+	int top = (int)floorf(feet + 0.01f);
+	f32 surface = -1.0f;
+	int block_x, block_y, block_z;
+	if (top > CHUNK_HEIGHT - 1) top = CHUNK_HEIGHT - 1;
+	for (block_x = x0; block_x <= x1; ++block_x)
+		for (block_z = z0; block_z <= z1; ++block_z)
+			for (block_y = top; block_y >= 0; --block_y) {
+				int block = block_at(block_x, block_y, block_z);
+				f32 height = is_model(block) && (block_def(block)->flags & BF_COLLIDE) ? model_top_under(block, block_x, block_y, block_z, x, z, hw) : block_height(block);
+				if (height <= 0.0f) continue;
+				/* A top above the feet is a wall beside the player, not ground under it. */
+				if (block_y + height > feet + 0.01f) continue;
+				if (block_y + height > surface) surface = block_y + height;
+				break;
+			}
+	return surface;
+}
+
+static f32 highest_surface_below(f32 x, f32 feet, f32 z)
+{
+	return body_surface_below(x, feet, z, PLAYER_RADIUS);
+}
+
+/* Surface height to walk up onto at x, z when the move from feet is blocked. Returns -1 when the ledge is taller than STEP_HEIGHT or not clear above. */
+static f32 step_up_surface(f32 x, f32 feet, f32 z)
+{
+	f32 top;
+	if (collides_at(x, feet + STEP_HEIGHT, z)) return -1.0f;
+	top = highest_surface_below(x, feet + STEP_HEIGHT, z);
+	if (top <= feet + 0.001f || top > feet + STEP_HEIGHT) return -1.0f;
+	return top;
+}
+
+static f32 lowest_ceiling_above(f32 x, f32 head, f32 z)
+{
+	int x0 = (int)floorf(x - PLAYER_RADIUS);
+	int x1 = (int)ceilf(x + PLAYER_RADIUS) - 1;
+	int z0 = (int)floorf(z - PLAYER_RADIUS);
+	int z1 = (int)ceilf(z + PLAYER_RADIUS) - 1;
+	int start = (int)ceilf(head - 0.05f);
+	f32 ceiling = (f32)CHUNK_HEIGHT + 1.0f;
+	int block_x, block_y, block_z;
+	if (start < 0) start = 0;
+	for (block_x = x0; block_x <= x1; ++block_x)
+		for (block_z = z0; block_z <= z1; ++block_z)
+			for (block_y = start; block_y < CHUNK_HEIGHT; ++block_y)
+				if (solid_at(block_x, block_y, block_z)) {
+					if ((f32)block_y < ceiling) ceiling = (f32)block_y;
+					break;
+				}
+	return ceiling;
+}
+
+
+
+const char *placeable_block_name(int block)
+{
+	const char *name = block_def(block)->name;
+	return name ? name : "?";
+}
+
+/* A ladder or vine counts for climbing only while the wall it hangs on is solid. */
+static int against_wall(int x, int y, int z)
+{
+	int block = block_at(x, y, z), side = wall_side(block);
+	if (!is_climbable(block)) return 0;
+	return is_solid(block_at(x + wall_dx[side], y, z + wall_dz[side]));
+}
+
+/* Moves the player to the spawn column once its chunks are loaded. */
+int bed_set, bed_x, bed_y, bed_z;
+
+void respawn_player(void)
+{
+	int at_bed = 0;
+	player_x = bed_set ? bed_x + 0.5f : spawn_x;
+	player_z = bed_set ? bed_z + 0.5f : spawn_z;
+	load_chunk_window();
+	load_world_near(SPAWN_LOAD_DISTANCE_SQ);
+	if (bed_set && block_at(bed_x, bed_y, bed_z) == BLOCK_BED) at_bed = 1;
+	else {
+		/* the bed is gone: back to the world spawn, as vanilla does */
+		bed_set = 0;
+		player_x = spawn_x;
+		player_z = spawn_z;
+		load_chunk_window();
+		load_world_near(SPAWN_LOAD_DISTANCE_SQ);
+	}
+	player_y = at_bed ? bed_y + 0.5625f + PLAYER_EYE_HEIGHT : surface_height_at((int)player_x, (int)player_z) + PLAYER_EYE_HEIGHT;
+	velocity_y = 0.0f;
+	on_ground = 1;
+	fall_peak = player_y;
+}
+
+static f32 hurt_invuln, hurt_last; /* hurtResistantTime and lastDamage of the player */
+static f32 kick_x, kick_z; /* knockback velocity, blocks per tick */
+static f32 kick_move_x, kick_move_z; /* the part of this frame's move that came from it */
+static f32 hurt_dir = 1.0f; /* which way the view rolls after a hit: toward the side it came from */
+static u32 hurt_roll_seed = 12345u;
+
+/* Applies damage in survival only. Creative and adventure ignore it. As in Minecraft, a hit starts 20 ticks of protection: for the first 10 only a bigger hit counts, and only by the difference. */
+int hurt_player_raw(f32 amount)
+{
+	if (!survival_active || amount <= 0.0f) return 0;
+	if (hurt_invuln > 10.0f) {
+		if (amount <= hurt_last) return 0;
+		health -= amount - hurt_last;
+		hurt_last = amount;
+	} else {
+		hurt_last = amount;
+		hurt_invuln = 20.0f;
+		health -= amount;
+		hurt_roll_seed = hurt_roll_seed * 1664525u + 1013904223u;
+		hurt_dir = (hurt_roll_seed >> 24) & 1u ? 1.0f : -1.0f; /* a hit with no attacker rolls either way */
+	}
+	if (health < 0.0f) health = 0.0f;
+	return 1;
+}
+
+int hurt_player(f32 amount)
+{
+	if (!survival_active || amount <= 0.0f) return 0;
+	if (effect_amp(FX_RESIST) >= 0) amount *= (f32)(25 - 5 * (effects[FX_RESIST].amp + 1)) / 25.0f;
+	return hurt_player_raw(armor_absorb(amount));
+}
+
+/* hurtCameraEffect: sin(t^4 * pi) of the ten ticks after a hit, up to 14 degrees. */
+f32 player_hurt_roll(void)
+{
+	f32 t = (hurt_invuln - 10.0f) / 10.0f;
+	if (t <= 0.0f || !survival_active) return 0.0f;
+	if (t > 1.0f) t = 1.0f;
+	t *= t;
+	t *= t;
+	return sinf(t * 3.14159265f) * 0.2443461f * hurt_dir;
+}
+
+void player_hurt_tick(f32 ticks)
+{
+	hurt_invuln -= ticks;
+	if (hurt_invuln < 0.0f) hurt_invuln = 0.0f;
+}
+
+/* EntityLivingBase.knockBack: half the old motion, plus 0.4 away from (from_x, from_z) and 0.4 up. */
+static int sprinting;
+static f32 h_vel_x, h_vel_z; /* horizontal velocity in blocks per game tick */
+
+void player_knockback(f32 from_x, f32 from_z)
+{
+	f32 dx = from_x - player_x, dz = from_z - player_z, len = sqrtf(dx * dx + dz * dz);
+	if (!survival_active || spectator_mode || player_flying) return;
+	if (len < 0.001f) {
+		dx = 1.0f;
+		dz = 0.0f;
+		len = 1.0f;
+	}
+	hurt_dir = (dx * cosf(yaw) - dz * sinf(yaw)) / len; /* the share of the blow that came from the right */
+	h_vel_x *= 0.5f; /* knockBack halves all the old motion, the walk included */
+	h_vel_z *= 0.5f;
+	kick_x = kick_x * 0.5f - dx / len * 0.4f;
+	kick_z = kick_z * 0.5f - dz / len * 0.4f;
+	velocity_y = velocity_y * 0.5f + 0.4f;
+	if (velocity_y > 0.4f) velocity_y = 0.4f;
+	on_ground = 0;
+}
+
+/* Entity.addVelocity on the player. Horizontal motion fades like a knockback slide. */
+void player_push(f32 vx, f32 vy, f32 vz)
+{
+	if (!survival_active || spectator_mode || player_flying) return;
+	kick_x += vx;
+	kick_z += vz;
+	velocity_y += vy;
+	if (vy > 0.0f) on_ground = 0;
+}
+
+int player_sprinting(void)
+{
+	return sprinting;
+}
+
+/* After a sprinting blow: sprinting ends and the player's own motion drops to 0.6. */
+void player_stop_sprint(void)
+{
+	sprinting = 0;
+	h_vel_x *= 0.6f;
+	h_vel_z *= 0.6f;
+}
+
+/* Damage of a mob hit by difficulty, as EntityMob: easy takes half plus one, hard half again. */
+/* Ticks the player stays alight: 160 when fire or lava sets it, counted down, and put out by water. */
+f32 player_burn_ticks;
+
+f32 difficulty_scaled_damage(f32 amount)
+{
+	if (world_settings.difficulty == DIFFICULTY_EASY) return fminf(amount * 0.5f + 1.0f, amount);
+	if (world_settings.difficulty == DIFFICULTY_HARD) return amount * 1.5f;
+	return amount;
+}
+
+static u32 last_jump_frame, last_forward_tap_frame;
+static int forward_was_held, sprinting;
+static f32 h_vel_x, h_vel_z; /* horizontal velocity in blocks per game tick */
+
+/* Widens the view while sprinting and eases back after, then rebuilds the projection. */
+void update_view_fov(void)
+{
+	f32 target = PROJECTION_FOV + ((sprinting && option_on[OPT_SPRINT_FOV]) ? FOV_SPRINT_BOOST : 0.0f);
+	f32 step = 1.0f - powf(1.0f - FOV_SMOOTH_PER_TICK, simulation_ticks_per_frame);
+	view_fov += (target - view_fov) * step;
+	guPerspective(projection_matrix, view_fov, display_aspect, PROJECTION_NEAR, PROJECTION_FAR);
+}
+
+/* 1.7.10 walk bob. Amplitude follows ground speed, eases per tick, and is zero in the air or while flying.
+ * Off means every offset stays zero. */
+static void update_view_bob(f32 moved)
+{
+	static f32 bob_distance, bob_amount;
+	f32 target = 0.0f, phase, sway, tilt_cos;
+	if (!option_on[OPT_VIEW_BOBBING]) {
+		view_bob_side = 0.0f;
+		view_bob_dip = 0.0f;
+		view_bob_roll = 0.0f;
+		view_bob_tilt = 0.0f;
+		return;
+	}
+	bob_distance = fmodf(bob_distance + moved * VIEW_BOB_DISTANCE_PER_BLOCK, 2.0f);
+	if (on_ground && !player_flying && !spectator_mode) {
+		target = moved / simulation_ticks_per_frame;
+		if (target > VIEW_BOB_WALK_CAP) target = VIEW_BOB_WALK_CAP;
+	}
+	bob_amount += (target - bob_amount) * (1.0f - powf(1.0f - VIEW_BOB_EASE, simulation_ticks_per_frame));
+	phase = -bob_distance * PI;
+	sway = sinf(phase) * bob_amount;
+	view_bob_side = sway * VIEW_BOB_SWAY;
+	view_bob_dip = -cosf(phase) * cosf(phase) * bob_amount;
+	view_bob_roll = sway * VIEW_BOB_ROLL_DEG * (PI / 180.0f);
+	tilt_cos = cosf(phase - VIEW_BOB_TILT_PHASE);
+	view_bob_tilt = tilt_cos * tilt_cos * bob_amount * VIEW_BOB_TILT_DEG * (PI / 180.0f);
+}
+
+/* Returns the fluid that any part of the player's body box touches, lava first, or -1 for none. Minecraft tests the whole body box. */
+static int body_fluid(f32 feet)
+{
+	int bx = (int)floorf(player_x), bz = (int)floorf(player_z), y, top = (int)floorf(feet + PLAYER_HEIGHT - 0.001f), found = -1;
+	for (y = (int)floorf(feet + 0.001f); y <= top; ++y) {
+		int block = block_at(bx, y, bz);
+		if (!is_fluid(block)) continue;
+		if (fluid_kind(block) == FLUID_LAVA) return FLUID_LAVA;
+		found = FLUID_WATER;
+	}
+	return found;
+}
+
+/* Vertical sink drag. Lava drags harder than water. */
+static f32 swim_drag_for(int fluid)
+{
+	return fluid == FLUID_LAVA ? LAVA_DRAG : SWIM_DRAG;
+}
+
+/* Forward momentum drag in water and lava. */
+static f32 swim_h_drag_for(int fluid)
+{
+	return fluid == FLUID_LAVA ? LAVA_H_DRAG : SWIM_H_DRAG;
+}
+
+/* Game ticks until the next lava hit while the body stays in lava. Survival only, see hurt_player. */
+static f32 lava_hurt_timer;
+
+/* Blocks walked on the ground between footsteps. */
+/* Minecraft plays a step every 1 / 0.6 blocks walked on the ground. */
+#define STEP_DISTANCE (1.0f / 0.6f)
+static f32 step_distance;
+
+/* Whether the body was in water last frame, and blocks swum since the last stroke sound. */
+static int in_water;
+static f32 swim_distance;
+
+/* Block under the feet: the cell the feet are in, or the cell below if that is air. */
+static int block_underfoot(void)
+{
+	int x = (int)floorf(player_x), z = (int)floorf(player_z);
+	int y = (int)floorf(player_y - PLAYER_EYE_HEIGHT);
+	int block = block_at(x, y, z);
+	if (block == BLOCK_AIR) block = block_at(x, y - 1, z);
+	return block;
+}
+
+void update_player(const InputState *in)
+{
+	f32 forward = in->forward, strafe = in->strafe, dx, dz, feet, next_y, climb = 0.0f, speed_scale = 1.0f;
+	f32 old_x = player_x, old_z = player_z, moved, support, next_top;
+	int grounded, climbing, swimming, fluid, was_ground = on_ground, flight_toggled = 0, ground_walk;
+	yaw += in->yaw_rate * 0.045f;
+	pitch += in->pitch_rate * 0.025f;
+	yaw = fmodf(yaw, 2.0f * PI);
+	if (pitch > PITCH_LIMIT) pitch = PITCH_LIMIT;
+	if (pitch < -PITCH_LIMIT) pitch = -PITCH_LIMIT;
+	feet = player_y - PLAYER_EYE_HEIGHT;
+	support = highest_surface_below(player_x, feet, player_z);
+	grounded = collides_at(player_x, feet - 0.04f, player_z) || (support >= 0.0f && feet - support <= 0.04f);
+	/* Spectator always flies. Set it before the swim and climb checks read player_flying. */
+	if (world_settings.game_mode != GAME_MODE_CREATIVE) player_flying = 0;
+	if (spectator_mode) player_flying = 1;
+	/* Climbing uses the body cell, not the feet cell, so the player can stand on the floor beside a ladder. */
+	climbing = !player_flying && against_wall((int)floorf(player_x), (int)floorf(feet + 0.9f), (int)floorf(player_z));
+	if (climbing) {
+		if ((in->held & IN_JUMP) || forward > 0.3f) climb = CLIMB_SPEED;
+		else if ((in->held & IN_CLIMB_DOWN) || forward < -0.3f) climb = -CLIMB_SPEED;
+		else climb = -CLIMB_IDLE_SPEED;
+	}
+	/* Water and lava slow the body, let it swim, and block the ground jump, as in Minecraft. Flying does not swim. */
+	fluid = body_fluid(feet);
+	swimming = !player_flying && !climbing && fluid >= 0;
+	/* Lava hits survival players every LAVA_HURT_TICKS while the body is in it. Leaving lava resets the timer. */
+	if (swimming && fluid == FLUID_LAVA) {
+		if (lava_hurt_timer <= 0.0f) {
+			if (effect_amp(FX_FIRE_RES) < 0) hurt_player(LAVA_DAMAGE);
+			lava_hurt_timer = LAVA_HURT_TICKS;
+		}
+		lava_hurt_timer -= simulation_ticks_per_frame;
+	} else {
+		lava_hurt_timer = 0.0f;
+	}
+	/* Entity.onEntityUpdate: standing in fire costs a point a second and sets the player alight, lava sets it alight too, and every second alight costs a point until eight seconds pass or water puts it out. */
+	{
+		static f32 fire_hurt_timer;
+		int fx = (int)floorf(player_x), fy = (int)floorf(player_y - PLAYER_EYE_HEIGHT), fz = (int)floorf(player_z);
+		f32 before = player_burn_ticks;
+		if (block_at(fx, fy, fz) == BLOCK_FIRE || block_at(fx, fy + 1, fz) == BLOCK_FIRE) {
+			player_burn_ticks = 160.0f;
+			fire_hurt_timer -= simulation_ticks_per_frame;
+			if (fire_hurt_timer <= 0.0f) {
+				if (effect_amp(FX_FIRE_RES) < 0) hurt_player(1.0f);
+				fire_hurt_timer = 20.0f;
+			}
+		} else {
+			fire_hurt_timer = 0.0f;
+		}
+		if (swimming && fluid == FLUID_LAVA) player_burn_ticks = 300.0f; /* setFire(15) */
+		else if (swimming && fluid == FLUID_WATER) player_burn_ticks = 0.0f;
+		if (player_burn_ticks > 0.0f) {
+			player_burn_ticks -= simulation_ticks_per_frame;
+			if (player_burn_ticks < 0.0f) player_burn_ticks = 0.0f;
+			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) hurt_player(1.0f);
+		}
+	}
+	/* Track the highest point since leaving the ground for fall damage. Water and lava reset it, so swimming never hurts. */
+	if (on_ground || velocity_y > 0.0f || player_flying || swimming) fall_peak = player_y;
+	/* Creative: two jump presses in quick succession toggle flight, as in Minecraft. Spectator cannot toggle. */
+	if (in->pressed & IN_JUMP) {
+		if (world_settings.game_mode == GAME_MODE_CREATIVE && !spectator_mode && video_frames - last_jump_frame <= DOUBLE_TAP_FRAMES) {
+			player_flying = !player_flying;
+			velocity_y = 0.0f;
+			h_vel_x = h_vel_z = 0.0f;
+			flight_toggled = 1;
+		}
+		last_jump_frame = video_frames;
+	}
+	if (grounded && !climbing && !swimming && !player_flying && !flight_toggled && (in->pressed & IN_JUMP)) {
+		velocity_y = JUMP_IMPULSE + (effect_amp(FX_JUMP) >= 0 ? 0.1f * (f32)(effects[FX_JUMP].amp + 1) : 0.0f);
+		grounded = 0;
+		if (sprinting) {
+			h_vel_x += sinf(yaw) * SPRINT_JUMP_BOOST;
+			h_vel_z += cosf(yaw) * SPRINT_JUMP_BOOST;
+		}
+		if (survival_active) exhaustion += EXHAUSTION_PER_JUMP;
+	}
+	if (in->pressed & IN_CYCLE) {
+		hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
+		selected_block = hand_block();
+	}
+	/* Double-tapping forward starts a sprint that lasts while forward is held. */
+	if (forward > 0.5f && !forward_was_held) {
+		if (video_frames - last_forward_tap_frame <= DOUBLE_TAP_FRAMES) sprinting = 1;
+		last_forward_tap_frame = video_frames;
+	}
+	forward_was_held = forward > 0.5f;
+	if (!forward_was_held || (survival_active && food <= 6.0f)) sprinting = 0; /* a hungry player cannot sprint */
+	if (player_flying) speed_scale = FLY_MULTIPLIER * (sprinting ? FLY_SPRINT_MULTIPLIER : 1.0f);
+	else if (sprinting) speed_scale = SPRINT_MULTIPLIER;
+	speed_scale *= effect_speed_scale();
+	ground_walk = grounded && !swimming && !climbing && !player_flying;
+	if (player_flying || (grounded && !swimming) || climbing) {
+		dx = (sinf(yaw) * forward + cosf(yaw) * strafe) * MOVE_SPEED * speed_scale;
+		dz = (cosf(yaw) * forward - sinf(yaw) * strafe) * MOVE_SPEED * speed_scale;
+	} else {
+		/* Airborne and swimming input only nudges the momentum, and drag slows it, as in Minecraft. */
+		f32 input_len = sqrtf(forward * forward + strafe * strafe);
+		f32 accel = (swimming ? SWIM_ACCEL : AIR_ACCEL) * simulation_ticks_per_frame;
+		f32 drag = powf(swimming ? swim_h_drag_for(fluid) : AIR_DRAG, simulation_ticks_per_frame);
+		if (input_len > 1.0f) accel /= input_len;
+		h_vel_x = (h_vel_x + (sinf(yaw) * forward + cosf(yaw) * strafe) * accel) * drag;
+		h_vel_z = (h_vel_z + (cosf(yaw) * forward - sinf(yaw) * strafe) * accel) * drag;
+		dx = h_vel_x * simulation_ticks_per_frame;
+		dz = h_vel_z * simulation_ticks_per_frame;
+	}
+	kick_move_x = kick_move_z = 0.0f;
+	if (kick_x != 0.0f || kick_z != 0.0f) {
+		f32 keep = powf(grounded ? 0.546f : 0.91f, simulation_ticks_per_frame);
+		kick_move_x = kick_x;
+		kick_move_z = kick_z;
+		dx += kick_x * simulation_ticks_per_frame;
+		dz += kick_z * simulation_ticks_per_frame;
+		kick_x *= keep;
+		kick_z *= keep;
+		if (fabsf(kick_x) + fabsf(kick_z) < 0.005f) kick_x = kick_z = 0.0f;
+	}
+	if (spectator_mode || !collides_at(player_x + dx, feet, player_z)) player_x += dx;
+	else if (ground_walk && (next_top = step_up_surface(player_x + dx, feet, player_z)) >= 0.0f) {
+		player_x += dx;
+		feet = next_top;
+		player_y = feet + PLAYER_EYE_HEIGHT;
+		velocity_y = 0.0f;
+	}
+	if (spectator_mode || !collides_at(player_x, feet, player_z + dz)) player_z += dz;
+	else if (ground_walk && (next_top = step_up_surface(player_x, feet, player_z + dz)) >= 0.0f) {
+		player_z += dz;
+		feet = next_top;
+		player_y = feet + PLAYER_EYE_HEIGHT;
+		velocity_y = 0.0f;
+	}
+	/* Blocked axes end up with zero velocity, so the next airborne frame starts from rest on that axis. */
+	/* the walking velocity is what was walked, not what a knockback carried: it is a separate slide, and counting it twice flung the player */
+	h_vel_x = (player_x - old_x) / simulation_ticks_per_frame - kick_move_x;
+	h_vel_z = (player_z - old_z) / simulation_ticks_per_frame - kick_move_z;
+	if (player_flying) {
+		/* Hold jump to rise, hold climb down to descend, otherwise hover. */
+		velocity_y = 0.0f;
+		if (in->held & IN_JUMP) velocity_y += FLY_SPEED;
+		if (in->held & IN_CLIMB_DOWN) velocity_y -= FLY_SPEED;
+	} else if (climbing) {
+		velocity_y = climb;
+	} else if (swimming) {
+		/* Holding jump swims up. Otherwise the body sinks slowly, as in Minecraft. */
+		if (in->held & IN_JUMP) velocity_y += SWIM_UP_ACCEL * simulation_ticks_per_frame;
+		velocity_y = (velocity_y - SWIM_GRAVITY * simulation_ticks_per_frame) * powf(swim_drag_for(fluid), simulation_ticks_per_frame);
+	} else {
+		velocity_y = (velocity_y - 0.08f * simulation_ticks_per_frame) * powf(0.98f, simulation_ticks_per_frame);
+	}
+	next_y = player_y + velocity_y * simulation_ticks_per_frame;
+	/* Falling feet that cross a support top land on it, which covers snow layers and lily pads. */
+	support = velocity_y <= 0.0f ? highest_surface_below(player_x, feet, player_z) : -1.0f;
+	if (spectator_mode || (!collides_at(player_x, next_y - PLAYER_EYE_HEIGHT, player_z) && !(support >= 0.0f && next_y - PLAYER_EYE_HEIGHT < support))) {
+		player_y = next_y;
+		on_ground = 0;
+	} else if (velocity_y <= 0.0f) {
+		if (support >= 0.0f) player_y = support + PLAYER_EYE_HEIGHT;
+		velocity_y = 0.0f;
+		on_ground = 1;
+	} else {
+		f32 ceiling = lowest_ceiling_above(player_x, feet + PLAYER_HEIGHT, player_z);
+		if (ceiling <= CHUNK_HEIGHT) player_y = ceiling - PLAYER_HEIGHT + PLAYER_EYE_HEIGHT;
+		velocity_y = 0.0f;
+		on_ground = 0;
+	}
+	moved = sqrtf((player_x - old_x) * (player_x - old_x) + (player_z - old_z) * (player_z - old_z));
+	update_view_bob(moved);
+	/* Footsteps play every STEP_DISTANCE blocks walked on the ground. Leaving the ground restarts the count. */
+	if (ground_walk) {
+		step_distance += moved;
+		if (step_distance >= STEP_DISTANCE) {
+			step_distance = 0.0f;
+			sound_play_step(block_underfoot());
+		}
+	} else {
+		step_distance = 0.0f;
+	}
+	/* Entering water plays a splash. Moving in water plays a stroke every STEP_DISTANCE blocks. Lava makes no sound here. */
+	if (swimming && fluid == FLUID_WATER) {
+		if (!in_water) {
+			sound_play_splash();
+			spawn_water_entry(player_x, floorf(player_y - PLAYER_EYE_HEIGHT) + 0.0f, player_z, 0.6f, 0.0f, 0.0f, 0.0f);
+		}
+		in_water = 1;
+		swim_distance += moved;
+		if (swim_distance >= STEP_DISTANCE) {
+			swim_distance = 0.0f;
+			sound_play_swim();
+		}
+	} else {
+		in_water = 0;
+		swim_distance = 0.0f;
+	}
+	if (survival_active) exhaustion += moved * EXHAUSTION_PER_BLOCK;
+	if (on_ground && !was_ground && survival_active) {
+		f32 fall = fall_peak - player_y;
+		farm_trample((int)floorf(player_x), (int)floorf(player_y - PLAYER_EYE_HEIGHT - 0.2f), (int)floorf(player_z), fall);
+		if (fall > FALL_SAFE_DISTANCE) hurt_player_raw(fall - FALL_SAFE_DISTANCE - (effect_amp(FX_JUMP) >= 0 ? (f32)(effects[FX_JUMP].amp + 1) : 0.0f));
+	}
+	if (on_ground && !was_ground) spawn_landing_particles(fall_peak - player_y);
+	if (player_y < -8.0f) respawn_player();
+}
+
+/* Lifts the player out of any block it entered while spectating. */
+void unstick_player(void)
+{
+	while (player_y < CHUNK_HEIGHT && collides_at(player_x, player_y - PLAYER_EYE_HEIGHT, player_z)) player_y += 0.5f;
+}
+
+/* Spectator flight ignores collision and interaction. Leaving it returns the player to normal falling. */
+void set_spectator_mode(int on)
+{
+	spectator_mode = on;
+	player_flying = on;
+	velocity_y = 0.0f;
+	if (!on) unstick_player();
+}
+
+/* Puts the player on the column at x, z once its chunks are in, so the first frame starts on ground. */
+void place_player(f32 x, f32 z)
+{
+	player_x = x;
+	player_z = z;
+	load_chunk_window();
+	load_world_near(SPAWN_LOAD_DISTANCE_SQ);
+	player_y = surface_height_at((int)floorf(x), (int)floorf(z)) + PLAYER_EYE_HEIGHT;
+	velocity_y = 0.0f;
+}

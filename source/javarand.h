@@ -1,0 +1,74 @@
+#pragma once
+#include "common.h"
+
+/* java.util.Random, ported bit for bit so seeded sequences match Minecraft 1.7.10. */
+typedef struct {
+	u64 seed;
+} JavaRandom;
+
+void jrand_set_seed(JavaRandom *rand, u64 seed);
+
+#define JRAND_MULT 0x5DEECE66DULL
+#define JRAND_ADD 0xBULL
+#define JRAND_MASK ((1ULL << 48) - 1)
+
+/* One generator step, inline because world generation draws millions of values. */
+static inline s32 jrand_next(JavaRandom *rand, int bits)
+{
+	rand->seed = (rand->seed * JRAND_MULT + JRAND_ADD) & JRAND_MASK;
+	return (s32)(rand->seed >> (48 - bits));
+}
+
+s32 jrand_next_int(JavaRandom *rand, s32 bound);
+
+/* Advances the generator exactly as nextInt(5) does when the result is not needed. Only draws that nextInt(5) would reject repeat. */
+static inline void jrand_skip_int5(JavaRandom *rand)
+{
+	while (jrand_next(rand, 31) >= 2147483645) {
+	}
+}
+f64 jrand_next_double(JavaRandom *rand);
+
+/* awj, NoiseGeneratorImproved. Offsets xo, yo, zo and a 512 entry permutation (256 values repeated). */
+typedef struct {
+	f64 xo, yo, zo;
+	u8 d[512];
+} ImprovedNoise;
+
+void improved_init(ImprovedNoise *noise, JavaRandom *rand);
+
+/* Adds one octave into arr, then divides by amp. Layout arr[(x * sz + z) * sy + y]. sy == 1 selects the 2D path. */
+void improved_populate(const ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz, f64 amp);
+
+/* awk, NoiseGeneratorOctaves. */
+#define OCTAVE_MAX 16
+
+typedef struct {
+	s32 count;
+	ImprovedNoise octaves[OCTAVE_MAX];
+} OctaveNoise;
+
+void octave_init(OctaveNoise *noise, JavaRandom *rand, int count);
+/* awk.a(double[], x, y, z, sx, sy, sz, fx, fy, fz). Zeroes arr first. */
+void octave_populate(const OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz);
+/* 2D awk.a(double[], x, z, sx, sz, fx, fz, amp). y is fixed at 10 and fy at 1.0, as in 1.7.10. amp is not used. */
+void octave_populate2d(const OctaveNoise *noise, f64 *arr, f64 x, f64 z, int sx, int sz, f64 fx, f64 fz);
+
+/* awo, SimplexNoise. Offsets xo, zo and a 512 entry permutation. */
+typedef struct {
+	f64 xo, zo;
+	u8 d[512];
+} SimplexNoise;
+
+/* awl, NoiseGeneratorPerlin: a stack of simplex octaves. */
+#define PERLIN_OCTAVE_MAX 4
+
+typedef struct {
+	s32 count;
+	SimplexNoise octaves[PERLIN_OCTAVE_MAX];
+} PerlinNoise;
+
+void perlin_init(PerlinNoise *noise, JavaRandom *rand, int count);
+/* awl.a(double[], x, z, sx, sz, fx, fz, lacunarity, persistence). Zeroes arr first. Layout arr[iz * sx + ix]. */
+void perlin_populate(const PerlinNoise *noise, f64 *arr, f64 x, f64 z, int sx, int sz, f64 fx, f64 fz, f64 lacunarity, f64 persistence);
+f64 perlin_point(const PerlinNoise *noise, f64 x, f64 z);

@@ -1,0 +1,16 @@
+# build products and the generated headers and objects the Makefile leaves in the root
+/build/
+/*.dol
+/*.elf
+/*.map
+/*.o
+/*.d
+/*.tpl
+/*.tpl.o
+/*.h
+/*.ogg.o
+font_widths.h
+# the ready-to-copy SD card tree: rebuilt from the jar by tools/prepare_sounds.py and the Makefile
+/dist/
+__pycache__/
+*.pyc

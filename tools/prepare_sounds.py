@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""
+Stages Minecraft 1.7.10 block, liquid, mob, and music sounds from a local install.
+
+The Mojang audio is not part of this repository. This script reads the files from your own
+1.7.10 install and writes transcoded copies to an output folder, which must be outside the repo.
+Copy that folder to the root of the SD card, so the layout matches the game's paths:
+
+  sd:/wii-blocks/sounds/dig/<group><n>.ogg     block break sounds (mono)
+  sd:/wii-blocks/sounds/step/<group><n>.ogg    footstep sounds (mono)
+  sd:/wii-blocks/sounds/liquid/<name><n>.ogg   splash, swim, water and lava sounds (mono)
+  sd:/wii-blocks/sounds/random/<name><n>.ogg   bow.ogg shot and bowhit hits (mono)
+	sd:/wii-blocks/sounds/mob/<mob>/<event><n>.ogg mob ambient, hurt, death and step sounds (mono)
+  sd:/wii-blocks/music/survival/<track>.ogg    survival in-game music (stereo)
+  sd:/wii-blocks/music/creative/<track>.ogg    creative in-game music (stereo)
+
+Requires ffmpeg with the libvorbis encoder.
+
+Usage:
+  python3 tools/prepare_sounds.py --out "/home/you/Documents/Wii Stuff/sd-wii-blocks"
+  python3 tools/prepare_sounds.py --assets ~/.minecraft/assets --out ... --index 1.7.10
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+ASSET_CANDIDATES = [
+	os.path.expanduser("~/.local/share/PrismLauncher/assets"),
+	os.path.expanduser("~/.minecraft/assets"),
+]
+
+GROUPS = ["cloth", "grass", "gravel", "sand", "snow", "stone", "wood", "glass", "ladder"]
+MAX_VARIANTS = 9
+SURVIVAL_TRACKS = ["calm1", "calm2", "calm3", "hal1", "hal2", "hal3", "hal4",
+	"nuance1", "nuance2", "piano1", "piano2", "piano3"]
+CREATIVE_TRACKS = ["creative1", "creative2", "creative3", "creative4", "creative5", "creative6"]
+# Liquid sounds: index name -> output name. Variants are numbered so the game loads each set the same way.
+LIQUID_SOUNDS = [
+	("splash", "splash1"), ("splash2", "splash2"),
+	("swim1", "swim1"), ("swim2", "swim2"), ("swim3", "swim3"), ("swim4", "swim4"),
+	("water", "water1"), ("lava", "lava1"), ("lavapop", "lavapop1"),
+]
+
+# Each mob event maps to the 1.7.10 sound events that vanilla plays for it (names from sounds.json). Several names are joined into one pool, which weights the pick by how many clips each has.
+# SPECIAL is a one-off cue (jump, teleport, shake); the *_big events are the larger slimes' version. Wild ocelots, creepers and squid have no ambient sound in vanilla, as the entities return none.
+MOB_SOUND_EVENTS = {
+	"pig": {"ambient": ["mob.pig.say"], "hurt": ["mob.pig.say"], "death": ["mob.pig.death"], "step": ["mob.pig.step"]},
+	"cow": {"ambient": ["mob.cow.say"], "hurt": ["mob.cow.hurt"], "death": ["mob.cow.hurt"], "step": ["mob.cow.step"]},
+	"sheep": {"ambient": ["mob.sheep.say"], "hurt": ["mob.sheep.say"], "death": ["mob.sheep.say"], "step": ["mob.sheep.step"]},
+	"chicken": {"ambient": ["mob.chicken.say"], "hurt": ["mob.chicken.hurt"], "death": ["mob.chicken.hurt"], "step": ["mob.chicken.step"]},
+	"zombie": {"ambient": ["mob.zombie.say"], "hurt": ["mob.zombie.hurt"], "death": ["mob.zombie.death"], "step": ["mob.zombie.step"]},
+	"skeleton": {"ambient": ["mob.skeleton.say"], "hurt": ["mob.skeleton.hurt"], "death": ["mob.skeleton.death"], "step": ["mob.skeleton.step"]},
+	"creeper": {"hurt": ["mob.creeper.say"], "death": ["mob.creeper.death"]},
+	"spider": {"ambient": ["mob.spider.say"], "hurt": ["mob.spider.say"], "death": ["mob.spider.death"], "step": ["mob.spider.step"]},
+	"wolf": {"ambient": ["mob.wolf.bark", "mob.wolf.panting"], "hurt": ["mob.wolf.hurt"], "death": ["mob.wolf.death"], "step": ["mob.wolf.step"]},
+	"ocelot": {"hurt": ["mob.cat.hitt"], "death": ["mob.cat.hitt"]},
+	"enderman": {"ambient": ["mob.endermen.idle"], "hurt": ["mob.endermen.hit"], "death": ["mob.endermen.death"], "attack": ["mob.endermen.scream"], "special": ["mob.endermen.portal"]},
+	"cave_spider": {"ambient": ["mob.spider.say"], "hurt": ["mob.spider.say"], "death": ["mob.spider.death"], "step": ["mob.spider.step"]},
+	"zombie_pigman": {"ambient": ["mob.zombiepig.zpig"], "hurt": ["mob.zombiepig.zpighurt"], "death": ["mob.zombiepig.zpigdeath"], "step": ["mob.zombie.step"], "attack": ["mob.zombiepig.zpigangry"]},
+	"squid": {},
+	"mooshroom": {"ambient": ["mob.cow.say"], "hurt": ["mob.cow.hurt"], "death": ["mob.cow.hurt"], "step": ["mob.cow.step"]},
+	"bat": {"ambient": ["mob.bat.idle"], "hurt": ["mob.bat.hurt"], "death": ["mob.bat.death"], "step": ["mob.bat.takeoff"]},
+	"slime": {"hurt": ["mob.slime.small"], "death": ["mob.slime.small"], "special": ["mob.slime.small"], "hurt_big": ["mob.slime.big"], "death_big": ["mob.slime.big"], "special_big": ["mob.slime.big"], "attack": ["mob.slime.attack"]},
+	"magma_cube": {"hurt": ["mob.magmacube.small"], "death": ["mob.magmacube.small"], "special": ["mob.magmacube.small"], "hurt_big": ["mob.magmacube.big"], "death_big": ["mob.magmacube.big"], "special_big": ["mob.magmacube.big"], "attack": ["mob.magmacube.jump"]},
+	"ghast": {"ambient": ["mob.ghast.moan"], "hurt": ["mob.ghast.scream"], "death": ["mob.ghast.death"], "step": ["mob.ghast.charge"], "attack": ["mob.ghast.fireball"]},
+	"blaze": {"ambient": ["mob.blaze.breathe"], "hurt": ["mob.blaze.hit"], "death": ["mob.blaze.death"], "attack": ["mob.ghast.fireball"]},
+	"snow_golem": {"hurt": ["game.neutral.hurt"], "death": ["game.neutral.die"]},
+	"villager": {"ambient": ["mob.villager.idle"], "hurt": ["mob.villager.hit"], "death": ["mob.villager.death"]},
+	"iron_golem": {"hurt": ["mob.irongolem.hit"], "death": ["mob.irongolem.death"], "step": ["mob.irongolem.walk"], "attack": ["mob.irongolem.throw"]},
+	"horse": {"ambient": ["mob.horse.idle"], "hurt": ["mob.horse.hit"], "death": ["mob.horse.death"], "step": ["mob.horse.soft"]},
+	"witch": {"hurt": ["game.hostile.hurt"], "death": ["game.hostile.die"]},
+	"giant": {"hurt": ["game.hostile.hurt"], "death": ["game.hostile.die"]},
+	"wither": {"ambient": ["mob.wither.idle"], "hurt": ["mob.wither.hurt"], "death": ["mob.wither.death"], "attack": ["mob.wither.shoot"]},
+	"ender_dragon": {"ambient": ["mob.enderdragon.growl"], "hurt": ["mob.enderdragon.hit"], "death": ["mob.enderdragon.end"]},
+	"ender_crystal": {},
+	"silverfish": {"ambient": ["mob.silverfish.say"], "hurt": ["mob.silverfish.hit"], "death": ["mob.silverfish.kill"], "step": ["mob.silverfish.step"]},
+}
+MOB_VARIANT_CAP = 2
+
+# random.bow and random.bowhit, staged as numbered variants like the other sets.
+RANDOM_SOUNDS = [("explode1", "explode1"), ("explode2", "explode2"), ("explode3", "explode3"), ("explode4", "explode4"), ("bow", "bow1"), ("bowhit1", "bowhit1"), ("bowhit2", "bowhit2"), ("bowhit3", "bowhit3"), ("bowhit4", "bowhit4"), ("pop", "pop1"), ("orb", "orb1"), ("fizz", "fizz1"), ("fuse", "fuse1"), ("anvil_land", "anvil1"), ("eat1", "eat1"), ("eat2", "eat2"), ("eat3", "eat3"), ("burp", "burp1"), ("break", "break1"), ("chestopen", "chestopen1"), ("chestclosed", "chestclosed1"), ("drink", "drink1")]
+
+SFX_RATE = 48000 # the Wii mixer runs at 48 kHz, and a clip at any other rate is resampled with audible aliasing on bright sounds
+SFX_QUALITY = 4
+MUSIC_RATE = 22050
+MUSIC_QUALITY = 6
+
+
+def find_assets(path):
+	if path:
+		return path
+	for candidate in ASSET_CANDIDATES:
+		if os.path.isfile(os.path.join(candidate, "indexes", "1.7.10.json")):
+			return candidate
+	sys.exit("No 1.7.10 asset index found. Pass --assets DIR.")
+
+
+def load_sound_events(assets, objects):
+	"""sounds.json of the asset index: event name -> list of sound ids such as mob/pig/say1."""
+	digest = objects["minecraft/sounds.json"]["hash"]
+	with open(os.path.join(assets, "objects", digest[:2], digest), encoding="utf-8") as f:
+		return {name: [s if isinstance(s, str) else s["name"] for s in entry["sounds"]] for name, entry in json.load(f).items()}
+
+
+def build_mob_sound_jobs(assets, objects):
+	events = load_sound_events(assets, objects)
+	jobs = []
+	for mob, table in MOB_SOUND_EVENTS.items():
+		for event, names in table.items():
+			ids = []
+			for name in names:
+				ids += events[name]
+			# Pools that join events (wolf) keep every event's share: interleave before cutting to the cap.
+			if len(names) > 1:
+				pools = [events[name] for name in names]
+				ids = [pool[n] for n in range(max(len(p) for p in pools)) for pool in pools if n < len(pool)]
+			for variant, sound in enumerate(ids[:2 if event == "step" else MOB_VARIANT_CAP], 1):
+				jobs.append(("minecraft/sounds/%s.ogg" % sound, "sounds/mob/%s/%s%d.ogg" % (mob, event, variant), 1, SFX_QUALITY, SFX_RATE))
+	return jobs
+
+
+def build_random_sound_jobs(objects):
+	jobs = []
+	for name, out_name in RANDOM_SOUNDS:
+		jobs.append(("minecraft/sounds/random/%s.ogg" % name, "sounds/random/%s.ogg" % out_name, 1, SFX_QUALITY, SFX_RATE))
+	jobs.append(("minecraft/sounds/fire/fire.ogg", "sounds/random/fire1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.fire, played as a crackle
+	jobs.append(("minecraft/sounds/fire/ignite.ogg", "sounds/random/ignite1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.ignite, flint and steel
+	return jobs
+
+
+def build_jobs(assets, objects, mobs_only=False):
+	"""Returns (index key, output path relative to the output folder, channels, quality, rate) for every file the game uses."""
+	if mobs_only:
+		return build_mob_sound_jobs(assets, objects) + build_random_sound_jobs(objects)
+	jobs = []
+	for kind, folder in (("dig", "dig"), ("step", "step")):
+		for group in GROUPS:
+			for n in range(1, MAX_VARIANTS + 1):
+				key = "minecraft/sounds/%s/%s%d.ogg" % (kind, group, n)
+				if key in objects:
+					jobs.append((key, "sounds/%s/%s%d.ogg" % (folder, group, n), 1, SFX_QUALITY, SFX_RATE))
+	for n in range(1, 4): # dig.glass lives under random/ in the 1.7.10 index
+		key = "minecraft/sounds/random/glass%d.ogg" % n
+		if key in objects:
+			jobs.append((key, "sounds/dig/glass%d.ogg" % n, 1, SFX_QUALITY, SFX_RATE))
+	for name, out_name in LIQUID_SOUNDS:
+		key = "minecraft/sounds/liquid/%s.ogg" % name
+		if key in objects:
+			jobs.append((key, "sounds/liquid/%s.ogg" % out_name, 1, SFX_QUALITY, SFX_RATE))
+	for track in SURVIVAL_TRACKS:
+		jobs.append(("minecraft/sounds/music/game/%s.ogg" % track, "music/survival/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
+	for track in CREATIVE_TRACKS:
+		jobs.append(("minecraft/sounds/music/game/creative/%s.ogg" % track, "music/creative/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
+	return jobs + build_mob_sound_jobs(assets, objects) + build_random_sound_jobs(objects)
+
+
+def transcode(src, dst, channels, quality, rate, limit=None):
+	subprocess.run([
+		"ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-i", src,] + (["-t", str(limit)] if limit else []) + [ "-vn", "-map_metadata", "-1",
+		"-ac", str(channels), "-ar", str(rate),
+		"-c:a", "libvorbis", "-q:a", str(quality), dst,
+	], check=True)
+
+
+def main():
+	parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+	parser.add_argument("--out", required=True, help="output folder, outside this repository")
+	parser.add_argument("--assets", help="assets folder with indexes/ and objects/ (auto-detected if omitted)")
+	parser.add_argument("--index", default="1.7.10", help="asset index name (default 1.7.10)")
+	parser.add_argument("--sfx-only", action="store_true", help="skip the music tracks")
+	parser.add_argument("--mobs-only", action="store_true", help="stage only the implemented mobs' ambient/hurt/death clips")
+	args = parser.parse_args()
+
+	out = os.path.abspath(args.out)
+	if os.path.commonpath([REPO, out]) == REPO:
+		sys.exit("Refusing to write Mojang audio inside the repository. Choose an --out folder outside it.")
+	if not shutil.which("ffmpeg"):
+		sys.exit("ffmpeg not found on PATH.")
+
+	assets = find_assets(args.assets)
+	with open(os.path.join(assets, "indexes", args.index + ".json"), encoding="utf-8") as f:
+		objects = json.load(f)["objects"]
+
+	jobs = build_jobs(assets, objects, args.mobs_only)
+	if args.sfx_only: jobs = [j for j in jobs if not j[1].startswith("music/")]
+	done = 0
+	missing = []
+	for key, rel, channels, quality, rate in jobs:
+		if key not in objects:
+			missing.append(key)
+			continue
+		digest = objects[key]["hash"]
+		src = os.path.join(assets, "objects", digest[:2], digest)
+		dst = os.path.join(out, rel)
+		os.makedirs(os.path.dirname(dst), exist_ok=True)
+		transcode(src, dst, channels, quality, rate, 1.5 if rel.startswith("sounds/mob/") else None) # long clips such as the dragon's death are cut to a second and a half to bound decoded PCM
+		done += 1
+
+	for key in missing:
+		print("missing in index: %s" % key)
+	print("staged %d files into %s" % (done, out))
+	if done == 0:
+		sys.exit(1)
+
+
+if __name__ == "__main__":
+	main()

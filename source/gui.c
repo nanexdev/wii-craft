@@ -1,0 +1,1483 @@
+#include "gui.h"
+#include "sound.h"
+#include "blocks.h"
+#include "creative.h"
+#include "container.h"
+#include "recipes.h"
+#include "effects.h"
+#include "survival.h"
+#include "gameplay.h"
+#include "items.h"
+#include "lighting.h"
+#include "menu.h"
+#include "mesh.h"
+#include "render.h"
+#include "save.h"
+#include "state.h"
+#include "world.h"
+#include "worldgen.h"
+#include "font_widths.h"
+#include "mem2.h"
+#include <stdint.h>
+#include <unistd.h>
+
+/* Textured and alpha blended. The sheet is white, so the texture alone is the glyph colour. */
+static void setup_font_pipeline(void)
+{
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+	GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+	GX_SetNumChans(0);
+	GX_SetNumTexGens(1);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	GX_SetNumTevStages(1);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL);
+	GX_SetTevOp(GX_TEVSTAGE0, GX_REPLACE);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	GX_SetCullMode(GX_CULL_NONE);
+	GX_SetFog(GX_FOG_NONE, 0.0f, 0.0f, PROJECTION_NEAR, PROJECTION_FAR, frame_sky_color);
+	GX_LoadTexObj(&font_texture, GX_TEXMAP0);
+}
+
+/* Advance of a glyph in font pixels. Glyphs with no ink (the space) advance 4, as in vanilla. */
+static int font_advance(u8 character)
+{
+	return font_widths[character] ? font_widths[character] + 1 : 4;
+}
+
+static int font_glyph_count(const char *text)
+{
+	int count = 0;
+	for (; *text; ++text) count += font_widths[(u8)*text] != 0;
+	return count;
+}
+
+/* Width of a line in GUI units. */
+static int font_text_width(const char *text)
+{
+	int width = 0;
+	for (; *text; ++text) width += font_advance((u8)*text);
+	return width;
+}
+
+/* x and y in GUI units. */
+static void font_vertex(f32 x, f32 y, f32 u, f32 v)
+{
+	GX_Position3f32(-overlay_half_width + x * GUI_SCALE * overlay_scale_x,
+		overlay_half_height - y * GUI_SCALE * overlay_scale_y, -overlay_depth);
+	GX_TexCoord2f32(u, v);
+}
+
+/* Each glyph is a quad cut from its 8x8 cell, only as wide as its ink. */
+static void draw_font_text(const char *text, f32 x, f32 y)
+{
+	for (; *text; ++text) {
+		u8 character = (u8)*text;
+		f32 width = (f32)font_widths[character];
+		f32 u0 = (f32)((character & 15) * FONT_CELL) / FONT_SIZE;
+		f32 v0 = (f32)((character >> 4) * FONT_CELL) / FONT_SIZE;
+		f32 u1 = u0 + width / FONT_SIZE;
+		f32 v1 = v0 + (f32)FONT_CELL / FONT_SIZE;
+		if (width > 0.0f) {
+			font_vertex(x, y, u0, v0);
+			font_vertex(x + width, y, u1, v0);
+			font_vertex(x + width, y + FONT_CELL, u1, v1);
+			font_vertex(x, y + FONT_CELL, u0, v1);
+		}
+		x += (f32)font_advance(character);
+	}
+}
+
+static void overlay_vertex(f32 x, f32 y, GXColor color)
+{
+	GX_Position3f32(-overlay_half_width + x * overlay_scale_x,
+		overlay_half_height - y * overlay_scale_y, -overlay_depth);
+	GX_Color4u8(color.r, color.g, color.b, color.a);
+}
+
+static void draw_overlay_quad(f32 x, f32 y, f32 width, f32 height, GXColor color)
+{
+	overlay_vertex(x, y, color);
+	overlay_vertex(x + width, y, color);
+	overlay_vertex(x + width, y + height, color);
+	overlay_vertex(x, y + height, color);
+}
+
+/* Compass name and the axis it points along, from the yaw used for the look direction. */
+static void facing_names(f32 look_yaw, const char **name, const char **towards)
+{
+	f32 dx = sinf(look_yaw), dz = cosf(look_yaw);
+	if (fabsf(dx) > fabsf(dz)) {
+		*name = dx > 0.0f ? "east" : "west";
+		*towards = dx > 0.0f ? "positive X" : "negative X";
+	} else {
+		*name = dz > 0.0f ? "south" : "north";
+		*towards = dz > 0.0f ? "positive Z" : "negative Z";
+	}
+}
+
+/* Translucent black box behind one line of text, in GUI units. */
+static void draw_debug_box(f32 x, f32 y, f32 width)
+{
+	GXColor shade = { 0, 0, 0, 128 };
+	draw_overlay_quad((x - 1.0f) * GUI_SCALE, (y - 1.0f) * GUI_SCALE, (width + 2.0f) * GUI_SCALE, (FONT_CELL + 2.0f) * GUI_SCALE, shade);
+}
+
+/* Draws one column. Empty lines keep their place but get no box. Right columns align to the right edge. */
+static void draw_debug_column(char lines[][DEBUG_LINE_LEN], int count, int right_aligned, f32 gui_width)
+{
+	f32 x[DEBUG_LEFT_LINES > DEBUG_RIGHT_LINES ? DEBUG_LEFT_LINES : DEBUG_RIGHT_LINES];
+	int line, boxes = 0, glyphs = 0;
+	for (line = 0; line < count; ++line) {
+		int width = font_text_width(lines[line]);
+		x[line] = right_aligned ? gui_width - DEBUG_MARGIN - (f32)width : (f32)DEBUG_MARGIN;
+		if (lines[line][0]) {
+			++boxes;
+			glyphs += font_glyph_count(lines[line]);
+		}
+	}
+	setup_color_pipeline();
+	GX_Begin(GX_QUADS, GX_VTXFMT2, (u16)(boxes * 4));
+	for (line = 0; line < count; ++line)
+		if (lines[line][0]) draw_debug_box(x[line], (f32)(DEBUG_MARGIN + line * DEBUG_LINE_STEP), (f32)font_text_width(lines[line]));
+	GX_End();
+	setup_font_pipeline();
+	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(glyphs * 4));
+	for (line = 0; line < count; ++line)
+		draw_font_text(lines[line], x[line], (f32)(DEBUG_MARGIN + line * DEBUG_LINE_STEP));
+	GX_End();
+}
+
+/* Wii memory regions: MEM1 is 24 MB, MEM2 is 64 MB. Arena space that libogc reserves is counted as used. */
+#define MEM1_BASE 0x80000000u
+#define MEM1_BYTES 0x01800000u
+#define MEM2_BASE 0x90000000u
+#define MEM2_BYTES 0x04000000u
+
+/* MEM1 use: heap and program image below the heap break, plus arena space above the arena top. */
+static u32 mem1_bytes_used(void)
+{
+	u32 heap_top = (u32)(uintptr_t)sbrk(0);
+	u32 arena_hi = (u32)(uintptr_t)SYS_GetArena1Hi();
+	return (heap_top - MEM1_BASE) + (MEM1_BASE + MEM1_BYTES - arena_hi);
+}
+
+/* MEM2 use: reserved space outside the managed arena, plus the bytes in use inside the MEM2 pool. */
+static u32 mem2_bytes_used(void)
+{
+	u32 arena_lo = (u32)(uintptr_t)SYS_GetArena2Lo();
+	u32 arena_hi = (u32)(uintptr_t)SYS_GetArena2Hi();
+	return (arena_lo - MEM2_BASE) + (MEM2_BASE + MEM2_BYTES - arena_hi) + (u32)mem2_pool_used();
+}
+
+void draw_debug_overlay(void)
+{
+	static char left[DEBUG_LEFT_LINES][DEBUG_LINE_LEN];
+	static char right[DEBUG_RIGHT_LINES][DEBUG_LINE_LEN];
+	Mtx identity;
+	f32 gui_width = (f32)viewport_width / GUI_SCALE;
+	f32 feet_y = player_y - PLAYER_EYE_HEIGHT;
+	int block_x = (int)floorf(player_x), block_y = (int)floorf(feet_y), block_z = (int)floorf(player_z);
+	int chunk_x = chunk_coordinate(block_x), chunk_z = chunk_coordinate(block_z);
+	const WorldChunk *column = find_chunk(chunk_x, chunk_z);
+	int sky = light_level_at(LIGHT_SKY, block_x, block_y, block_z);
+	int block_light = light_level_at(LIGHT_BLOCK, block_x, block_y, block_z);
+	int light;
+	const char *facing, *towards, *biome = "None";
+	u32 loaded = 0, rendered = 0, days;
+	int slot;
+	u32 mem1 = mem1_bytes_used(), mem2 = mem2_bytes_used();
+	if (sky < 0) sky = 0;
+	if (block_light < 0) block_light = 0;
+	light = sky > block_light ? sky : block_light;
+	if (column) biome = biome_def(column_biome(column, block_x, block_z))->name;
+	facing_names(yaw, &facing, &towards);
+	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
+		if (world_chunks[slot].valid) ++loaded;
+		if (chunk_drawable[slot]) ++rendered;
+	}
+	days = (u32)(ticks_to_millisecs(diff_ticks(day_epoch, gettime())) / DAY_LENGTH_MS);
+
+	snprintf(left[0], DEBUG_LINE_LEN, "Minecraft " MINECRAFT_VERSION);
+	snprintf(left[1], DEBUG_LINE_LEN, "%u fps, %u chunk updates", debug_fps, debug_chunk_updates);
+	snprintf(left[2], DEBUG_LINE_LEN, "C: %u/%u. E: 0/0. P: 0. T: 0", rendered, loaded);
+	snprintf(left[3], DEBUG_LINE_LEN, "GEN MS/S P:%u T:%u", debug_job_ms_per_sec[JOB_PREFETCH], debug_job_ms_per_sec[JOB_TERRAIN]);
+	snprintf(left[4], DEBUG_LINE_LEN, "RAM: %uKB of %uKB", (unsigned)((mem1 + mem2) / 1024), (unsigned)((MEM1_BYTES + MEM2_BYTES) / 1024));
+	snprintf(left[5], DEBUG_LINE_LEN, "MEM1 %u/%uKB MEM2 %u/%uKB", (unsigned)(mem1 / 1024), (unsigned)(MEM1_BYTES / 1024), (unsigned)(mem2 / 1024), (unsigned)(MEM2_BYTES / 1024));
+	snprintf(left[6], DEBUG_LINE_LEN, "GEN MS/S C:%u D:%u", debug_job_ms_per_sec[JOB_CARVE], debug_job_ms_per_sec[JOB_DECORATE]);
+	snprintf(left[7], DEBUG_LINE_LEN, "Display: %ux%u (GX)", (unsigned)viewport_width, (unsigned)viewport_height);
+	snprintf(left[8], DEBUG_LINE_LEN, "Renderer: GX (Flipper)");
+	snprintf(left[9], DEBUG_LINE_LEN, "GEN MS/S L:%u M:%u R:%u", debug_job_ms_per_sec[JOB_LIGHT], debug_job_ms_per_sec[JOB_MESH], debug_remesh_ms_per_sec);
+	snprintf(left[10], DEBUG_LINE_LEN, "CPU %u PCT", debug_cpu_busy);
+	snprintf(left[11], DEBUG_LINE_LEN, "WORLD %u US (MAX %u)", debug_world_us, debug_world_peak_us);
+	snprintf(left[12], DEBUG_LINE_LEN, "UPDATE %u US (MAX %u)", debug_update_us, debug_update_peak_us);
+	snprintf(left[13], DEBUG_LINE_LEN, "RENDER %u US (MAX %u)", debug_render_us, debug_render_peak_us);
+	snprintf(left[14], DEBUG_LINE_LEN, "GPU WAIT %u US (MAX %u)", debug_gpu_wait_us, debug_gpu_wait_peak_us);
+	snprintf(left[15], DEBUG_LINE_LEN, "FALL %.2f", (double)velocity_y);
+	snprintf(left[16], DEBUG_LINE_LEN, "STEP MAX %u US (%s)", debug_step_peak_us, debug_step_peak_stage);
+	snprintf(left[17], DEBUG_LINE_LEN, "NEW CHUNKS/S %u.%u", debug_first_chunks_tenths / 10, debug_first_chunks_tenths % 10);
+	snprintf(left[18], DEBUG_LINE_LEN, "DL %u CALLS %u KB OPQ %u FAIL %u NULL %u", debug_dl_calls, debug_dl_kb, debug_layer_calls[LAYER_OPAQUE], debug_mesh_fail, debug_mesh_null);
+	snprintf(left[19], DEBUG_LINE_LEN, "GPU PASS US O:%u T:%u C:%u L:%u S:%u W:%u", debug_gpu_pass_us[GPU_PASS_OPAQUE], debug_gpu_pass_us[GPU_PASS_TINT], debug_gpu_pass_us[GPU_PASS_CUTOUT], debug_gpu_pass_us[GPU_PASS_LAVA], debug_gpu_pass_us[GPU_PASS_SKY], debug_gpu_pass_us[GPU_PASS_WATER]);
+	snprintf(left[21], DEBUG_LINE_LEN, "UPD ENT:%u MOB:%u PATH:%u SHOT:%u", debug_update_stage_us[UPD_ENTITIES], debug_update_stage_us[UPD_MOBS], debug_update_stage_us[UPD_PATH], debug_update_stage_us[UPD_SHOTS]);
+	snprintf(left[22], DEBUG_LINE_LEN, "UPD PART:%u AMB:%u FIRE:%u FLUID:%u", debug_update_stage_us[UPD_PARTICLES], debug_update_stage_us[UPD_AMBIENCE], debug_update_stage_us[UPD_FIRE], debug_update_stage_us[UPD_FLUID]);
+	snprintf(left[23], DEBUG_LINE_LEN, "MAX ENT:%u MOB:%u PATH:%u SHOT:%u", debug_update_stage_peak_us[UPD_ENTITIES], debug_update_stage_peak_us[UPD_MOBS], debug_update_stage_peak_us[UPD_PATH], debug_update_stage_peak_us[UPD_SHOTS]);
+	snprintf(left[24], DEBUG_LINE_LEN, "MAX PART:%u AMB:%u FIRE:%u FLUID:%u", debug_update_stage_peak_us[UPD_PARTICLES], debug_update_stage_peak_us[UPD_AMBIENCE], debug_update_stage_peak_us[UPD_FIRE], debug_update_stage_peak_us[UPD_FLUID]);
+	snprintf(left[25], DEBUG_LINE_LEN, "SPIKE %u US: %s", debug_spike_us, debug_spike_name);
+	snprintf(left[20], DEBUG_LINE_LEN, "GPU POST US P:%u G:%u COPY:%u", debug_gpu_pass_us[GPU_PASS_POST], debug_gpu_pass_us[GPU_PASS_GUI], debug_gpu_pass_us[GPU_PASS_COPY]);
+
+	snprintf(right[0], DEBUG_LINE_LEN, "XYZ: %.3f / %.3f / %.3f", (double)player_x, (double)feet_y, (double)player_z);
+	snprintf(right[1], DEBUG_LINE_LEN, "Block: %d %d %d", block_x, block_y, block_z);
+	snprintf(right[2], DEBUG_LINE_LEN, "Chunk: %d %d %d in %d %d", block_x - chunk_x * CHUNK_SIZE, block_y, block_z - chunk_z * CHUNK_SIZE, chunk_x, chunk_z);
+	snprintf(right[3], DEBUG_LINE_LEN, "Facing: %s (Towards %s) (%.1f / %.1f)", facing, towards, (double)(yaw * 180.0f / PI), (double)(pitch * 180.0f / PI));
+	snprintf(right[4], DEBUG_LINE_LEN, "Light: %d (%d sky, %d block)", light, sky, block_light);
+	snprintf(right[5], DEBUG_LINE_LEN, "Biome: %s", biome);
+	snprintf(right[6], DEBUG_LINE_LEN, "Day: %u", (unsigned)days);
+	snprintf(right[7], DEBUG_LINE_LEN, "Seed: %08X", (unsigned)world_seed);
+	if (target_valid) snprintf(right[8], DEBUG_LINE_LEN, "TARGET %d %d %d", target_x, target_y, target_z);
+	else snprintf(right[8], DEBUG_LINE_LEN, "TARGET NONE");
+	snprintf(right[9], DEBUG_LINE_LEN, "HELD %s", placeable_block_name(selected_block));
+	snprintf(right[10], DEBUG_LINE_LEN, "SHEETS %u BANDS %u KEPT %u", debug_sheet_chunks, debug_bands_before, debug_bands_after);
+
+	overlay_depth = 2.0f;
+	overlay_half_height = overlay_depth * tanf(view_fov * PI / 360.0f);
+	overlay_half_width = overlay_half_height * display_aspect;
+	overlay_scale_x = 2.0f * overlay_half_width / viewport_width;
+	overlay_scale_y = 2.0f * overlay_half_height / viewport_height;
+	guMtxIdentity(identity);
+	GX_LoadPosMtxImm(identity, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+	GX_SetColorUpdate(GX_TRUE);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	draw_debug_column(left, DEBUG_LEFT_LINES, 0, gui_width);
+	draw_debug_column(right, DEBUG_RIGHT_LINES, 1, gui_width);
+	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+}
+
+static u32 span_us(u64 start, u64 end)
+{
+	return (u32)ticks_to_microsecs(diff_ticks(start, end));
+}
+
+/* Keeps the largest value seen since boot. */
+static void track_peak(u32 value, u32 *peak)
+{
+	if (value > *peak) *peak = value;
+}
+
+/* Smoothed CPU time of the frame outside the world jobs. It rises at once and falls slowly, so one light frame does not raise the budget. */
+static u32 nonworld_avg_us;
+
+/*
+ * Hands the world jobs what the frame has left after its other CPU work, minus a margin for one overrunning step. The GPU
+ * wait is not CPU work and the world jobs run before it, so it does not cut the budget. Urgent loads get the whole room
+ * above a small keepalive. A frame whose other work fills the budget leaves the world only the keepalive.
+ */
+static u32 next_world_budget(u32 nonworld_us)
+{
+	static u32 margin_us = WORLD_STEP_MARGIN_US;
+	static u32 budget_us = WORLD_JOB_BUDGET_US;
+	int urgent = world_load_urgent();
+	u32 floor_us = urgent ? WORLD_JOB_KEEPALIVE_US : WORLD_JOB_BUDGET_US;
+	u32 max_us = urgent ? WORLD_JOB_URGENT_MAX_US : WORLD_JOB_BUDGET_MAX_US;
+	u32 wanted = debug_world_call_peak_us + 500;
+	s32 room_us;
+	u32 target_us;
+	if (nonworld_us > nonworld_avg_us) nonworld_avg_us = nonworld_us;
+	else nonworld_avg_us -= (nonworld_avg_us - nonworld_us) / 8;
+	if (wanted > margin_us) margin_us = wanted;
+	else margin_us -= (margin_us - wanted) / 16;
+	if (margin_us > WORLD_STEP_MARGIN_US) margin_us = WORLD_STEP_MARGIN_US;
+	if (margin_us < WORLD_STEP_MARGIN_MIN_US) margin_us = WORLD_STEP_MARGIN_MIN_US;
+	room_us = (s32)frame_budget_us - (s32)nonworld_avg_us - (s32)margin_us;
+	target_us = room_us < 0 ? 0 : (u32)room_us;
+	if (target_us > max_us) target_us = max_us;
+	if (target_us < floor_us) target_us = floor_us;
+	/* falls at once so a heavy frame is cut in the next frame, rises by one step per frame */
+	if (target_us < budget_us) budget_us = target_us;
+	else if (budget_us + WORLD_JOB_STEP_UP_US < target_us) budget_us += WORLD_JOB_STEP_UP_US;
+	else budget_us = target_us;
+	return budget_us;
+}
+
+void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 render_start, u64 wait_start, u64 gpu_done, u64 flip_done, u64 frame_end)
+{
+	/* CPU time excludes the GPU wait and the vsync wait, which are idle time for the CPU */
+	u32 nonworld_us, cpu_us;
+	u64 elapsed_us;
+	int job;
+	/* the update is everything that moves the world each frame: entities, mobs and their paths, arrows, particles, ambience, fire and fluid */
+	debug_update_us = span_us(update_start, world_start);
+	{
+		static u32 peak_frames;
+		int stage;
+		u32 stage_us[UPD_COUNT];
+		for (stage = 0; stage < UPD_COUNT; ++stage) stage_us[stage] = (u32)ticks_to_microsecs(update_stage_ticks[stage]);
+		/* mobs include their path searches and ambience includes fire, so those are taken out to show each once */
+		stage_us[UPD_MOBS] = stage_us[UPD_MOBS] > stage_us[UPD_PATH] ? stage_us[UPD_MOBS] - stage_us[UPD_PATH] : 0;
+		stage_us[UPD_AMBIENCE] = stage_us[UPD_AMBIENCE] > stage_us[UPD_FIRE] ? stage_us[UPD_AMBIENCE] - stage_us[UPD_FIRE] : 0;
+		if (++peak_frames >= 300) {
+			peak_frames = 0;
+			memset(debug_update_stage_peak_us, 0, sizeof(debug_update_stage_peak_us));
+			debug_update_peak_us = 0;
+		}
+		for (stage = 0; stage < UPD_COUNT; ++stage) {
+			debug_update_stage_us[stage] = stage_us[stage];
+			track_peak(stage_us[stage], &debug_update_stage_peak_us[stage]);
+			update_stage_ticks[stage] = 0;
+		}
+	}
+	debug_world_us = span_us(world_start, render_start);
+	debug_gpu_wait_us = span_us(wait_start, gpu_done);
+	debug_render_us = span_us(render_start, wait_start) + span_us(flip_done, frame_end);
+	nonworld_us = span_us(frame_start, world_start) + span_us(render_start, wait_start) + span_us(flip_done, frame_end);
+	cpu_us = nonworld_us + debug_world_us;
+	debug_cpu_busy = cpu_us * 100 / frame_budget_us;
+	/* A frame over one and a half budgets is a hitch: note which part of it took longest, and keep the note for a while so it can be read */
+	{
+		static u32 spike_age;
+		if (++spike_age > 1200) {
+			spike_age = 0;
+			debug_spike_us = 0;
+			debug_spike_name = "NONE";
+		}
+		if (cpu_us > frame_budget_us + frame_budget_us / 2 && cpu_us > debug_spike_us / 2) {
+			static const char *const names[UPD_COUNT] = { "ENTITIES", "MOBS", "PATHS", "SHOTS", "PARTICLES", "AMBIENCE", "FIRE", "FLUID" };
+			const char *worst = "OTHER";
+			u32 worst_us = 0;
+			int stage;
+			for (stage = 0; stage < UPD_COUNT; ++stage)
+				if (debug_update_stage_us[stage] > worst_us) {
+					worst_us = debug_update_stage_us[stage];
+					worst = names[stage];
+				}
+			if (sound_last_work_us() > worst_us) { worst_us = sound_last_work_us(); worst = "SOUND"; }
+			if (debug_world_us > worst_us) { worst_us = debug_world_us; worst = "WORLD JOBS"; }
+			if (debug_render_us > worst_us) { worst_us = debug_render_us; worst = "RENDER"; }
+			debug_spike_us = cpu_us;
+			debug_spike_name = worst;
+			spike_age = 0;
+		}
+	}
+	debug_world_budget_us = next_world_budget(nonworld_us);
+	track_peak(debug_update_us, &debug_update_peak_us);
+	track_peak(debug_world_us, &debug_world_peak_us);
+	track_peak(debug_render_us, &debug_render_peak_us);
+	track_peak(debug_gpu_wait_us, &debug_gpu_wait_peak_us);
+	fps_window_frames++;
+	elapsed_us = ticks_to_microsecs(diff_ticks(fps_window_start, frame_end));
+	if (elapsed_us >= 1000000) {
+		for (job = JOB_PREFETCH; job <= JOB_MESH; ++job) {
+			debug_job_ms_per_sec[job] = (u32)(ticks_to_microsecs(world_job_ticks[job]) * 1000u / elapsed_us);
+			world_job_ticks[job] = 0;
+		}
+		debug_remesh_ms_per_sec = (u32)(ticks_to_microsecs(remesh_ticks) * 1000u / elapsed_us);
+		remesh_ticks = 0;
+		debug_fps = (u32)((u64)fps_window_frames * 1000000 / elapsed_us);
+		debug_chunk_updates = chunk_update_count;
+		chunk_update_count = 0;
+		debug_chunks_done = chunk_done_count;
+		chunk_done_count = 0;
+		fps_window_frames = 0;
+		fps_window_start = frame_end;
+	}
+	if (throughput_window_start) {
+		u64 throughput_us = ticks_to_microsecs(diff_ticks(throughput_window_start, frame_end));
+		if (throughput_us >= 5000000) {
+			debug_first_chunks_tenths = (u32)((u64)first_chunk_count * 10000000u / throughput_us);
+			first_chunk_count = 0;
+			throughput_window_start = frame_end;
+		}
+	}
+}
+
+void show_status(const char *message)
+{
+	status_message = message;
+	status_time = gettime();
+}
+
+/* Screen-space drawing for menus and status text. Restores the 3D state afterwards. */
+void begin_gui(void)
+{
+	Mtx identity;
+	overlay_depth = 2.0f;
+	overlay_half_height = overlay_depth * tanf(view_fov * PI / 360.0f);
+	overlay_half_width = overlay_half_height * display_aspect;
+	overlay_scale_x = 2.0f * overlay_half_width / viewport_width;
+	overlay_scale_y = 2.0f * overlay_half_height / viewport_height;
+	guMtxIdentity(identity);
+	GX_LoadPosMtxImm(identity, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+}
+
+void end_gui(void)
+{
+	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+}
+
+static void draw_gui_box(f32 x, f32 y, f32 width, f32 height, GXColor color)
+{
+	setup_color_pipeline();
+	GX_Begin(GX_QUADS, GX_VTXFMT2, 4);
+	draw_overlay_quad(x * GUI_SCALE, y * GUI_SCALE, width * GUI_SCALE, height * GUI_SCALE, color);
+	GX_End();
+}
+
+/* GUI quads are textured and tinted by vertex colour, so white draws the texture unchanged. */
+static void gui_bind(GXTexObj *texture)
+{
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+	GX_SetNumChans(1);
+	GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+	GX_SetNumTexGens(1);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	GX_SetNumTevStages(1);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+	GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	GX_SetCullMode(GX_CULL_NONE);
+	GX_SetFog(GX_FOG_NONE, 0.0f, 0.0f, PROJECTION_NEAR, PROJECTION_FAR, frame_sky_color);
+	GX_LoadTexObj(texture, GX_TEXMAP0);
+}
+
+/* Rotation and scale applied to GUI vertices until the next gui_set_transform call. */
+static f32 gui_origin_x, gui_origin_y, gui_scale = 1.0f, gui_cos = 1.0f, gui_sin;
+
+static void gui_set_transform(f32 x, f32 y, f32 degrees, f32 scale)
+{
+	f32 radians = degrees * PI / 180.0f;
+	gui_origin_x = x;
+	gui_origin_y = y;
+	gui_scale = scale;
+	gui_cos = cosf(radians);
+	gui_sin = sinf(radians);
+}
+
+/* x and y in GUI units. */
+static void gui_vertex(f32 x, f32 y, f32 u, f32 v, GXColor color)
+{
+	f32 gx = gui_origin_x + gui_scale * (gui_cos * x - gui_sin * y);
+	f32 gy = gui_origin_y + gui_scale * (gui_sin * x + gui_cos * y);
+	GX_Position3f32(-overlay_half_width + gx * GUI_SCALE * overlay_scale_x,
+		overlay_half_height - gy * GUI_SCALE * overlay_scale_y, -overlay_depth);
+	GX_Color4u8(color.r, color.g, color.b, color.a);
+	GX_TexCoord2f32(u, v);
+}
+
+/* Textured quad with texture coordinates from (u0, v0) to (u1, v1). The texture must already be bound. */
+static void gui_quad(f32 x, f32 y, f32 w, f32 h, f32 u0, f32 v0, f32 u1, f32 v1, GXColor color)
+{
+	GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+	gui_vertex(x, y, u0, v0, color);
+	gui_vertex(x + w, y, u1, v0, color);
+	gui_vertex(x + w, y + h, u1, v1, color);
+	gui_vertex(x, y + h, u0, v1, color);
+	GX_End();
+}
+
+/* Sub-rectangle (tx, ty, tw, th) of a sheet that is sheet_w by sheet_h texels. */
+static void gui_sprite(f32 x, f32 y, f32 w, f32 h, f32 tx, f32 ty, f32 tw, f32 th, f32 sheet_w, f32 sheet_h, GXColor color)
+{
+	gui_quad(x, y, w, h, tx / sheet_w, ty / sheet_h, (tx + tw) / sheet_w, (ty + th) / sheet_h, color);
+}
+
+/* Text in the font sheet. The font is bound by this call. */
+static void gui_text(const char *text, f32 x, f32 y, GXColor color)
+{
+	int glyphs = font_glyph_count(text);
+	if (!glyphs) return;
+	gui_bind(&font_texture);
+	GX_Begin(GX_QUADS, GX_VTXFMT1, (u16)(glyphs * 4));
+	for (; *text; ++text) {
+		u8 character = (u8)*text;
+		f32 width = (f32)font_widths[character];
+		f32 u0 = (f32)((character & 15) * FONT_CELL) / FONT_SIZE;
+		f32 v0 = (f32)((character >> 4) * FONT_CELL) / FONT_SIZE;
+		f32 u1 = u0 + width / FONT_SIZE;
+		f32 v1 = v0 + (f32)FONT_CELL / FONT_SIZE;
+		if (width > 0.0f) {
+			gui_vertex(x, y, u0, v0, color);
+			gui_vertex(x + width, y, u1, v0, color);
+			gui_vertex(x + width, y + FONT_CELL, u1, v1, color);
+			gui_vertex(x, y + FONT_CELL, u0, v1, color);
+		}
+		x += (f32)font_advance(character);
+	}
+	GX_End();
+}
+
+static void gui_text_shadow(const char *text, f32 x, f32 y, GXColor color)
+{
+	GXColor shadow = { color.r >> 2, color.g >> 2, color.b >> 2, color.a };
+	gui_text(text, x + 1.0f, y + 1.0f, shadow);
+	gui_text(text, x, y, color);
+}
+
+void gui_text_centered(const char *text, f32 center_x, f32 y, GXColor color)
+{
+	gui_text_shadow(text, center_x - (f32)font_text_width(text) * 0.5f, y, color);
+}
+
+void add_slot(f32 x, f32 y, f32 w, f32 h, int row, int col, int kind, int action, int value, const char *label)
+{
+	MenuSlot *slot;
+	if (menu_slot_count >= MENU_MAX_SLOTS) return;
+	slot = &menu_slots[menu_slot_count++];
+	slot->x = x;
+	slot->y = y;
+	slot->w = w;
+	slot->h = h;
+	slot->row = row;
+	slot->col = col;
+	slot->value = value;
+	slot->kind = (u8)kind;
+	slot->action = (u8)action;
+	snprintf(slot->label, sizeof(slot->label), "%s", label);
+}
+
+/* Index of the focused slot. Falls back to the first slot when focus is unset. */
+int menu_current_index(void)
+{
+	int i;
+	for (i = 0; i < menu_slot_count; ++i)
+		if (menu_slots[i].row == menu_sel_row && menu_slots[i].col == menu_sel_col) return i;
+	return 0;
+}
+
+/* Keeps the highlighted world inside the visible list rows. */
+void ensure_world_visible(void)
+{
+	if (world_selection < world_scroll) world_scroll = world_selection;
+	if (world_selection >= world_scroll + WORLD_VISIBLE_ROWS) world_scroll = world_selection - WORLD_VISIBLE_ROWS + 1;
+}
+
+/* Button background: left and right halves of the sheet, so any width works. */
+static void draw_button_sprite(f32 x, f32 y, f32 w, int hovered)
+{
+	f32 v = hovered ? WIDGET_HOVER_V : WIDGET_NORMAL_V;
+	f32 left = w * 0.5f;
+	f32 right = w - left;
+	gui_sprite(x, y, left, 20.0f, 0.0f, v, left, 20.0f, WIDGET_SHEET_W, WIDGET_SHEET_H, MENU_WHITE);
+	gui_sprite(x + left, y, right, 20.0f, WIDGET_SHEET_W - right, v, right, 20.0f, WIDGET_SHEET_W, WIDGET_SHEET_H, MENU_WHITE);
+}
+
+void draw_slot_sprites(int current)
+{
+	int i;
+	gui_bind(&widgets_texture);
+	for (i = 0; i < menu_slot_count; ++i) {
+		const MenuSlot *slot = &menu_slots[i];
+		int hovered = i == current;
+		if (slot->kind == SLOT_GLOBE)
+			gui_sprite(slot->x, slot->y, slot->w, slot->h, 0.0f, hovered ? WIDGET_GLOBE_HOVER_V : WIDGET_GLOBE_V,
+				slot->w, slot->h, WIDGET_SHEET_W, WIDGET_SHEET_H, MENU_WHITE);
+		else if (slot->kind == SLOT_BUTTON)
+			draw_button_sprite(slot->x, slot->y, slot->w, hovered);
+	}
+}
+
+void draw_slot_labels(int current)
+{
+	int i;
+	for (i = 0; i < menu_slot_count; ++i) {
+		const MenuSlot *slot = &menu_slots[i];
+		if (slot->kind != SLOT_BUTTON || !slot->label[0]) continue;
+		gui_text_centered(slot->label, slot->x + slot->w * 0.5f, slot->y + (slot->h - FONT_CELL) * 0.5f,
+			i == current ? MENU_TEXT_HOVER : MENU_TEXT);
+	}
+}
+
+void draw_list_box(const MenuSlot *list)
+{
+	draw_gui_box(list->x, list->y, list->w, list->h, MENU_LIST_SHADE);
+}
+
+/* Saved worlds in the list, with the highlight on the selected one. */
+void draw_world_list(const MenuSlot *list)
+{
+	int i, index;
+	gui_bind(&widgets_texture);
+	for (i = 0; i < WORLD_VISIBLE_ROWS && world_scroll + i < saved_world_count; ++i)
+		if (world_scroll + i == world_selection) draw_button_sprite(list->x, list->y + i * 24.0f, list->w, 1);
+	for (i = 0; i < WORLD_VISIBLE_ROWS && world_scroll + i < saved_world_count; ++i) {
+		char label[MENU_LABEL_LEN];
+		index = world_scroll + i;
+		snprintf(label, sizeof(label), "%08X  %s", (unsigned)saved_worlds[index].seed,
+			game_mode_names[saved_worlds[index].settings.game_mode]);
+		gui_text_centered(label, list->x + list->w * 0.5f, list->y + i * 24.0f + (24.0f - FONT_CELL) * 0.5f,
+			index == world_selection ? MENU_TEXT_HOVER : MENU_TEXT);
+	}
+}
+
+/* Vanilla turn of each cube face in atlas order. Each face sits one unit in front of the view before its turn. */
+static const struct { char axis; f32 degrees; } panorama_face_turns[6] = {
+	{ 'y', 0.0f }, { 'y', 90.0f }, { 'y', 180.0f }, { 'y', -90.0f }, { 'x', 90.0f }, { 'x', -90.0f },
+};
+
+static void panorama_corner(f32 x, f32 y, f32 u, f32 v, GXColor color)
+{
+	GX_Position3f32(x, y, 1.0f);
+	GX_Color4u8(color.r, color.g, color.b, color.a);
+	GX_TexCoord2f32(u, v);
+}
+
+/* One face of the cube, sampled from its tile in the atlas. Half a texel is trimmed so linear filtering never reads the next tile. */
+static void draw_panorama_face(int face, GXColor color)
+{
+	f32 col = (f32)(face % 3), row = (f32)(face / 3);
+	f32 u0 = (col * PANORAMA_FACE_PX + 0.5f) / PANORAMA_ATLAS_W;
+	f32 u1 = ((col + 1.0f) * PANORAMA_FACE_PX - 0.5f) / PANORAMA_ATLAS_W;
+	f32 v0 = (row * PANORAMA_FACE_PX + 0.5f) / PANORAMA_ATLAS_H;
+	f32 v1 = ((row + 1.0f) * PANORAMA_FACE_PX - 0.5f) / PANORAMA_ATLAS_H;
+	panorama_corner(-1.0f, -1.0f, u0, v0, color);
+	panorama_corner(1.0f, -1.0f, u1, v0, color);
+	panorama_corner(1.0f, 1.0f, u1, v1, color);
+	panorama_corner(-1.0f, 1.0f, u0, v1, color);
+}
+
+/* Vanilla view: base flip and quarter turn, then pitch and yaw, then a quarter turn into screen axes. */
+static void panorama_view(f32 pitch, f32 yaw, Mtx out)
+{
+	Mtx screen = { { 0.0f, -1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f, 0.0f } };
+	Mtx flip, quarter, pitch_turn, yaw_turn, a, b;
+	guMtxRotDeg(flip, 'x', 180.0f);
+	guMtxRotDeg(quarter, 'z', 90.0f);
+	guMtxRotDeg(pitch_turn, 'x', pitch);
+	guMtxRotDeg(yaw_turn, 'y', yaw);
+	guMtxConcat(screen, flip, a);
+	guMtxConcat(a, quarter, b);
+	guMtxConcat(b, pitch_turn, a);
+	guMtxConcat(a, yaw_turn, out);
+}
+
+/* The whole cube seen through one projection, drawn with the alpha of one blur pass. */
+static void draw_panorama_pass(Mtx view, Mtx44 projection, u8 alpha)
+{
+	Mtx face_turn, face_view;
+	GXColor color = { 255, 255, 255, alpha };
+	int face;
+	GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+	for (face = 0; face < 6; ++face) {
+		guMtxRotDeg(face_turn, panorama_face_turns[face].axis, panorama_face_turns[face].degrees);
+		guMtxConcat(view, face_turn, face_view);
+		GX_LoadPosMtxImm(face_view, GX_PNMTX0);
+		GX_SetCurrentMtx(GX_PNMTX0);
+		GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+		draw_panorama_face(face, color);
+		GX_End();
+	}
+}
+
+/* Vertical gradient over the whole screen, in GUI units. */
+static void draw_gui_gradient(f32 width, f32 height, GXColor top, GXColor bottom)
+{
+	setup_color_pipeline();
+	GX_Begin(GX_QUADS, GX_VTXFMT2, 4);
+	overlay_vertex(0.0f, 0.0f, top);
+	overlay_vertex(width * GUI_SCALE, 0.0f, top);
+	overlay_vertex(width * GUI_SCALE, height * GUI_SCALE, bottom);
+	overlay_vertex(0.0f, height * GUI_SCALE, bottom);
+	GX_End();
+}
+
+/* Ticks since the first call; a float from boot time loses precision and steps the yaw. */
+f32 panorama_ticks(void)
+{
+	static u64 epoch_ms;
+	static int started;
+	u64 now = ticks_to_millisecs(gettime());
+	if (!started) {
+		epoch_ms = now;
+		started = 1;
+	}
+	return (f32)(u32)(now - epoch_ms) / PANORAMA_TICK_MS;
+}
+
+/* Vanilla title panorama: the square cube view is cropped to the screen with equal scale on both axes, then three passes shifted by one texel and averaged. */
+void draw_panorama(void)
+{
+	f32 ticks = panorama_ticks();
+	f32 yaw = fmodf(-ticks * PANORAMA_YAW_DEG_PER_TICK, 360.0f);
+	f32 pitch = PANORAMA_PITCH_BASE_DEG + PANORAMA_PITCH_AMP_DEG * sinf(ticks * 2.0f * PI / PANORAMA_PITCH_PERIOD_TICKS);
+	f32 crop = PANORAMA_CROP_PX / PANORAMA_FACE_PX;
+	f32 half_tan = tanf(PANORAMA_FOV * 0.5f * PI / 180.0f) * crop / display_aspect;
+	f32 fovy = 2.0f * atanf(half_tan) * 180.0f / PI;
+	f32 step = PANORAMA_BLUR_TEXELS * 2.0f * display_aspect / (PANORAMA_FACE_PX * crop);
+	GXColor haze_top = { 255, 255, 255, 128 }, haze_bottom = { 255, 255, 255, 0 };
+	GXColor shade_top = { 0, 0, 0, 0 }, shade_bottom = { 0, 0, 0, 128 };
+	Mtx44 cube_projection;
+	Mtx view, identity;
+	int pass;
+	guPerspective(cube_projection, fovy, display_aspect, PANORAMA_NEAR, PANORAMA_FAR);
+	panorama_view(pitch, yaw, view);
+	gui_bind(&panorama_texture);
+	for (pass = 0; pass < 3; ++pass) {
+		cube_projection[1][2] = -(f32)(pass - 1) * step;
+		draw_panorama_pass(view, cube_projection, (u8)(255 / (pass + 1)));
+	}
+	guMtxIdentity(identity);
+	GX_LoadPosMtxImm(identity, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+	draw_gui_gradient(menu_width, menu_height, haze_top, haze_bottom);
+	draw_gui_gradient(menu_width, menu_height, shade_top, shade_bottom);
+}
+
+void draw_dirt_background(void)
+{
+	gui_bind(&options_texture);
+	gui_quad(0.0f, 0.0f, menu_width, menu_height, 0.0f, 0.0f, menu_width / 16.0f, menu_height / 16.0f, MENU_DIRT_TINT);
+}
+
+/* One row of logo art, centred near the top. */
+void draw_logo(void)
+{
+	f32 w = menu_width * LOGO_WIDTH_RATIO;
+	f32 h = w * LOGO_SHEET_H / LOGO_CONTENT_W;
+	gui_bind(&logo_texture);
+	gui_sprite(menu_width * 0.5f - w * 0.5f + LOGO_OFFSET_X, menu_height * 0.12f, w, h, 0.0f, 0.0f, LOGO_CONTENT_W, LOGO_SHEET_H,
+		LOGO_SHEET_W, LOGO_SHEET_H, MENU_WHITE);
+}
+
+/* Splash texts. One is picked at random each launch. */
+static const char *const splash_texts[] = {
+	"extra blocky on the Wii!",
+	"60 FPS, please?",
+	"Play on the Wii!",
+	"trans rights!",
+	"brought by NanexDev",
+	"88MB of ram is enough",
+	"Have fun crafting!",
+	"plz don't sue me",
+	"Powered by libogc",
+	"Crafted with love",
+	"mods? good luck!",
+	"you are valid",
+	"Have a nice day!",
+	"Stay hydrated",
+	"who needs java?",
+	"who needs C++?",
+	"made with care for the Wii",
+	"yours, truly",
+	"#iamwritingthisat3am",
+	"have you done your homework?",
+	"good luck with IB Physics HL!",
+	"good luck with IB Math AA HL!",
+	"creepers everywhere!",
+	"Have you fed your cat today?",
+	"uwu owo uwu owo",
+	"never gonna give you up",
+	"yes",
+	"please don't sue me"
+
+	
+};
+
+static int splash_index = -1;
+
+/* Yellow splash. It pulses twice a second and scales to its text width, as vanilla does. */
+void draw_splash(void)
+{
+	const char *text;
+	u32 ms;
+	if (splash_index < 0) splash_index = (int)(make_world_seed() % SPLASH_COUNT);
+	text = splash_texts[splash_index];
+	ms = (u32)ticks_to_millisecs(gettime()) % 1000u;
+	f32 phase = (f32)ms / 1000.0f * 2.0f * PI;
+	f32 width = (f32)font_text_width(text);
+	f32 scale = (1.8f - fabsf(sinf(phase) * 0.1f)) * 100.0f / (width + 32.0f);
+	gui_set_transform(menu_width * 0.5f + 90.0f, 70.0f, -20.0f, scale);
+	gui_text_centered(text, 0.0f, -8.0f, MENU_YELLOW);
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+}
+
+/* Button lists for the controls tab, one entry per action. */
+static const char *const wii_control_lines[] = {
+	"Nunchuk stick: move", "D-pad: turn and look", "A: destroy block", "B: place block", "1: next block",
+	"2 or C: jump", "2 twice: fly (creative)", "Z: climb down", "Minus: save world", "Home: pause menu"
+};
+
+static const char *const gc_control_lines[] = {
+	"Left stick: move", "C-stick: look", "D-pad: turn and look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "X: next block",
+	"Y: inventory", "R: destroy block", "L: place block", "Z: climb down", "Start: pause menu"
+};
+
+/* Controller photo with its button list for the selected tab. */
+void draw_controls_panel(void)
+{
+	f32 cx = menu_width * 0.5f;
+	f32 image_w = controls_tab ? 128.0f : 100.0f;
+	const char *const *lines = controls_tab ? gc_control_lines : wii_control_lines;
+	int count = controls_tab ? (int)(sizeof(gc_control_lines) / sizeof(gc_control_lines[0])) : (int)(sizeof(wii_control_lines) / sizeof(wii_control_lines[0]));
+	int i;
+	gui_text_centered("Controls", cx, 10.0f, MENU_WHITE);
+	gui_bind(controls_tab ? &controls_gc_texture : &controls_wii_texture);
+	gui_quad(12.0f + (128.0f - image_w) * 0.5f, 60.0f, image_w, 100.0f, 0.0f, 0.0f, 1.0f, 1.0f, MENU_WHITE);
+	for (i = 0; i < count; ++i)
+		gui_text(lines[i], 152.0f, 60.0f + i * 11.0f, MENU_TEXT);
+}
+
+void draw_title_footer(void)
+{
+	const char *copyright = "Copyright Mojang AB. Do not distribute!";
+	gui_text("Minecraft " MINECRAFT_VERSION, 2.0f, menu_height - 10.0f, MENU_WHITE);
+	gui_text(copyright, menu_width - (f32)font_text_width(copyright) - 2.0f, menu_height - 10.0f, MENU_WHITE);
+}
+
+/* Diagnostic line above the title footer. Row 0 is the highest. */
+void draw_title_timing(const char *text, u32 row)
+{
+	gui_text(text, 2.0f, menu_height - 33.0f + (f32)row * 11.0f, MENU_WHITE);
+}
+
+/* Dark frame with a green fill. Fraction is clamped to 0 to 1. */
+void draw_loading_bar(f32 center_x, f32 y, f32 width, f32 fraction)
+{
+	GXColor dark = { 0, 0, 0, 255 };
+	GXColor back = { 48, 48, 48, 255 };
+	GXColor green = { 128, 255, 32, 255 };
+	f32 x = center_x - width * 0.5f;
+	if (fraction < 0.0f) fraction = 0.0f;
+	if (fraction > 1.0f) fraction = 1.0f;
+	draw_gui_box(x - 1.0f, y - 1.0f, width + 2.0f, 8.0f, dark);
+	draw_gui_box(x, y, width, 6.0f, back);
+	if (fraction > 0.0f) draw_gui_box(x, y, width * fraction, 6.0f, green);
+}
+
+static void draw_hud_icon(f32 x, f32 y, f32 u, f32 v)
+{
+	gui_sprite(x, y, HUD_ICON_SIZE, HUD_ICON_SIZE, u, v, HUD_ICON_SIZE, HUD_ICON_SIZE, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+}
+
+/* Experience needed to go from a level to the next, as in vanilla. */
+static u32 xp_to_next_level(u32 level)
+{
+	if (level < 16) return 2 * level + 7;
+	if (level < 31) return 5 * level - 38;
+	return 9 * level - 158;
+}
+
+/* Splits total experience into a level and the fraction of the bar filled. */
+static u32 xp_level_progress(u32 total, f32 *fraction)
+{
+	u32 level = 0, left = total, need;
+	while (left >= (need = xp_to_next_level(level))) {
+		left -= need;
+		++level;
+	}
+	*fraction = (f32)left / (f32)xp_to_next_level(level);
+	return level;
+}
+
+/* Game ticks of the HUD clock: vanilla's updateCounter, 20 a second. */
+static u32 hud_tick(void)
+{
+	return (u32)(ticks_to_millisecs(gettime()) / 50u);
+}
+
+/* A repeatable pseudo random number from a tick and an index, standing in for the HUD's per-tick seeded Random. */
+static u32 hud_noise(u32 tick, u32 index)
+{
+	u32 h = tick * 312871u + index * 2654435761u;
+	h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+	return h;
+}
+
+/* Hearts as GuiIngame.renderPlayerStats: they flash for a second after a hit (the health before it shows white) and for half a second after healing, shake at two hearts or less, bounce in turn under regeneration, and turn green with poison or black with wither. */
+static void draw_health_row(f32 x, f32 y, f32 value)
+{
+	static int shown = -1, last = -1;
+	static u32 last_ms, flash_until;
+	u32 tick = hud_tick(), now_ms = (u32)ticks_to_millisecs(gettime());
+	int health_now = (int)ceilf(value), i, flash, bounce = -1, tint = 0;
+	if (shown < 0) { shown = last = health_now; last_ms = now_ms; }
+	if (health_now < shown) { flash_until = tick + 20; last_ms = now_ms; }
+	else if (health_now > shown) { flash_until = tick + 10; last_ms = now_ms; }
+	if (now_ms - last_ms > 1000u) { last = health_now; last_ms = now_ms; }
+	shown = health_now;
+	flash = flash_until > tick && ((flash_until - tick) / 3u) % 2u == 1u;
+	if (effect_amp(FX_REGEN) >= 0) bounce = (int)(tick % 25u);
+	if (effect_amp(FX_POISON) >= 0) tint = 36;
+	else if (effect_amp(FX_WITHER) >= 0) tint = 72;
+	for (i = 0; i < HUD_ICON_COUNT; ++i) {
+		f32 ix = x + i * HUD_ICON_STEP, iy = y;
+		if (health_now <= 4) iy += (f32)(hud_noise(tick, (u32)i) & 1u);
+		if (i == bounce) iy -= 2.0f;
+		draw_hud_icon(ix, iy, flash ? 25.0f : 16.0f, HUD_HEART_V);
+		if (flash) {
+			if (i * 2 + 1 < last) draw_hud_icon(ix, iy, 16.0f + tint + 54.0f, HUD_HEART_V);
+			else if (i * 2 + 1 == last) draw_hud_icon(ix, iy, 16.0f + tint + 63.0f, HUD_HEART_V);
+		}
+		if (i * 2 + 1 < health_now) draw_hud_icon(ix, iy, 16.0f + tint + 36.0f, HUD_HEART_V);
+		else if (i * 2 + 1 == health_now) draw_hud_icon(ix, iy, 16.0f + tint + 45.0f, HUD_HEART_V);
+	}
+}
+
+/* Food from the right: drumsticks shake once the saturation is gone, as often as the bar is short, and go green and dark with hunger. */
+static void draw_food_row(f32 right, f32 y, f32 value)
+{
+	u32 tick = hud_tick();
+	int food_now = (int)value, i, hungry = effect_amp(FX_HUNGER) >= 0;
+	int shake = saturation <= 0.0f && tick % (u32)(food_now * 3 + 1) == 0;
+	for (i = 0; i < HUD_ICON_COUNT; ++i) {
+		f32 ix = right - i * HUD_ICON_STEP, iy = y;
+		if (shake) iy += (f32)(int)(hud_noise(tick, (u32)i) % 3u) - 1.0f;
+		draw_hud_icon(ix, iy, hungry ? 133.0f : 16.0f, HUD_FOOD_V);
+		if (i * 2 + 2 <= food_now) draw_hud_icon(ix, iy, hungry ? 88.0f : 52.0f, HUD_FOOD_V);
+		else if (i * 2 + 1 == food_now) draw_hud_icon(ix, iy, hungry ? 97.0f : 61.0f, HUD_FOOD_V);
+	}
+}
+
+/* Armour row above the hearts: an outline per slot of ten, a half or full plate over it for the defence points (hud_icons v 9). */
+static void draw_armor_row(f32 x, f32 y, int points)
+{
+	int i;
+	for (i = 0; i < HUD_ICON_COUNT; ++i) {
+		f32 u = 16.0f;
+		if (i * 2 + 1 < points) u = 34.0f;
+		else if (i * 2 + 1 == points) u = 25.0f;
+		draw_hud_icon(x + i * HUD_ICON_STEP, y, u, 9.0f);
+	}
+}
+
+/* Air bubbles above the food while the head is under water: full ones, then a popped one (hud_icons v 18). */
+static void draw_air_row(f32 right, f32 y)
+{
+	int full = (int)ceilf((player_air - 2.0f) * 10.0f / PLAYER_AIR_MAX), total = (int)ceilf(player_air * 10.0f / PLAYER_AIR_MAX), i;
+	if (full < 0) full = 0;
+	for (i = 0; i < total; ++i) draw_hud_icon(right - i * HUD_ICON_STEP, y, i < full ? 16.0f : 25.0f, 18.0f);
+}
+
+/* Active effects down the right edge: the icon and the time left. */
+static void draw_effect_icons(f32 gui_width)
+{
+	int id, row = 0;
+	for (id = 1; id < FX_COUNT; ++id) {
+		int col, line;
+		char text[24];
+		f32 x = gui_width - 24.0f, y = 4.0f + row * 22.0f;
+		if (effects[id].ticks <= 0) continue;
+		effect_icon(id, &col, &line);
+		gui_bind(&container_texture);
+		gui_sprite(x, y, 18.0f, 18.0f, (f32)(col * 18), (f32)(198 + line * 18), 18.0f, 18.0f, 512.0f, 512.0f, MENU_WHITE);
+		snprintf(text, sizeof text, "%d:%02d", (int)(effects[id].ticks / 1200), (int)(effects[id].ticks / 20 % 60));
+		gui_text(text, x - (f32)font_text_width(text) - 2.0f, y + 5.0f, MENU_WHITE);
+		++row;
+	}
+}
+
+/* Experience bar above the hotbar, with the level number over it. */
+static void draw_xp_bar(f32 left, f32 bar_y, f32 gui_width)
+{
+	GXColor green = { 128, 255, 32, 255 };
+	GXColor dark = { 0, 0, 0, 255 };
+	f32 fraction, fill_w;
+	u32 level = xp_level_progress(experience, &fraction);
+	char text[12];
+	gui_bind(&hud_icons_texture);
+	gui_sprite(left, bar_y, HUD_XP_BAR_W, HUD_XP_BAR_H, 0.0f, HUD_XP_EMPTY_V, HUD_XP_BAR_W, HUD_XP_BAR_H, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+	fill_w = floorf(fraction * HUD_XP_BAR_W);
+	if (fill_w > 0.0f) gui_sprite(left, bar_y, fill_w, HUD_XP_BAR_H, 0.0f, HUD_XP_FULL_V, fill_w, HUD_XP_BAR_H, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+	if (!level) return;
+	snprintf(text, sizeof text, "%u", (unsigned)level);
+	gui_text_centered(text, gui_width * 0.5f + 1.0f, bar_y - FONT_CELL + 3.0f, dark);
+	gui_text_centered(text, gui_width * 0.5f, bar_y - FONT_CELL + 2.0f, green);
+}
+
+/* Tinted icons use the plains biome colour for their tint kind, times the face shade. Icons are drawn for plains. */
+static GXColor icon_tint(int block, GXColor shade)
+{
+	u32 rgb = biome_def(BIOME_PLAINS)->tint[tint_kind(block)];
+	GXColor colour = { (u8)(shade.r * ((rgb >> 16) & 0xFF) / 255), (u8)(shade.g * ((rgb >> 8) & 0xFF) / 255), (u8)(shade.b * (rgb & 0xFF) / 255), shade.a };
+	return colour;
+}
+
+/* Flat icon of a block's first visible face, drawn from the atlas that layer uses. */
+static void draw_hud_block(int block, f32 x, f32 y)
+{
+	int layer, tile, tinted;
+	const AtlasGrid *grid;
+	GXColor colour;
+	if (is_sprite(block)) {
+		layer = sprite_layer(block);
+		tile = sprite_tile(block);
+	} else {
+		layer = LAYER_OPAQUE;
+		while (layer < LAYER_VINE && !face_in_layer(block, 0, layer)) ++layer;
+		tile = layer_tile(block, 0, layer);
+	}
+	tinted = is_tinted_layer(layer);
+	grid = tinted ? &tint_grid : &block_grid;
+	gui_bind(tinted ? &tint_texture : &block_atlas_texture);
+	colour = tinted ? icon_tint(block, MENU_WHITE) : MENU_WHITE;
+	gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, grid), atlas_v(tile, 0.0f, grid), atlas_u(tile, 1.0f, grid), atlas_v(tile, 1.0f, grid), colour);
+}
+
+/* Corners of the visible faces of an isometric cube drawn in a 16 pixel square: top, left (+z) and right (+x). */
+static const f32 iso_top[4][2] = { { 8.0f, 0.0f }, { 16.0f, 4.0f }, { 8.0f, 8.0f }, { 0.0f, 4.0f } };
+static const f32 iso_left[4][2] = { { 0.0f, 4.0f }, { 8.0f, 8.0f }, { 8.0f, 16.0f }, { 0.0f, 12.0f } };
+static const f32 iso_right[4][2] = { { 8.0f, 8.0f }, { 16.0f, 4.0f }, { 16.0f, 12.0f }, { 8.0f, 16.0f } };
+
+/* One layer of an isometric face. Tinted layers take the plains tint. */
+static void draw_iso_layer(int block, int face, int layer, const f32 corners[4][2], f32 x, f32 y, GXColor shade)
+{
+	int tile = layer_tile(block, face, layer), tinted = is_tinted_layer(layer), i;
+	const AtlasGrid *grid = tinted ? &tint_grid : &block_grid;
+	GXColor colour;
+	gui_bind(tinted ? &tint_texture : &block_atlas_texture);
+	colour = tinted ? icon_tint(block, shade) : shade;
+	if (tinted) {
+		GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+		GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+	}
+	GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+	for (i = 0; i < 4; ++i) {
+		f32 s = (i == 1 || i == 2) ? 1.0f : 0.0f;
+		f32 t = i >= 2 ? 1.0f : 0.0f;
+		gui_vertex(x + corners[i][0], y + corners[i][1], atlas_u(tile, s, grid), atlas_v(tile, t, grid), colour);
+	}
+	GX_End();
+	if (tinted) {
+		GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+		GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	}
+}
+
+/* One isometric face of a block, with every layer that covers it, lowest first. Corners are in order (0,0), (1,0), (1,1), (0,1) of the face texture. */
+static void draw_iso_face(int block, int face, const f32 corners[4][2], f32 x, f32 y, GXColor shade)
+{
+	int layer;
+	for (layer = LAYER_OPAQUE; layer < LAYER_VINE; ++layer) {
+		if (face_in_layer(block, face, layer)) draw_iso_layer(block, face, layer, corners, x, y, shade);
+	}
+}
+
+/* Solid block as an isometric cube: bright top, shaded sides. */
+static void draw_hud_cube(int block, f32 x, f32 y)
+{
+	draw_iso_face(block, 0, iso_top, x, y, MENU_WHITE);
+	draw_iso_face(block, 2, iso_left, x, y, ((GXColor){ 204, 204, 204, 255 }));
+	draw_iso_face(block, 5, iso_right, x, y, ((GXColor){ 153, 153, 153, 255 }));
+}
+
+/* Isometric point of a block-space position in the 16 pixel icon square. */
+static void iso_point(f32 px, f32 py, f32 pz, f32 *sx, f32 *sy)
+{
+	*sx = 8.0f + 8.0f * (px - pz);
+	*sy = 8.0f + 4.0f * (px + pz) - 8.0f * py;
+}
+
+/* Sort key of a model box along the view direction, so nearer boxes draw last. */
+static int box_depth(const ModelBox *box)
+{
+	return box->min[0] + box->max[0] + box->min[1] + box->max[1] + box->min[2] + box->max[2];
+}
+
+/* One visible face of a model box in an isometric icon, with the same texels as the mesh. */
+static void draw_iso_box_face(const ModelBox *box, const f32 lo[3], const f32 hi[3], int face, u8 shade, f32 x, f32 y)
+{
+	GXColor colour = { shade, shade, shade, 255 };
+	int tile = model_face_tile(box, face), i;
+	f32 st[4];
+	model_face_texels(lo, hi, face, box->flip, st);
+	gui_bind(&block_atlas_texture);
+	GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
+	for (i = 0; i < 4; ++i) {
+		f32 px = box_face_corners[face][i][0] ? hi[0] : lo[0];
+		f32 py = box_face_corners[face][i][1] ? hi[1] : lo[1];
+		f32 pz = box_face_corners[face][i][2] ? hi[2] : lo[2];
+		f32 sx, sy, s, t;
+		s = (st[0] + box_face_tc[face][i][0] * (st[1] - st[0])) / 16.0f;
+		t = (st[2] + box_face_tc[face][i][1] * (st[3] - st[2])) / 16.0f;
+		iso_point(px, py, pz, &sx, &sy);
+		gui_vertex(x + sx, y + sy, atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid), colour);
+	}
+	GX_End();
+}
+
+/* Model icon (slabs, stairs, fences and other models): top, +z and +x faces of each box, shaded like the cube icon. */
+static void draw_iso_model(int block, f32 x, f32 y)
+{
+	static const int faces[3] = { 0, 2, 5 };
+	static const u8 shades[3] = { 255, 204, 153 };
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int order[FENCE_MAX_BOXES];
+	int count = model_boxes(block, 0, boxes), i, j, k;
+	for (i = 0; i < count; ++i) order[i] = i;
+	for (i = 1; i < count; ++i) {
+		int current = order[i];
+		for (j = i; j > 0 && box_depth(&boxes[order[j - 1]]) > box_depth(&boxes[current]); --j) order[j] = order[j - 1];
+		order[j] = current;
+	}
+	for (i = 0; i < count; ++i) {
+		const ModelBox *box = &boxes[order[i]];
+		f32 lo[3], hi[3];
+		model_bounds(block, box, lo, hi);
+		for (k = 0; k < 3; ++k) draw_iso_box_face(box, lo, hi, faces[k], shades[k], x, y);
+	}
+}
+
+/* Hotbar icon: non-block items from the item atlas, models as isometric boxes, solid blocks as cubes, other blocks flat. */
+static void draw_hud_item(int item, f32 x, f32 y)
+{
+	int tile;
+	if (!is_block_item(item)) {
+			tile = item - ITEM_FIRST;
+			gui_bind(&item_atlas_texture);
+			gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, &item_grid), atlas_v(tile, 0.0f, &item_grid), atlas_u(tile, 1.0f, &item_grid), atlas_v(tile, 1.0f, &item_grid), MENU_WHITE);
+			return;
+	}
+	if (is_model(item) && !is_sprite(item)) draw_iso_model(item, x, y);
+	else if (is_solid(item) && !is_model(item) && !is_sprite(item)) draw_hud_cube(item, x, y);
+	else draw_hud_block(item, x, y);
+}
+
+/* Legacy UI sheet size and panel layout, in GUI units. Sprite texels are given where the sprites are drawn. */
+#define LEGACY_UI_W 420.0f
+#define LEGACY_UI_H 352.0f
+#define LEGACY_PANEL_W 209.0f
+#define LEGACY_PANEL_H 147.0f
+#define LEGACY_TAB_W 27.0f
+#define LEGACY_TAB_H 28.0f
+#define LEGACY_TAB_STEP 26.0f
+#define LEGACY_SLOT 18.0f
+#define LEGACY_HOTBAR_X 23.0f /* left edge of the 9-slot rows in the survival panel */
+#define LEGACY_CREATIVE_LIST_X 14.0f
+#define LEGACY_LIST_Y 28.0f
+#define LEGACY_SURVIVAL_HOTBAR_Y 90.0f
+#define LEGACY_CREATIVE_HOTBAR_Y 122.0f
+
+/* Solid rectangle in the font sheet's white pixel (the '|' glyph's column), tinted by color. */
+static void gui_fill(f32 x, f32 y, f32 w, f32 h, GXColor color)
+{
+	f32 u = (f32)((124 & 15) * FONT_CELL + 0.5f) / FONT_SIZE, v = (f32)((124 >> 4) * FONT_CELL + 1.5f) / FONT_SIZE;
+	gui_bind(&font_texture);
+	gui_quad(x, y, w, h, u, v, u, v, color);
+}
+
+/* RenderItem.renderItemOverlayIntoGUI: a 13 by 2 bar under the icon of a worn item, green when new and red when nearly gone. */
+static void draw_wear_bar(const ItemStack *stack, f32 x, f32 y)
+{
+	int max = item_def(stack->item)->durability;
+	int cap = max < 255 ? max : 255;
+	int left = (int)(255.0f - 255.0f * (f32)stack->wear / (f32)cap + 0.5f);
+	int width = (int)(13.0f * (f32)left / 255.0f + 0.5f);
+	GXColor back = { 0, 0, 0, 255 }, bar = { (u8)(255 - left), (u8)left, 0, 255 };
+	if (left < 0) left = 0;
+	gui_fill(x + 2.0f, y + 13.0f, 13.0f, 2.0f, back);
+	if (width > 0) gui_fill(x + 2.0f, y + 13.0f, (f32)width, 1.0f, bar);
+}
+
+/* Item icon in a slot, with the stack count when show_count is set and the stack holds two or more. */
+static void draw_slot_stack(const ItemStack *stack, f32 x, f32 y, int show_count)
+{
+	char label[4];
+	f32 label_x, label_y;
+	if (!stack->count) return;
+	draw_hud_item(stack->item, x, y);
+	if (stack->wear && item_def(stack->item)->durability) draw_wear_bar(stack, x, y);
+	if (!show_count || stack->count < 2) return;
+	snprintf(label, sizeof label, "%u", (unsigned)stack->count);
+	label_x = x + HUD_ITEM_SIZE - (f32)font_text_width(label);
+	label_y = y + HUD_ITEM_SIZE - FONT_CELL + 1.0f;
+	gui_text(label, label_x + 1.0f, label_y + 1.0f, ((GXColor){ 63, 63, 63, 255 }));
+	gui_text(label, label_x, label_y, MENU_WHITE);
+}
+
+/* Hotbar row with the selected slot framed. Stack counts are shown in survival only. */
+static void draw_hotbar_row(f32 left, f32 top, int show_counts)
+{
+	int slot;
+	gui_bind(&hud_widgets_texture);
+	gui_sprite(left, top, HUD_HOTBAR_W, HUD_HOTBAR_H, 0.0f, 0.0f, HUD_HOTBAR_W, HUD_HOTBAR_H, HUD_WIDGETS_SIZE, HUD_WIDGETS_SIZE, MENU_WHITE);
+	gui_sprite(left - 1.0f + hotbar_selection * HUD_SLOT_STEP, top - 1.0f, HUD_SELECT_SIZE, HUD_SELECT_SIZE, 0.0f, 22.0f, HUD_SELECT_SIZE, HUD_SELECT_SIZE, HUD_WIDGETS_SIZE, HUD_WIDGETS_SIZE, MENU_WHITE);
+	for (slot = 0; slot < HOTBAR_SLOTS; ++slot)
+		draw_slot_stack(&inventory[slot], left + 3.0f + slot * HUD_SLOT_STEP, top + 3.0f, show_counts);
+}
+
+/* Vanilla crosshair icon: 15 pixels at the top left of the icon sheet, centred on the screen. */
+#define HUD_CROSSHAIR_SIZE 15.0f
+#define HUD_CROSSHAIR_CENTRE 7.0f
+
+/* Inverted against the scene, as vanilla: the icon's white pixels show the opposite of what is behind them. */
+static void draw_crosshair(f32 gui_width, f32 gui_height)
+{
+	f32 x = floorf(gui_width * 0.5f) - HUD_CROSSHAIR_CENTRE;
+	f32 y = floorf(gui_height * 0.5f) - HUD_CROSSHAIR_CENTRE;
+	gui_bind(&hud_icons_texture);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_INVDSTCLR, GX_BL_ZERO, GX_LO_CLEAR);
+	GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+	gui_sprite(x, y, HUD_CROSSHAIR_SIZE, HUD_CROSSHAIR_SIZE, 0.0f, 0.0f, HUD_CROSSHAIR_SIZE, HUD_CROSSHAIR_SIZE, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+}
+
+/* Hotbar on screen in both modes. Survival adds hearts, food and the XP bar. The crosshair is hidden in spectator. */
+/* RenderBlocks fire in first person: the flames fill the lower part of the view, a little see-through, animated like the block. */
+static void draw_fire_overlay(f32 gui_width, f32 gui_height)
+{
+	u32 frame = (u32)(ticks_to_millisecs(gettime()) / 50u) % 32u;
+	GXColor flame = { 255, 255, 255, 230 };
+	f32 tile = gui_width / 3.0f, top = gui_height * 0.55f;
+	int i;
+	gui_bind(&fire_texture);
+	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_GREATER, 0);
+	for (i = 0; i < 3; ++i) gui_quad((f32)i * tile, top, tile, gui_height - top, 0.502f, ((f32)((frame + (u32)i * 11u) % 32u) + 0.01f) / 32.0f, 0.998f, ((f32)((frame + (u32)i * 11u) % 32u) + 0.99f) / 32.0f, flame);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	gui_bind(&hud_icons_texture);
+}
+
+/* ItemRenderer.renderWarpedTextureOverlay: with the eyes under water the screen gets the ripple texture at half strength, sliding as the view turns. */
+static void draw_underwater_overlay(f32 gui_width, f32 gui_height)
+{
+	GXColor tint;
+	GXColor light = light_color_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
+	f32 lit = (f32)(light.r * (int)frame_daylight_color.r / 255);
+	f32 u = -yaw / 6.2831853f * 4.0f * 0.5f, v = pitch / 6.2831853f * 4.0f * 0.5f;
+	if ((f32)light.a > lit) lit = (f32)light.a;
+	tint.r = tint.g = tint.b = (u8)lit;
+	tint.a = 128;
+	gui_bind(&underwater_texture);
+	gui_quad(0.0f, 0.0f, gui_width, gui_height, u, v, u + 4.0f, v + 4.0f * gui_height / gui_width, tint);
+	gui_bind(&hud_icons_texture);
+}
+
+void draw_hud(void)
+{
+	f32 gui_width = (f32)viewport_width / GUI_SCALE;
+	f32 gui_height = (f32)viewport_height / GUI_SCALE;
+	f32 left = floorf((gui_width - HUD_HOTBAR_W) * 0.5f);
+	f32 top = gui_height - HUD_HOTBAR_H;
+	if (spectator_mode) return; /* a spectator sees no hotbar, bars or crosshair */
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	if (frame_underwater) draw_underwater_overlay(gui_width, gui_height);
+	draw_hotbar_row(left, top, survival_active);
+	if (survival_active) {
+		gui_bind(&hud_icons_texture);
+		draw_health_row(left, top - 17.0f, health);
+		draw_food_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 17.0f, food);
+		if (armor_points() > 0) draw_armor_row(left, top - 27.0f, armor_points());
+		if (player_air < PLAYER_AIR_MAX) draw_air_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 27.0f);
+		draw_xp_bar(left, top - HUD_XP_GAP, gui_width);
+		draw_effect_icons(gui_width);
+		if (sleep_fade() > 0.0f) {
+			GXColor black = { 0, 0, 0, (u8)(sleep_fade() * 255.0f) };
+			draw_gui_box(0.0f, 0.0f, gui_width, gui_height, black);
+		}
+	}
+	draw_crosshair(gui_width, gui_height);
+	if (player_burn_ticks > 0.0f) draw_fire_overlay(gui_width, gui_height);
+}
+
+/* Legacy UI sheet pieces, in texel coordinates. The sheet is built by tools/prepare_legacy_ui.py. */
+static void legacy_sprite(f32 x, f32 y, f32 w, f32 h, f32 tx, f32 ty, f32 tw, f32 th)
+{
+	gui_sprite(x, y, w, h, tx, ty, tw, th, LEGACY_UI_W, LEGACY_UI_H, MENU_WHITE);
+}
+
+static void draw_legacy_panel(f32 px, f32 py)
+{
+	legacy_sprite(px, py, LEGACY_PANEL_W, LEGACY_PANEL_H, 0.0f, 0.0f, 418.0f, 294.0f);
+}
+
+static void draw_legacy_tab(f32 x, f32 y)
+{
+	legacy_sprite(x, y, LEGACY_TAB_W, LEGACY_TAB_H, 0.0f, 294.0f, 54.0f, 56.0f);
+}
+
+static void draw_legacy_slot(f32 x, f32 y)
+{
+	legacy_sprite(x, y, LEGACY_SLOT, LEGACY_SLOT, 54.0f, 294.0f, 18.0f, 18.0f);
+}
+
+static void draw_legacy_highlight(f32 x, f32 y)
+{
+	legacy_sprite(x, y, LEGACY_SLOT, LEGACY_SLOT, 72.0f, 294.0f, 18.0f, 18.0f);
+}
+
+static void draw_legacy_selection(f32 x, f32 y)
+{
+	legacy_sprite(x - 3.0f, y - 3.0f, 24.0f, 24.0f, 90.0f, 294.0f, 24.0f, 24.0f);
+}
+
+/* Creative panel: block and item tabs, the 10 by 5 listing and the hotbar row. */
+static void draw_creative_menu(f32 px, f32 py)
+{
+	f32 list_x = px + LEGACY_CREATIVE_LIST_X;
+	f32 list_y = py + LEGACY_LIST_Y;
+	f32 hot_x = px + LEGACY_HOTBAR_X;
+	f32 hot_y = py + LEGACY_CREATIVE_HOTBAR_Y;
+	int tab, row, col, slot, index, count;
+
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	gui_bind(&legacy_ui_texture);
+	draw_legacy_panel(px, py);
+	for (tab = 0; tab < CREATIVE_TAB_COUNT; ++tab) {
+		if (tab == creative_menu.tab) draw_legacy_tab(px + 1.0f + tab * LEGACY_TAB_STEP, py - 2.0f);
+	}
+	for (row = 0; row < CREATIVE_ROWS; ++row) {
+		for (col = 0; col < CREATIVE_COLUMNS; ++col) draw_legacy_slot(list_x + col * LEGACY_SLOT, list_y + row * LEGACY_SLOT);
+	}
+	for (slot = 0; slot < HOTBAR_SLOTS; ++slot) draw_legacy_slot(hot_x + slot * LEGACY_SLOT, hot_y);
+	if (!creative_menu.on_hotbar) {
+		row = creative_menu.cursor / CREATIVE_COLUMNS - creative_menu.scroll;
+		col = creative_menu.cursor % CREATIVE_COLUMNS;
+		draw_legacy_highlight(list_x + col * LEGACY_SLOT, list_y + row * LEGACY_SLOT);
+	}
+	draw_legacy_selection(hot_x + hotbar_selection * LEGACY_SLOT, hot_y);
+
+	for (tab = 0; tab < CREATIVE_TAB_COUNT; ++tab)
+		draw_hud_item(creative_tab_icon(tab), px + 6.0f + tab * LEGACY_TAB_STEP, py + 4.0f);
+	count = creative_count(creative_menu.tab);
+	for (row = 0; row < CREATIVE_ROWS; ++row) {
+		for (col = 0; col < CREATIVE_COLUMNS; ++col) {
+			index = (creative_menu.scroll + row) * CREATIVE_COLUMNS + col;
+			if (index < count)
+				draw_hud_item(creative_entry(creative_menu.tab, index), list_x + col * LEGACY_SLOT + 1.0f, list_y + row * LEGACY_SLOT + 1.0f);
+		}
+	}
+	for (slot = 0; slot < HOTBAR_SLOTS; ++slot)
+		draw_slot_stack(&inventory[slot], hot_x + slot * LEGACY_SLOT + 1.0f, hot_y + 1.0f, 0);
+}
+
+/* Screen position of an inventory slot in the survival panel. Slots 0 to 8 are the hotbar, 9 to 35 the grid. */
+static void inventory_slot_pos(int index, f32 px, f32 py, f32 *x, f32 *y)
+{
+	if (index < HOTBAR_SLOTS) {
+		*x = px + LEGACY_HOTBAR_X + index * LEGACY_SLOT;
+		*y = py + LEGACY_SURVIVAL_HOTBAR_Y;
+	} else {
+		int grid = index - HOTBAR_SLOTS;
+		*x = px + LEGACY_HOTBAR_X + (grid % HOTBAR_SLOTS) * LEGACY_SLOT;
+		*y = py + LEGACY_LIST_Y + (grid / HOTBAR_SLOTS) * LEGACY_SLOT;
+	}
+}
+
+/* Survival inventory: 9 by 3 grid over the hotbar, the cursor frame and the held stack at the cursor. */
+static void draw_survival_inventory(f32 px, f32 py)
+{
+	int index;
+	f32 x, y;
+
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	gui_bind(&legacy_ui_texture);
+	draw_legacy_panel(px, py);
+	for (index = 0; index < INVENTORY_SLOTS; ++index) {
+		inventory_slot_pos(index, px, py, &x, &y);
+		draw_legacy_slot(x, y);
+	}
+	inventory_slot_pos(inventory_cursor_slot(), px, py, &x, &y);
+	draw_legacy_highlight(x, y);
+	for (index = 0; index < INVENTORY_SLOTS; ++index) {
+		inventory_slot_pos(index, px, py, &x, &y);
+		draw_slot_stack(&inventory[index], x + 1.0f, y + 1.0f, 1);
+	}
+	if (held_stack.count) {
+		inventory_slot_pos(inventory_cursor_slot(), px, py, &x, &y);
+		draw_slot_stack(&held_stack, x + 4.0f, y + 4.0f, 1);
+	}
+}
+
+/* Vanilla container screens from container_ui.tpl: the panel, the furnace flame and arrow, the labels, every slot and the held stack. */
+static void draw_container_screen(void)
+{
+	static const u16 origin[5][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256} };
+	GXColor dim = { 16, 16, 16, 190 }, light = { 255, 255, 255, 110 }, label = { 64, 64, 64, 255 };
+	f32 gui_width = (f32)viewport_width / GUI_SCALE, gui_height = (f32)viewport_height / GUI_SCALE;
+	f32 panel_h = container_kind == UI_CHEST ? 168.0f : 166.0f;
+	f32 px = floorf((gui_width - 176.0f) * 0.5f), py = floorf((gui_height - panel_h) * 0.5f);
+	f32 ox = (f32)origin[container_kind][0], oy = (f32)origin[container_kind][1];
+	const TileEntity *te = container_tile();
+	int i;
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	draw_gui_box(0.0f, 0.0f, gui_width, gui_height, dim);
+	gui_bind(&container_texture);
+	if (container_kind == UI_CHEST) {
+		gui_sprite(px, py, 176.0f, 71.0f, ox, oy, 176.0f, 71.0f, 512.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py + 71.0f, 176.0f, 97.0f, ox, oy + 126.0f, 176.0f, 97.0f, 512.0f, 512.0f, MENU_WHITE);
+	} else {
+		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 512.0f, 512.0f, MENU_WHITE);
+	}
+	if (container_kind == UI_FURNACE && te) {
+		/* flame: burn left of its total, 13 rows rising from the bottom. arrow: cook progress of 24 columns */
+		int flame = te->burn_max ? (int)((f32)te->burn * 13.0f / (f32)te->burn_max + 0.999f) : 0;
+		int arrow = (int)((f32)te->cook * 24.0f / 200.0f);
+		if (te->burn > 0) gui_sprite(px + 56.0f, py + 36.0f + 12.0f - (f32)flame + 1.0f, 14.0f, (f32)flame + 1.0f, ox + 176.0f, oy + 12.0f - (f32)flame + 1.0f, 14.0f, (f32)flame + 1.0f, 512.0f, 512.0f, MENU_WHITE);
+		if (arrow > 0) gui_sprite(px + 79.0f, py + 34.0f, (f32)arrow + 1.0f, 16.0f, ox + 176.0f, oy + 14.0f, (f32)arrow + 1.0f, 16.0f, 512.0f, 512.0f, MENU_WHITE);
+	}
+	if (container_kind == UI_INVENTORY) gui_text("Crafting", px + 86.0f, py + 16.0f, label);
+	else if (container_kind == UI_TABLE) gui_text("Crafting", px + 28.0f, py + 6.0f, label);
+	else if (container_kind == UI_FURNACE) gui_text("Furnace", px + (176.0f - (f32)font_text_width("Furnace")) * 0.5f, py + 6.0f, label);
+	else if (container_kind == UI_CHEST) gui_text("Chest", px + 8.0f, py + 6.0f, label);
+	if (container_kind != UI_INVENTORY) gui_text("Inventory", px + 8.0f, py + panel_h - 94.0f, label);
+	for (i = 0; i < ui_slot_count; ++i) draw_slot_stack(ui_slots[i].stack, px + ui_slots[i].x, py + ui_slots[i].y, 1);
+	draw_gui_box(px + ui_slots[ui_cursor].x, py + ui_slots[ui_cursor].y, 16.0f, 16.0f, light);
+	if (held_stack.count) {
+		draw_slot_stack(&held_stack, px + ui_slots[ui_cursor].x + 4.0f, py + ui_slots[ui_cursor].y + 4.0f, 1);
+	} else if (ui_slots[ui_cursor].stack->count) {
+		/* the name of the item under the cursor, in vanilla's dark box */
+		GXColor box = { 16, 0, 16, 230 }, edge = { 80, 0, 255, 140 };
+		char name[40];
+		f32 w, x, y;
+		item_display_name(ui_slots[ui_cursor].stack->item, name, sizeof name);
+		w = (f32)font_text_width(name);
+		x = px + ui_slots[ui_cursor].x + 14.0f;
+		y = py + ui_slots[ui_cursor].y - 12.0f;
+		if (x + w + 6.0f > gui_width) x = gui_width - w - 6.0f;
+		draw_gui_box(x - 3.0f, y - 3.0f, w + 6.0f, FONT_CELL + 6.0f, edge);
+		draw_gui_box(x - 2.0f, y - 2.0f, w + 4.0f, FONT_CELL + 4.0f, box);
+		gui_text(name, x, y, MENU_WHITE);
+	}
+}
+
+/* Inventory screen: the creative menu in creative mode, the survival inventory otherwise. */
+void draw_inventory_screen(void)
+{
+	if (container_kind) {
+		draw_container_screen();
+		return;
+	}
+	f32 gui_width = (f32)viewport_width / GUI_SCALE;
+	f32 gui_height = (f32)viewport_height / GUI_SCALE;
+	f32 px = floorf((gui_width - LEGACY_PANEL_W) * 0.5f);
+	f32 py = floorf((gui_height - LEGACY_PANEL_H) * 0.5f);
+	if (survival_active) draw_survival_inventory(px, py);
+	else draw_creative_menu(px, py);
+}
+
+/* Status line at the bottom of the screen; must be called between begin_gui and end_gui. */
+void draw_status_message(void)
+{
+	GXColor shade = { 0, 0, 0, 160 };
+	f32 gui_width = (f32)viewport_width / GUI_SCALE;
+	f32 gui_height = (f32)viewport_height / GUI_SCALE;
+	f32 width, x;
+	if (!status_message || ticks_to_millisecs(diff_ticks(status_time, gettime())) >= STATUS_MS) return;
+	width = (f32)font_text_width(status_message);
+	x = (gui_width - width) * 0.5f;
+	draw_gui_box(x - 3.0f, gui_height - 22.0f, width + 6.0f, FONT_CELL + 4.0f, shade);
+	gui_text(status_message, x, gui_height - 20.0f, MENU_WHITE);
+}

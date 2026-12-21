@@ -1,0 +1,410 @@
+#include "blocks.h"
+#include "blockdata.h"
+#include "world.h"
+
+/* Block table, one entry per block and item, in block_list.h order. Unset fields are zero. */
+#define BDEF(...) { __VA_ARGS__ }
+#define BLOCK_ENTRY(id, def) [BLOCK_##id] = def,
+
+#include "block_models.h"
+
+const BlockDef block_defs[BLOCK_COUNT] = {
+#include "block_list.h"
+};
+
+#undef BLOCK_ENTRY
+#undef BDEF
+
+/* Source id of each fluid kind. Flow levels follow the source in table order. */
+static const u8 fluid_source_block[FLUID_COUNT] = {
+	[FLUID_WATER] = BLOCK_WATER_SOURCE,
+	[FLUID_LAVA] = BLOCK_LAVA_SOURCE,
+};
+
+int fluid_source(int kind) { return fluid_source_block[kind]; }
+
+/* How easily fire takes a block: Blocks.fire.setFireInfo(block, encouragement, flammability) of 1.7.10. Returns the flammability, 0 when the block does not burn, and the encouragement through the pointer. */
+int block_fire_info(int block, int *encouragement)
+{
+	int enc = 0, flam = 0;
+	switch (block) {
+	case BLOCK_LOG: case BLOCK_BIRCH_LOG: case BLOCK_SPRUCE_LOG: case BLOCK_JUNGLE_LOG: case BLOCK_ACACIA_LOG: case BLOCK_DARK_OAK_LOG:
+		enc = 5; flam = 5; break;
+	case BLOCK_LEAVES: case BLOCK_BIRCH_LEAVES: case BLOCK_SPRUCE_LEAVES: case BLOCK_JUNGLE_LEAVES: case BLOCK_ACACIA_LEAVES: case BLOCK_DARK_OAK_LEAVES:
+		enc = 30; flam = 60; break;
+	case BLOCK_OAK_PLANKS: case BLOCK_SPRUCE_PLANKS: case BLOCK_BIRCH_PLANKS: case BLOCK_JUNGLE_PLANKS: case BLOCK_ACACIA_PLANKS: case BLOCK_DARK_OAK_PLANKS:
+	case BLOCK_OAK_FENCE:
+		enc = 5; flam = 20; break;
+	case BLOCK_BOOKSHELF: enc = 30; flam = 20; break;
+	case BLOCK_HAY_BLOCK: enc = 60; flam = 20; break;
+	case BLOCK_COAL_BLOCK: enc = 5; flam = 5; break;
+	case BLOCK_TNT: enc = 15; flam = 100; break;
+	case BLOCK_TALL_GRASS: case BLOCK_FERN: case BLOCK_DEAD_BUSH: enc = 60; flam = 100; break;
+	default:
+		if (block >= BLOCK_OAK_SLAB && block <= BLOCK_DARK_OAK_SLAB_TOP) { enc = 5; flam = 20; }
+		else if (block >= BLOCK_OAK_STAIRS && block <= BLOCK_OAK_STAIRS_SOUTH_TOP) { enc = 5; flam = 20; }
+		else if (is_vine(block)) { enc = 15; flam = 100; }
+		else if (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL) { enc = 30; flam = 60; }
+		break;
+	}
+	if (encouragement) *encouragement = enc;
+	return flam;
+}
+
+int block_flammable(int block) { return block_fire_info(block, 0) > 0; }
+
+int is_plant(int block) { return (block_def(block)->flags & BF_PLANT) != 0; }
+
+/* Ground under a plant cell. Cacti and cane also stack on their own kind. */
+int plant_ground_ok(int block, int ground)
+{
+	switch (block) {
+	case BLOCK_TALL_GRASS: case BLOCK_FERN:
+		return ground == BLOCK_GRASS || ground == BLOCK_SNOWY_GRASS;
+	case BLOCK_ROSE: case BLOCK_DANDELION: case BLOCK_BLUE_ORCHID: case BLOCK_ALLIUM:
+	case BLOCK_HOUSTONIA: case BLOCK_RED_TULIP: case BLOCK_ORANGE_TULIP: case BLOCK_WHITE_TULIP: case BLOCK_PINK_TULIP: case BLOCK_OXEYE_DAISY:
+	case BLOCK_PUMPKIN: case BLOCK_MELON:
+		return ground == BLOCK_GRASS;
+	case BLOCK_OAK_SAPLING: case BLOCK_SPRUCE_SAPLING: case BLOCK_BIRCH_SAPLING: case BLOCK_JUNGLE_SAPLING: case BLOCK_DARK_OAK_SAPLING:
+	case BLOCK_RED_MUSHROOM: case BLOCK_BROWN_MUSHROOM:
+		return ground == BLOCK_GRASS || ground == BLOCK_PODZOL || ground == BLOCK_MYCELIUM;
+	case BLOCK_DEAD_BUSH:
+		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND;
+	case BLOCK_WHEAT: case BLOCK_CARROTS: case BLOCK_POTATOES:
+		return ground == BLOCK_FARMLAND;
+	case BLOCK_CACTUS:
+		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND || ground == BLOCK_CACTUS;
+	case BLOCK_SUGAR_CANE:
+		return is_solid(ground) || ground == BLOCK_SUGAR_CANE;
+	default:
+		return is_solid(ground);
+	}
+}
+
+int is_sprite(int block) { return (block_def(block)->flags & (BF_CROSS | BF_WALL | BF_WALL_ITEM | BF_FLAT)) != 0; }
+
+int is_climbable(int block) { return (block_def(block)->flags & BF_CLIMB) != 0; }
+
+int is_vine(int block) { return (block_def(block)->flags & BF_VINE) != 0; }
+
+/* Quarter turns that turn a wall sprite's north-wall box to face its wall, indexed by wall side. */
+static const u8 wall_turns[4] = { 3, 1, 0, 2 };
+
+/* Bounds of one model box in block units. Wall sprites rotate the box about the cell centre. */
+void model_bounds(int block, const ModelBox *box, f32 lo[3], f32 hi[3])
+{
+	int turns = is_wall_sprite(block) ? wall_turns[wall_side(block)] : 0;
+	int xs[4] = { box->min[0], box->min[0], box->max[0], box->max[0] };
+	int zs[4] = { box->min[2], box->max[2], box->min[2], box->max[2] };
+	int i, t, min_x, max_x, min_z, max_z;
+	for (t = 0; t < turns; ++t) {
+		for (i = 0; i < 4; ++i) {
+			int x = xs[i];
+			xs[i] = 16 - zs[i];
+			zs[i] = x;
+		}
+	}
+	min_x = max_x = xs[0];
+	min_z = max_z = zs[0];
+	for (i = 1; i < 4; ++i) {
+		if (xs[i] < min_x) min_x = xs[i];
+		if (xs[i] > max_x) max_x = xs[i];
+		if (zs[i] < min_z) min_z = zs[i];
+		if (zs[i] > max_z) max_z = zs[i];
+	}
+	lo[0] = min_x / 16.0f; hi[0] = max_x / 16.0f;
+	lo[1] = box->min[1] / 16.0f; hi[1] = box->max[1] / 16.0f;
+	lo[2] = min_z / 16.0f; hi[2] = max_z / 16.0f;
+}
+
+/* Corners of each box face as lo (0) or hi (1) picks per axis, in the order of box_face_tc. Faces: top, bottom, +z, -z, -x, +x. */
+const u8 box_face_corners[6][4][3] = {
+	{{0,1,0},{0,1,1},{1,1,1},{1,1,0}}, {{0,0,1},{0,0,0},{1,0,0},{1,0,1}},
+	{{0,0,1},{1,0,1},{1,1,1},{0,1,1}}, {{1,0,0},{0,0,0},{0,1,0},{1,1,0}},
+	{{0,0,0},{0,0,1},{0,1,1},{0,1,0}}, {{1,0,1},{1,0,0},{1,1,0},{1,1,1}}
+};
+
+/* Texture coordinates of each corner of a box face, 0 or 1 across the face. */
+const u8 box_face_tc[6][4][2] = {
+	{{0,0},{0,1},{1,1},{1,0}}, {{0,0},{0,1},{1,1},{1,0}},
+	{{0,1},{1,1},{1,0},{0,0}}, {{0,1},{1,1},{1,0},{0,0}},
+	{{0,1},{1,1},{1,0},{0,0}}, {{0,1},{1,1},{1,0},{0,0}}
+};
+
+/* Box axis across each face's texture (s and t), and whether the texture runs against that axis. */
+static const u8 face_s_axis[6] = { 0, 0, 0, 0, 2, 2 };
+static const u8 face_t_axis[6] = { 2, 2, 1, 1, 1, 1 };
+static const u8 face_t_flip[6] = { 0, 1, 1, 1, 1, 1 };
+
+/* Texel range of a box face on its 16 texel tile, as RenderBlocks does it: the range of the box along the face's s axis, so a thin face shows the strip at its own position. st[0] and st[1] are the s texels at texcoord 0 and 1, st[2] and st[3] the t texels. lo and hi are in block units. Bit face of mirror swaps the s texels, which is the flipped icon BlockDoor hands to the faces it mirrors. */
+void model_face_texels(const f32 lo[3], const f32 hi[3], int face, int mirror, f32 st[4])
+{
+	int a = face_s_axis[face], b = face_t_axis[face];
+	if ((mirror >> face) & 1) {
+		st[0] = 16.0f * hi[a];
+		st[1] = 16.0f * lo[a];
+	} else {
+		st[0] = 16.0f * lo[a];
+		st[1] = 16.0f * hi[a];
+	}
+	if (face_t_flip[face]) {
+		st[2] = 16.0f * (1.0f - hi[b]);
+		st[3] = 16.0f * (1.0f - lo[b]);
+	} else {
+		st[2] = 16.0f * lo[b];
+		st[3] = 16.0f * hi[b];
+	}
+}
+
+/* Stairs: the eight variants of a kind follow its item in facing * 2 + top order, and the other variants drop the item. Returns the item id, or -1 for other blocks. */
+static int stair_base(int block)
+{
+	const BlockDef *def = block_def(block);
+	if (def->model_count != 2) return -1;
+	if (def->flags & BF_STAIRS) return block;
+	if (def->drop && (block_def(def->drop)->flags & BF_STAIRS)) return def->drop;
+	return -1;
+}
+
+static int is_stairs(int block) { return stair_base(block) >= 0; }
+
+/* Corner shapes of a stairs block. */
+enum { STAIR_STRAIGHT, STAIR_OUTER, STAIR_INNER };
+
+/* Facing of a stairs block on the same half and a perpendicular axis, or -1. */
+static int perpendicular_stair(int block, int facing, int top)
+{
+	int base = stair_base(block), index, other;
+	if (base < 0) return -1;
+	index = block - base;
+	other = index >> 1;
+	if ((index & 1) != top || (other >> 1) == (facing >> 1)) return -1;
+	return other;
+}
+
+/* Corner shape from the stairs on the same half: a stairs block behind on a perpendicular axis makes an outer corner, one in front makes an inner corner. Bits 0..1 hold the shape, bits 2..3 the facing of that neighbour. */
+static unsigned stair_links(int block, int x, int y, int z)
+{
+	int index = block - stair_base(block);
+	int facing = index >> 1, top = index & 1;
+	int other = perpendicular_stair(block_at(x + wall_dx[facing], y, z + wall_dz[facing]), facing, top);
+	if (other >= 0) return STAIR_OUTER | ((unsigned)other << 2);
+	other = perpendicular_stair(block_at(x - wall_dx[facing], y, z - wall_dz[facing]), facing, top);
+	if (other >= 0) return STAIR_INNER | ((unsigned)other << 2);
+	return STAIR_STRAIGHT;
+}
+
+/* Sign of the canonical +z side for each facing and world side (west, east, north, south): +1 if it maps there, -1 if the -z side does, 0 if parallel. */
+static const int stair_side_sign[4][4] = {
+	{ 0, 0, 1, -1 },
+	{ 0, 0, -1, 1 },
+	{ -1, 1, 0, 0 },
+	{ 1, -1, 0, 0 },
+};
+
+/* One canonical stairs box (high side +x, bottom half, extra on the +z side) placed for a facing and half. mirror moves it to the -z side. */
+static ModelBox stair_box(const u8 lo[3], const u8 hi[3], int facing, int top, int mirror, const u8 tile[3])
+{
+	int z0 = mirror ? 16 - hi[2] : lo[2], z1 = mirror ? 16 - lo[2] : hi[2];
+	int y0 = top ? 16 - hi[1] : lo[1], y1 = top ? 16 - lo[1] : hi[1];
+	int xs[4] = { lo[0], hi[0], lo[0], hi[0] };
+	int zs[4] = { z0, z0, z1, z1 };
+	int i, min_x, max_x, min_z, max_z;
+	ModelBox box;
+	for (i = 0; i < 4; ++i) {
+		int rx = xs[i] - 8, rz = zs[i] - 8, t = 0;
+		switch (facing) {
+		case 0: rx = -rx; rz = -rz; break;
+		case 2: t = rx; rx = rz; rz = -t; break;
+		case 3: t = rx; rx = -rz; rz = t; break;
+		default: break;
+		}
+		xs[i] = rx + 8;
+		zs[i] = rz + 8;
+	}
+	min_x = max_x = xs[0];
+	min_z = max_z = zs[0];
+	for (i = 1; i < 4; ++i) {
+		if (xs[i] < min_x) min_x = xs[i];
+		if (xs[i] > max_x) max_x = xs[i];
+		if (zs[i] < min_z) min_z = zs[i];
+		if (zs[i] > max_z) max_z = zs[i];
+	}
+	box.min[0] = (u8)min_x; box.min[1] = (u8)y0; box.min[2] = (u8)min_z;
+	box.max[0] = (u8)max_x; box.max[1] = (u8)y1; box.max[2] = (u8)max_z;
+	box.tile[0] = tile[0]; box.tile[1] = tile[1]; box.tile[2] = tile[2];
+	box.flip = 0;
+	return box;
+}
+
+/* Boxes of a stairs block: the lower half and the straight step from the model, with the corner piece from links. */
+static int stair_boxes(int block, unsigned links, ModelBox *out)
+{
+	static const u8 outer_lo[3] = { 8, 8, 8 }, outer_hi[3] = { 16, 16, 16 };
+	static const u8 inner_lo[3] = { 0, 8, 8 }, inner_hi[3] = { 8, 16, 16 };
+	const BlockDef *def = block_def(block);
+	int index = block - stair_base(block), facing = index >> 1, top = index & 1;
+	int shape = (int)(links & 3u), side = (int)((links >> 2) & 3u);
+	int mirror = stair_side_sign[facing][side] < 0;
+	out[0] = def->model[0];
+	out[1] = def->model[1];
+	if (shape == STAIR_OUTER) {
+		out[1] = stair_box(outer_lo, outer_hi, facing, top, mirror, def->tile);
+		return 2;
+	}
+	if (shape == STAIR_INNER) {
+		out[2] = stair_box(inner_lo, inner_hi, facing, top, mirror, def->tile);
+		return 3;
+	}
+	return 2;
+}
+
+/* Boxes of a model cell. Stairs take their corner from links. A fence is its post plus two rails for each linked side. Other models are fixed. */
+int model_boxes(int block, unsigned links, ModelBox *out)
+{
+	const BlockDef *def = block_def(block);
+	int count = def->model_count, i, side;
+	if (is_stairs(block)) return stair_boxes(block, links, out);
+	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT) {
+		out[0] = def->model[0];
+		if (links >= 2 && links <= 5) out[0].front_mask = (u8)(1u << links); /* the facing, a face number */
+		return 1;
+	}
+	if (block == BLOCK_CHEST) {
+		/* the facing in the low bits and 8 while the lid is up. The model faces south: other facings turn the boxes about the middle of the block. */
+		int dir = (int)(links & 7u), open = (int)((links >> 3) & 1u), n = open ? 1 : 2, i;
+		out[0] = def->model[0];
+		out[1] = def->model[1];
+		if (open) {
+			/* the lid is drawn apart, so the box stops where it hinges and shows the inside */
+			out[0].max[1] = 9;
+			out[0].tile[0] = CHEST_INNER_TILE;
+		}
+		if (dir < 2 || dir > 5) dir = 2;
+		for (i = 0; i < n; ++i) {
+			int lo[3], hi[3];
+			int k;
+			for (k = 0; k < 3; ++k) { lo[k] = out[i].min[k]; hi[k] = out[i].max[k]; }
+			if (dir == 3) {
+				out[i].min[0] = 16 - hi[0]; out[i].max[0] = 16 - lo[0];
+				out[i].min[2] = 16 - hi[2]; out[i].max[2] = 16 - lo[2];
+			} else if (dir == 4) { /* (x, z) to (-z, x) */
+				out[i].min[0] = 16 - hi[2]; out[i].max[0] = 16 - lo[2];
+				out[i].min[2] = lo[0]; out[i].max[2] = hi[0];
+			} else if (dir == 5) { /* (x, z) to (z, -x) */
+				out[i].min[0] = lo[2]; out[i].max[0] = hi[2];
+				out[i].min[2] = 16 - hi[0]; out[i].max[2] = 16 - lo[0];
+			}
+			out[i].front_mask = (u8)(1u << dir);
+		}
+		return n;
+	}
+	if (block == BLOCK_FARMLAND) {
+		out[0] = def->model[0];
+		if (links & 1u) out[0].tile[0] = FARMLAND_WET_TILE;
+		return 1;
+	}
+	if (block == BLOCK_BED) {
+		/* links: the direction from the foot to the head as a face number (2 +z, 3 -z, 4 -x, 5 +x), plus 8 for the head half */
+		static const u8 head_top[6] = { 0, 0, BED_HEAD_TOP_PZ_TILE, BED_HEAD_TOP_NZ_TILE, BED_HEAD_TOP_TILE, BED_HEAD_TOP_TILE };
+		static const u8 feet_top[6] = { 0, 0, BED_FEET_TOP_PZ_TILE, BED_FEET_TOP_NZ_TILE, BED_FEET_TOP_TILE, BED_FEET_TOP_TILE };
+		static const u8 opposite[6] = { 0, 1, 3, 2, 5, 4 };
+		int dir = (int)(links & 7u), head = (int)((links >> 3) & 1u);
+		if (dir < 2 || dir > 5) dir = 5;
+		out[0] = def->model[0];
+		out[0].tile[0] = head ? head_top[dir] : feet_top[dir];
+		out[0].tile[1] = head ? BED_HEAD_SIDE_TILE : BED_FEET_SIDE_TILE;
+		out[0].flip = (u8)(dir == 4 ? (1u | (1u << 2)) : dir == 5 ? (1u << 3) : dir == 3 ? (1u << 4) : (1u << 5)); /* the top mirrors for -x, a side face for each facing, so the texture runs from the foot to the head */
+		if (dir == 5 || dir == 3 || dir == 2) out[0].flip = (u8)(out[0].flip & ~1u);
+		out[0].front_mask = (u8)(1u << (head ? dir : opposite[dir]));
+		out[0].front_tile = head ? BED_HEAD_END_TILE : BED_FEET_END_TILE;
+		/* the legs: the lower 3/16, drawn from the same side and end art, with nothing on its top and bottom */
+		out[1] = def->model[1];
+		out[1].tile[1] = out[0].tile[1];
+		out[1].flip = out[0].flip;
+		out[1].front_mask = out[0].front_mask;
+		out[1].front_tile = out[0].front_tile;
+		return 2;
+	}
+	if (!is_fence(block)) {
+		for (i = 0; i < count; ++i) out[i] = def->model[i];
+		return count;
+	}
+	out[0] = def->model[0];
+	for (side = 0; side < 4; ++side) {
+		if (!((links >> side) & 1u)) continue;
+		out[count++] = fence_rail_model[side][0];
+		out[count++] = fence_rail_model[side][1];
+	}
+	return count;
+}
+
+/* Links of a model cell: stairs corner shape, or the fence sides that join a fence or a solid block. */
+unsigned model_links(int block, int x, int y, int z)
+{
+	unsigned links = 0;
+	int side;
+	if (is_stairs(block)) return stair_links(block, x, y, z);
+	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST) return bdata_get(x, y, z);
+	if (block == BLOCK_FARMLAND) return bdata_get(x, y, z) > 0;
+	if (block == BLOCK_BED) return bdata_get(x, y, z);
+	if (!is_fence(block)) return 0;
+	for (side = 0; side < 4; ++side) {
+		int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
+		if (is_fence(neighbour) || is_solid(neighbour)) links |= 1u << side;
+	}
+	return links;
+}
+
+/* Items that need a wall to hang on. */
+int is_wall_item(int block) { return (block_def(block)->flags & BF_WALL_ITEM) != 0; }
+
+/* Side of the wall a wall sprite hangs on: 0 west, 1 east, 2 north, 3 south. Returns -1 for other blocks. */
+int wall_side(int block) { return is_wall_sprite(block) ? block_def(block)->wall_side : -1; }
+
+/* Wall variant of a wall item for one side. */
+int wall_variant(int item, int side) { return block_def(item)->wall_variant + side; }
+
+const int wall_dx[4] = { -1, 1, 0, 0 };
+
+const int wall_dz[4] = { 0, 0, -1, 1 };
+
+int replaceable_block(int block) { return !is_collidable(block); }
+
+
+u8 fluid_for_amount(int kind, int amount)
+{
+	if (amount <= 0) return BLOCK_AIR;
+	if (amount >= 8) return (u8)fluid_source(kind);
+	return (u8)(fluid_source(kind) + amount);
+}
+
+int is_fluid_layer(int layer) { return layer == LAYER_LAVA || layer == LAYER_LAVA_FLOW || layer == LAYER_WATER; }
+
+/* Layers whose vertices use 16-bit positions (VTXFMT1 or VTXFMT5). Wall sprites need the fractional offsets of their plate. */
+int is_wide_layer(int layer) { return is_fluid_layer(layer) || layer == LAYER_WALL || layer == LAYER_VINE; }
+
+/* Tinted layers write a per-vertex tint in CLR1. */
+int is_tinted_layer(int layer) { return layer == LAYER_TINT || layer == LAYER_TINT_OPAQUE || layer == LAYER_WATER || layer == LAYER_VINE; }
+
+/* Which layer draws a face. Fluids use their own layer. Other blocks use the tint layer for the faces in tint_faces, and the opaque layer for the rest. */
+int face_in_layer(int block, int face, int layer)
+{
+	const BlockDef *def = block_def(block);
+	if (def->flags & BF_FLUID) return layer == def->layer;
+	if (is_fluid_layer(layer)) return 0;
+	if (layer == LAYER_TINT) return ((def->tint_faces & ~def->tint_opaque_faces) >> face) & 1;
+	if (layer == LAYER_TINT_OPAQUE) return ((def->tint_faces & def->tint_opaque_faces) >> face) & 1;
+	if (layer == LAYER_OPAQUE) return !((def->skip_opaque >> face) & 1);
+	return 0;
+}
+
+/* Atlas tile of one face in a layer. Face 0 is top, 1 bottom, 2 to 5 sides. */
+int layer_tile(int block, int face, int layer)
+{
+	const BlockDef *def = block_def(block);
+	if (layer == LAYER_TINT || layer == LAYER_TINT_OPAQUE) return def->tint_tile[face == 0 ? 0 : 1];
+	return def->tile[face == 0 ? 0 : (face == 1 ? 2 : 1)];
+}
+
+

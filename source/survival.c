@@ -1,0 +1,193 @@
+#include "survival.h"
+#include "chest.h"
+#include "arrows.h"
+#include "blast.h"
+#include "projectiles.h"
+#include "blocks.h"
+#include "gameplay.h"
+#include "container.h"
+#include "blockdata.h"
+#include "effects.h"
+#include "gui.h"
+#include "items.h"
+#include "creative.h"
+#include "menu.h"
+#include "mobs.h"
+#include "state.h"
+#include "world.h"
+#include "sound.h"
+
+#define MINE_SOUND_INTERVAL 0.2f /* seconds between mining hits, as Minecraft plays them every 4 ticks */
+
+/* Seconds until the next mining hit sound. Zero means the next hit plays at once. */
+static f32 mine_sound_timer;
+
+/* Survival mining: hold the destroy button on one block until its break time has passed. */
+void survival_mine(u32 held, f32 seconds)
+{
+	int block;
+	if (!(held & IN_DESTROY)) {
+		break_progress = 0.0f;
+		mine_sound_timer = 0.0f;
+		return;
+	}
+	block = block_at(target_x, target_y, target_z);
+	if (block_hardness(block) < 0.0f) {
+		break_progress = 0.0f;
+		mine_sound_timer = 0.0f;
+		return;
+	}
+	if (break_x != target_x || break_y != target_y || break_z != target_z) {
+		break_x = target_x;
+		break_y = target_y;
+		break_z = target_z;
+		break_progress = 0.0f;
+		mine_sound_timer = 0.0f;
+	}
+	if (mine_sound_timer <= 0.0f) {
+		sound_play_hit(block);
+		mine_sound_timer = MINE_SOUND_INTERVAL;
+	}
+	mine_sound_timer -= seconds;
+	break_total = block_break_seconds(block);
+	break_progress += seconds;
+	if (break_progress >= break_total) {
+		break_progress = 0.0f;
+		break_target_block();
+	}
+}
+
+const ButtonMap wpad_map[] = {
+	{ WPAD_BUTTON_UP, IN_UP }, { WPAD_BUTTON_DOWN, IN_DOWN }, { WPAD_BUTTON_LEFT, IN_LEFT }, { WPAD_BUTTON_RIGHT, IN_RIGHT },
+	{ WPAD_BUTTON_A, IN_SELECT | IN_DESTROY }, { WPAD_BUTTON_B, IN_BACK | IN_PLACE }, { WPAD_BUTTON_1, IN_CYCLE },
+	{ WPAD_BUTTON_2, IN_JUMP }, { WPAD_NUNCHUK_BUTTON_C, IN_JUMP }, { WPAD_NUNCHUK_BUTTON_Z, IN_CLIMB_DOWN },
+	{ WPAD_BUTTON_PLUS, IN_DEBUG }, { WPAD_BUTTON_MINUS, IN_SAVE | IN_INVENTORY }, { WPAD_BUTTON_HOME, IN_PAUSE }
+};
+
+/* GameCube layout: A selects and jumps, B goes back, X cycles blocks, Y opens the inventory, Start pauses,
+ * R destroys, L places, Z climbs down. The C-stick looks around (see read_input). */
+const ButtonMap pad_map[] = {
+	{ PAD_BUTTON_UP, IN_UP }, { PAD_BUTTON_DOWN, IN_DOWN }, { PAD_BUTTON_LEFT, IN_LEFT }, { PAD_BUTTON_RIGHT, IN_RIGHT },
+	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_CYCLE },
+	{ PAD_BUTTON_Y, IN_DEBUG | IN_INVENTORY }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DESTROY },
+	{ PAD_TRIGGER_L, IN_PLACE }, { PAD_TRIGGER_Z, IN_CLIMB_DOWN }
+};
+
+/* Sets the survival rules for the current world and clears survival state. Creative and survival both start with an empty inventory. */
+void reset_survival_state(void)
+{
+	int i;
+	survival_active = world_settings.game_mode == GAME_MODE_SURVIVAL;
+	survival_peaceful = world_settings.difficulty == DIFFICULTY_PEACEFUL;
+	player_flying = 0;
+	spectator_mode = 0;
+	for (i = 0; i < INVENTORY_SLOTS; ++i) {
+		inventory[i].item = BLOCK_AIR; inventory[i].wear = 0;
+		inventory[i].count = 0;
+	}
+	memset(armor, 0, sizeof armor);
+	bed_set = 0;
+	chest_lids_reset();
+	effects_clear();
+	bdata_reset();
+	tile_reset();
+	player_air = PLAYER_AIR_MAX;
+	hotbar_selection = 0;
+	inventory_open = 0;
+	container_kind = 0;
+	held_stack.item = BLOCK_AIR; held_stack.wear = 0;
+	held_stack.count = 0;
+	health = HEALTH_MAX;
+	food = FOOD_MAX;
+	exhaustion = 0.0f;
+	saturation = 5.0f;
+	experience = 0;
+	memset(entities, 0, sizeof(entities));
+	mobs_reset();
+	arrows_reset();
+	projectiles_reset();
+	blast_reset();
+	heal_timer = 0.0f;
+	starve_timer = 0.0f;
+	fall_peak = player_y;
+	break_progress = 0.0f;
+	break_total = 0.0f;
+	selected_block = hand_block();
+}
+
+/* Drops the inventory and experience where the player died, then respawns with full vitals. */
+static void kill_player(void)
+{
+	drop_all_items();
+	inventory_open = 0;
+	effects_clear();
+	player_air = PLAYER_AIR_MAX;
+	saturation = 5.0f;
+	player_burn_ticks = 0.0f;
+	respawn_player();
+	health = HEALTH_MAX;
+	food = FOOD_MAX;
+	exhaustion = 0.0f;
+	heal_timer = 0.0f;
+	starve_timer = 0.0f;
+	break_progress = 0.0f;
+	break_total = 0.0f;
+	selected_block = hand_block();
+	show_status("You died");
+}
+
+/* Regeneration, hunger drain, starvation and death. Runs once per simulation tick in survival. */
+f32 player_air = PLAYER_AIR_MAX;
+
+/* Drowning, from Entity.onEntityUpdate: a submerged head loses a tick of air each tick, and 20 ticks past empty it takes two points and starts over. */
+static void update_air(f32 dt)
+{
+	int eye = block_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
+	if (is_fluid(eye) && fluid_kind(eye) == FLUID_WATER && effect_amp(FX_WATER_BREATH) < 0 && !spectator_mode) {
+		player_air -= dt * 20.0f;
+		if (player_air <= -20.0f) {
+			player_air = 0.0f;
+			hurt_player_raw(2.0f);
+		}
+	} else {
+		player_air = PLAYER_AIR_MAX;
+	}
+}
+
+void update_survival(f32 dt)
+{
+	if (!survival_active) return;
+	update_air(dt);
+	update_sleep(dt);
+	if (health > 0.0f && health < HEALTH_MAX && food >= FOOD_REGEN_MIN) {
+		heal_timer += dt;
+		if (heal_timer >= HEAL_INTERVAL) {
+			heal_timer -= HEAL_INTERVAL;
+			health += 1.0f;
+			if (health > HEALTH_MAX) health = HEALTH_MAX;
+			if (!survival_peaceful) exhaustion += EXHAUSTION_PER_HEAL;
+		}
+	} else {
+		heal_timer = 0.0f;
+	}
+	if (survival_peaceful) {
+		exhaustion = 0.0f;
+	} else {
+		while (exhaustion >= EXHAUSTION_LIMIT) {
+			exhaustion -= EXHAUSTION_LIMIT;
+			if (saturation > 0.0f) saturation = saturation > 1.0f ? saturation - 1.0f : 0.0f;
+			else if (food > 0.0f) food -= 1.0f;
+		}
+	}
+	if (!survival_peaceful && food <= 0.0f) {
+		starve_timer += dt;
+		if (starve_timer >= HEAL_INTERVAL) {
+			starve_timer -= HEAL_INTERVAL;
+			/* FoodStats: easy stops at five hearts, normal at half a heart, hard starves to death */
+			if (world_settings.difficulty == DIFFICULTY_HARD || (world_settings.difficulty == DIFFICULTY_NORMAL && health > 1.0f) || health > 10.0f) hurt_player_raw(1.0f);
+		}
+	} else {
+		starve_timer = 0.0f;
+	}
+	if (health <= 0.0f) kill_player();
+}

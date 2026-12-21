@@ -1,0 +1,1298 @@
+#include <math.h>
+#include "arrows.h"
+#include "flat_item.h"
+#include "items.h"
+#include "mobs.h"
+#include "lighting.h"
+#include "mesh.h"
+#include "sd_assets.h"
+#include "state.h"
+
+#define MOB_UNIT 0.0625f /* one model pixel in blocks */
+#define MOB_PI 3.1415927f
+#define MOB_HALF_PI 1.5707963f
+#define MOB_LEG_SWING 1.4f /* radians at full walk, quadrupeds and humanoid legs */
+#define MOB_ARM_SWING 1.0f /* radians at full walk, humanoid arms */
+#define MOB_TEXTURE_COUNT 50
+
+enum { MOBTEX_PIG, MOBTEX_COW, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, MOBTEX_CHICKEN, MOBTEX_ZOMBIE, MOBTEX_SKELETON, MOBTEX_CREEPER, MOBTEX_SPIDER, MOBTEX_WOLF, MOBTEX_OCELOT, MOBTEX_ENDERMAN, MOBTEX_ENDERMAN_EYES, MOBTEX_CAVE_SPIDER, MOBTEX_SILVERFISH, MOBTEX_SPIDER_EYES, MOBTEX_SQUID, MOBTEX_BAT, MOBTEX_PIGZOMBIE, MOBTEX_MOOSHROOM, MOBTEX_SLIME, MOBTEX_MAGMA, MOBTEX_GHAST, MOBTEX_GHAST_SHOOTING, MOBTEX_BLAZE, MOBTEX_SNOWMAN, MOBTEX_PUMPKIN, MOBTEX_VILLAGER, MOBTEX_FARMER, MOBTEX_LIBRARIAN, MOBTEX_PRIEST, MOBTEX_SMITH, MOBTEX_BUTCHER, MOBTEX_IRON_GOLEM, MOBTEX_HORSE_WHITE, MOBTEX_HORSE_CREAMY, MOBTEX_HORSE_CHESTNUT, MOBTEX_HORSE_BROWN, MOBTEX_HORSE_BLACK, MOBTEX_HORSE_GRAY, MOBTEX_HORSE_DARKBROWN, MOBTEX_HORSE_MARK_WHITE, MOBTEX_HORSE_MARK_WHITEFIELD, MOBTEX_HORSE_MARK_WHITEDOTS, MOBTEX_HORSE_MARK_BLACKDOTS, MOBTEX_WITCH, MOBTEX_WITHER, MOBTEX_DRAGON, MOBTEX_CRYSTAL, MOBTEX_WITHER_SKELETON };
+
+typedef enum { MA_NONE, MA_HEAD, MA_LEG, MA_ARM, MA_RAISE, MA_AIM, MA_WING, MA_SPIDER_LEG, MA_WOLF_TAIL, MA_OCELOT_LEG, MA_OCELOT_TAIL, MA_ENDERMAN_ARM, MA_ENDERMAN_LEG, MA_SILVERFISH_SEGMENT, MA_SILVERFISH_PLATE, MA_SQUID_TENTACLE, MA_BAT_HEAD, MA_BAT_BODY, MA_BAT_WING, MA_BAT_TIP, MA_MAGMA_SLICE, MA_BLAZE_ROD, MA_GHAST_TENTACLE, MA_SNOW_BODY, MA_SNOW_ARM, MA_HALF_LEG, MA_GOLEM_LEG, MA_GOLEM_ARM, MA_HORSE_HEAD, MA_HORSE_TAIL, MA_HORSE_HIND, MA_HORSE_HIND_LOW, MA_HORSE_FRONT, MA_HORSE_FRONT_LOW, MA_CRYSTAL_SPIN } MobAnim;
+
+typedef struct {
+	f32 pivot[3]; /* rotation point, model pixels from the model origin */
+	f32 min[3]; /* box corner relative to the pivot */
+	s8 size[3];
+	s16 uv[2];
+	u8 anim;
+	u8 phase; /* animation phase or segmented-body index */
+	u8 overlay; /* drawn with the overlay texture */
+	f32 grow; /* inflation in model pixels */
+	f32 rot[3]; /* fixed rotation about X, Y, Z in radians */
+	u8 mirror; /* swaps the box x sides, same as vanilla ModelRenderer.mirror */
+	u8 parent; /* 1 + index of the part this one hangs from, 0 for none; the pivot is then relative to the parent's pivot */
+	f32 scale; /* size of the box about the pivot, 0 for 1; the snow golem's pumpkin is a 16 pixel block drawn at 0.625 */
+} MobPart;
+
+typedef struct {
+	const MobPart *parts;
+	u8 count;
+	u8 texture;
+	u8 overlay_texture;
+	u16 tex_h;
+	s8 ground; /* feet height in model pixels */
+	u16 tex_w; /* texture sheet width in pixels, 0 for 64 */
+} MobModel;
+
+#define MOB_MODEL(parts, texture, overlay, tex_h, ground) { parts, (u8)(sizeof(parts) / sizeof((parts)[0])), texture, overlay, tex_h, ground, 0 }
+#define MOB_MODEL_W(parts, texture, overlay, tex_w, tex_h, ground) { parts, (u8)(sizeof(parts) / sizeof((parts)[0])), texture, overlay, tex_h, ground, tex_w }
+
+/* Pig geometry from bhu and bhw, 64x32 sheet. */
+static const MobPart pig_parts[] = {
+	{ {0, 12, -6}, {-4, -4, -8}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 12, -6}, {-2, 0, -9}, {4, 3, 1}, {16, 16}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 11, 2}, {-5, -10, -7}, {10, 16, 8}, {28, 8}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {-3, 18, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {3, 18, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {-3, 18, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {3, 18, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+};
+
+/* Cow geometry from bhi (legs at +-4, z 7 and -6 as ModelCow sets them) and bhw, 64x32 sheet. Horns use UV 22,0 and the udder is a body box at UV 52,0. */
+static const MobPart cow_parts[] = {
+	{ {0, 4, -8}, {-4, -4, -6}, {8, 8, 6}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 4, -8}, {-5, -5, -4}, {1, 3, 1}, {22, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 4, -8}, {4, -5, -4}, {1, 3, 1}, {22, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 5, 2}, {-6, -10, -7}, {12, 18, 10}, {18, 4}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {0, 5, 2}, {-2, 2, -8}, {4, 6, 1}, {52, 0}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {-4, 12, 7}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {4, 12, 7}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {-4, 12, -6}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {4, 12, -6}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+};
+
+/* Sheep head and legs from bhy with the wool overlay from bhx: body at 1.75 growth, head at 0.6, upper legs at 0.5. */
+static const MobPart sheep_parts[] = {
+	{ {0, 6, -8}, {-3, -4, -6}, {6, 6, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {-3, 12, 7}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {3, 12, 7}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {-3, 12, -5}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {3, 12, -5}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {0, 5, 2}, {-4, -10, -7}, {8, 16, 6}, {28, 8}, MA_NONE, 0, 1, 1.75f, {MOB_HALF_PI} },
+	{ {0, 6, -8}, {-3, -4, -4}, {6, 6, 6}, {0, 0}, MA_HEAD, 0, 1, 0.6f, {0} },
+	{ {-3, 12, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 1, 0.5f, {0} },
+	{ {3, 12, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 1, 0.5f, {0} },
+	{ {-3, 12, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 1, 0.5f, {0} },
+	{ {3, 12, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 1, 0.5f, {0} },
+};
+
+/* Chicken geometry from bhh, 64x32 sheet. Head pivot is y 15 in bhh. */
+static const MobPart chicken_parts[] = {
+	{ {0, 15, -4}, {-2, -6, -2}, {4, 6, 3}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 15, -4}, {-2, -4, -4}, {4, 2, 2}, {14, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 15, -4}, {-1, -2, -3}, {2, 2, 2}, {14, 4}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 16, 0}, {-3, -4, -3}, {6, 8, 6}, {0, 9}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {-2, 19, 1}, {-1, 0, -3}, {3, 5, 3}, {26, 0}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {1, 19, 1}, {-1, 0, -3}, {3, 5, 3}, {26, 0}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {-4, 13, 0}, {0, 0, -3}, {1, 4, 6}, {24, 13}, MA_WING, 0, 0, 0.0f, {0} },
+	{ {4, 13, 0}, {-1, 0, -3}, {1, 4, 6}, {24, 13}, MA_WING, 1, 0, 0.0f, {0} },
+};
+
+/* Witch from bim: the villager body (UVs shared, sheet 64x128) with a wart on the nose and a four-tier hat leaning more with each tier. */
+static const MobPart witch_parts[] = {
+	{ {0, 0, 0}, {-4, -10, -4}, {8, 10, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, -2, 0}, {-1, -1, -6}, {2, 4, 2}, {24, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {-4, 0, -3}, {8, 12, 6}, {16, 20}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 0, -3}, {8, 18, 6}, {0, 38}, MA_NONE, 0, 0, 0.5f, {0} },
+	{ {0, 3, -1}, {-8, -2, -2}, {4, 8, 4}, {44, 22}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
+	{ {0, 3, -1}, {4, -2, -2}, {4, 8, 4}, {44, 22}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
+	{ {0, 3, -1}, {-4, 2, -2}, {8, 4, 4}, {40, 38}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
+	{ {-2, 12, 0}, {-2, 0, -2}, {4, 12, 4}, {0, 22}, MA_HALF_LEG, 0, 0, 0.0f, {0} },
+	{ {2, 12, 0}, {-2, 0, -2}, {4, 12, 4}, {0, 22}, MA_HALF_LEG, 1, 0, 0.0f, {0}, 1 },
+	{ {0, -2, 0}, {0, 3, -6.75f}, {1, 1, 1}, {0, 0}, MA_NONE, 0, 0, -0.25f, {0}, 0, 2 },
+	{ {-5, -10.03125f, -5}, {0, 0, 0}, {10, 2, 10}, {0, 64}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {1.75f, -4, 2}, {0, 0, 0}, {7, 4, 7}, {0, 76}, MA_NONE, 0, 0, 0.0f, {-0.05235988f, 0, 0.02617994f}, 0, 11 },
+	{ {1.75f, -4, 2}, {0, 0, 0}, {4, 4, 4}, {0, 87}, MA_NONE, 0, 0, 0.0f, {-0.10471976f, 0, 0.05235988f}, 0, 12 },
+	{ {1.75f, -2, 2}, {0, 0, 0}, {1, 2, 1}, {0, 95}, MA_NONE, 0, 0, 0.25f, {-0.20943952f, 0, 0.10471976f}, 0, 13 },
+};
+
+/* Wither from bin, 64x64 sheet, at rest: ribs tipped 0.065 pi, tail 0.265 pi, three heads facing forward. */
+static const MobPart wither_parts[] = {
+	{ {0, 0, 0}, {-10, 3.9f, -0.5f}, {20, 3, 3}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-2, 6.9f, -0.5f}, {0, 0, 0}, {3, 10, 3}, {0, 22}, MA_NONE, 0, 0, 0.0f, {0.20420352f, 0, 0} },
+	{ {0, 0, 0}, {-4, 1.5f, 0.5f}, {11, 2, 2}, {24, 22}, MA_NONE, 0, 0, 0.0f, {0}, 0, 2 },
+	{ {0, 0, 0}, {-4, 4, 0.5f}, {11, 2, 2}, {24, 22}, MA_NONE, 0, 0, 0.0f, {0}, 0, 2 },
+	{ {0, 0, 0}, {-4, 6.5f, 0.5f}, {11, 2, 2}, {24, 22}, MA_NONE, 0, 0, 0.0f, {0}, 0, 2 },
+	{ {-2, 16.7f, 1.54f}, {0, 0, 0}, {3, 6, 3}, {12, 22}, MA_NONE, 0, 0, 0.0f, {0.83252203f, 0, 0} },
+	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {-8, 4, 0}, {-4, -4, -4}, {6, 6, 6}, {32, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {10, 4, 0}, {-4, -4, -4}, {6, 6, 6}, {32, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+};
+
+/* Ender crystal from bir, 64x32 sheet: the base plate and a cube standing on a corner, spinning, with its glass shell around the core. Drawn at twice size. */
+static const MobPart crystal_parts[] = {
+	{ {0, 16, 0}, {-6, -4, -6}, {12, 4, 12}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 3, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0}, MA_CRYSTAL_SPIN, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {32, 0}, MA_NONE, 0, 0, 0.0f, {0.6155f, 0, 0.7854f}, 0, 2 },
+	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {32, 0}, MA_NONE, 0, 0, 0.0f, {0.6155f, 0, 0.7854f}, 0, 2, 0.875f },
+	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0.6155f, 0, 0.7854f}, 0, 2, 0.766f },
+};
+
+/* Ender dragon from biq, 256x256 sheet, in a static flying pose: head and jaw, a five segment neck, the body with its three dorsal scales, a twelve segment tail, two wings of bone and tip, and legs hanging to the ground. */
+static const MobPart dragon_parts[] = {
+	{ {0, 14, -56}, {-6, -1, -24}, {12, 5, 16}, {176, 44}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 14, -56}, {-8, -8, -10}, {16, 16, 16}, {112, 30}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 14, -56}, {-5, -12, -4}, {2, 4, 6}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 1, 0 },
+	{ {0, 14, -56}, {-5, -3, -22}, {2, 2, 4}, {112, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 1, 0 },
+	{ {0, 14, -56}, {3, -12, -4}, {2, 4, 6}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 14, -56}, {3, -3, -22}, {2, 2, 4}, {112, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 4, -8}, {-6, 0, -16}, {12, 4, 16}, {176, 65}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 16, -13}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, -13}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 14, -23}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 14, -23}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 12, -33}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 12, -33}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 10, -43}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 10, -43}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 8, -53}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 8, -53}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 4, 8}, {-12, 0, -16}, {24, 24, 64}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 4, 8}, {-1, -6, -10}, {2, 6, 12}, {220, 53}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 4, 8}, {-1, -6, 10}, {2, 6, 12}, {220, 53}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 4, 8}, {-1, -6, 30}, {2, 6, 12}, {220, 53}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 61}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 61}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 71}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 71}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 81}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 81}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 91}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 91}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 101}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 101}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 111}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 111}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 121}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 121}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 131}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 131}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 141}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 141}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 151}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 151}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 161}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 161}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 171}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 16, 171}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {-12, 5, 2}, {-56, -4, -4}, {56, 8, 8}, {112, 88}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {-12, 5, 2}, {-56, 0, 2}, {56, 0, 56}, {-56, 88}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {-56, 0, 0}, {-56, -2, -2}, {56, 4, 4}, {112, 136}, MA_NONE, 0, 0, 0.0f, {0}, 0, 46 },
+	{ {-56, 0, 0}, {-56, 0, 2}, {56, 0, 56}, {-56, 144}, MA_NONE, 0, 0, 0.0f, {0}, 0, 46 },
+	{ {-12, 20, 2}, {-4, -4, -4}, {8, 24, 8}, {112, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 20, -1}, {-3, -1, -3}, {6, 24, 6}, {226, 138}, MA_NONE, 0, 0, 0.0f, {0}, 0, 50 },
+	{ {0, 23, 0}, {-4, 0, -12}, {8, 4, 16}, {144, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 51 },
+	{ {-16, 16, 42}, {-8, -4, -8}, {16, 32, 16}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
+	{ {0, 32, -4}, {-6, -2, 0}, {12, 32, 12}, {196, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 53 },
+	{ {0, 31, 4}, {-9, 0, -20}, {18, 6, 24}, {112, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 54 },
+	{ {12, 5, 2}, {0, -4, -4}, {56, 8, 8}, {112, 88}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
+	{ {12, 5, 2}, {0, 0, 2}, {56, 0, 56}, {-56, 88}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
+	{ {56, 0, 0}, {0, -2, -2}, {56, 4, 4}, {112, 136}, MA_NONE, 0, 0, 0.0f, {0}, 1, 56 },
+	{ {56, 0, 0}, {0, 0, 2}, {56, 0, 56}, {-56, 144}, MA_NONE, 0, 0, 0.0f, {0}, 1, 56 },
+	{ {12, 20, 2}, {-4, -4, -4}, {8, 24, 8}, {112, 104}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
+	{ {0, 20, -1}, {-3, -1, -3}, {6, 24, 6}, {226, 138}, MA_NONE, 0, 0, 0.0f, {0}, 1, 60 },
+	{ {0, 23, 0}, {-4, 0, -12}, {8, 4, 16}, {144, 104}, MA_NONE, 0, 0, 0.0f, {0}, 1, 61 },
+	{ {16, 16, 42}, {-8, -4, -8}, {16, 32, 16}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
+	{ {0, 32, -4}, {-6, -2, 0}, {12, 32, 12}, {196, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 63 },
+	{ {0, 31, 4}, {-9, 0, -20}, {18, 6, 24}, {112, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 64 },
+};
+
+/* Zombie biped from bhm, 64x64 sheet. */
+static const MobPart zombie_parts[] = {
+	{ {0, 0, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 0, -2}, {8, 12, 4}, {16, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-5, 2, 0}, {-3, -2, -2}, {4, 12, 4}, {40, 16}, MA_RAISE, 1, 0, 0.0f, {0} },
+	{ {5, 2, 0}, {-1, -2, -2}, {4, 12, 4}, {40, 16}, MA_RAISE, 0, 0, 0.0f, {0}, 1 },
+	{ {-1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0}, 1 },
+};
+
+/* Skeleton biped from bic, 2 pixel wide limbs, 64x32 sheet. */
+static const MobPart skeleton_parts[] = {
+	{ {0, 0, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 0, -2}, {8, 12, 4}, {16, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-5, 2, 0}, {-1, -2, -1}, {2, 12, 2}, {40, 16}, MA_RAISE, 1, 0, 0.0f, {0} },
+	{ {5, 2, 0}, {-1, -2, -1}, {2, 12, 2}, {40, 16}, MA_RAISE, 0, 0, 0.0f, {0}, 1 },
+	{ {-2, 12, 0}, {-1, 0, -1}, {2, 12, 2}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {2, 12, 0}, {-1, 0, -1}, {2, 12, 2}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0}, 1 },
+};
+
+/* Creeper from bhj, 64x32 sheet. Feet sit at 22 pixels. */
+static const MobPart creeper_parts[] = {
+	{ {0, 4, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 4, 0}, {-4, 0, -2}, {8, 12, 4}, {16, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-2, 16, 4}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {2, 16, 4}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {-2, 16, -4}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {2, 16, -4}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+};
+
+/* Spider from big, 64x32 sheet. Leg rotations are the fixed values from setRotationAngles and the spider leg anim. */
+static const MobPart spider_parts[] = {
+	{ {0, 15, -3}, {-4, -4, -8}, {8, 8, 8}, {32, 4}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 15, -3}, {-4, -4, -8}, {8, 8, 8}, {32, 4}, MA_HEAD, 0, 1, 0.0f, {0} },
+	{ {0, 15, 0}, {-3, -3, -3}, {6, 6, 6}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 15, 9}, {-5, -4, -6}, {10, 8, 12}, {0, 12}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-4, 15, 2}, {-15, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 0, 0, 0.0f, {0, 0.7853982f, -0.7853982f} },
+	{ {4, 15, 2}, {-1, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 1, 0, 0.0f, {0, -0.7853982f, 0.7853982f} },
+	{ {-4, 15, 1}, {-15, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 0, 0, 0.0f, {0, 0.3926991f, -0.5811947f} },
+	{ {4, 15, 1}, {-1, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 1, 0, 0.0f, {0, -0.3926991f, 0.5811947f} },
+	{ {-4, 15, 0}, {-15, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 0, 0, 0.0f, {0, -0.3926991f, -0.5811947f} },
+	{ {4, 15, 0}, {-1, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 1, 0, 0.0f, {0, 0.3926991f, 0.5811947f} },
+	{ {-4, 15, -1}, {-15, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 0, 0, 0.0f, {0, -0.7853982f, -0.7853982f} },
+	{ {4, 15, -1}, {-1, -1, -1}, {16, 2, 2}, {18, 0}, MA_SPIDER_LEG, 1, 0, 0.0f, {0, 0.7853982f, 0.7853982f} },
+};
+
+/* ModelWolf geometry and UVs from the 1.7.10 client jar. */
+static const MobPart wolf_parts[] = {
+	{ {-1, 13.5f, -7}, {-3, -3, -2}, {6, 6, 4}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {-1, 13.5f, -7}, {-3, -5, 0}, {2, 2, 1}, {16, 14}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {-1, 13.5f, -7}, {1, -5, 0}, {2, 2, 1}, {16, 14}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {-1, 13.5f, -7}, {-1.5f, 0, -5}, {3, 3, 4}, {0, 10}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 14, 2}, {-4, -2, -3}, {6, 9, 6}, {18, 14}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {-1, 14, -3}, {-4, -3, -3}, {8, 6, 7}, {21, 0}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {-2.5f, 16, 7}, {-1, 0, -1}, {2, 8, 2}, {0, 18}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {0.5f, 16, 7}, {-1, 0, -1}, {2, 8, 2}, {0, 18}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {-2.5f, 16, -4}, {-1, 0, -1}, {2, 8, 2}, {0, 18}, MA_LEG, 1, 0, 0.0f, {0} },
+	{ {0.5f, 16, -4}, {-1, 0, -1}, {2, 8, 2}, {0, 18}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {-1, 12, 8}, {-1, 0, -1}, {2, 8, 2}, {9, 18}, MA_WOLF_TAIL, 0, 0, 0.0f, {0} },
+};
+
+/* ModelOcelot geometry and UVs from the 1.7.10 client jar. */
+static const MobPart ocelot_parts[] = {
+	{ {0, 15, -9}, {-2.5f, -2, -3}, {5, 4, 5}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 15, -9}, {-1.5f, 0, -4}, {3, 2, 2}, {0, 24}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 15, -9}, {-2, -3, 0}, {1, 1, 2}, {0, 10}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 15, -9}, {1, -3, 0}, {1, 1, 2}, {6, 10}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 12, -10}, {-2, 3, -8}, {4, 16, 6}, {20, 0}, MA_NONE, 0, 0, 0.0f, {MOB_HALF_PI} },
+	{ {0, 15, 8}, {-0.5f, 0, 0}, {1, 8, 1}, {0, 15}, MA_OCELOT_TAIL, 0, 0, 0.0f, {0} },
+	{ {0, 20, 14}, {-0.5f, 0, 0}, {1, 8, 1}, {4, 15}, MA_OCELOT_TAIL, 1, 0, 0.0f, {0} },
+	{ {1.1f, 18, 5}, {-1, 0, 1}, {2, 6, 2}, {8, 13}, MA_OCELOT_LEG, 0, 0, 0.0f, {0} },
+	{ {-1.1f, 18, 5}, {-1, 0, 1}, {2, 6, 2}, {8, 13}, MA_OCELOT_LEG, 1, 0, 0.0f, {0} },
+	{ {1.2f, 13.8f, -5}, {-1, 0, 0}, {2, 10, 2}, {40, 0}, MA_OCELOT_LEG, 2, 0, 0.0f, {0} },
+	{ {-1.2f, 13.8f, -5}, {-1, 0, 0}, {2, 10, 2}, {40, 0}, MA_OCELOT_LEG, 1, 0, 0.0f, {0} },
+};
+
+/* ModelEnderman replaces the biped headwear, body, arms, and legs. Pivots are the ones setRotationAngles leaves: head and headwear at y -13, arms at x +-5, legs at y -5. The glow pass redraws the head with the eyes texture. */
+static const MobPart enderman_parts[] = {
+	{ {0, -13, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, -13, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 16}, MA_HEAD, 0, 0, -0.5f, {0} },
+	{ {0, -14, 0}, {-4, 0, -2}, {8, 12, 4}, {32, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-5, -12, 0}, {-1, -2, -1}, {2, 30, 2}, {56, 0}, MA_ENDERMAN_ARM, 1, 0, 0.0f, {0} },
+	{ {5, -12, 0}, {-1, -2, -1}, {2, 30, 2}, {56, 0}, MA_ENDERMAN_ARM, 0, 0, 0.0f, {0}, 1 },
+	{ {-2, -5, 0}, {-1, 0, -1}, {2, 30, 2}, {56, 0}, MA_ENDERMAN_LEG, 0, 0, 0.0f, {0} },
+	{ {2, -5, 0}, {-1, 0, -1}, {2, 30, 2}, {56, 0}, MA_ENDERMAN_LEG, 1, 0, 0.0f, {0}, 1 },
+	{ {0, -13, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 1, 0.0f, {0} },
+};
+
+static const MobPart silverfish_parts[] = {
+	{ {0, 22, -3.5f}, {-1.5f, 0, -1}, {3, 2, 2}, {0, 0}, MA_SILVERFISH_SEGMENT, 0, 0, 0.0f, {0} },
+	{ {0, 21, -1.5f}, {-2, 0, -1}, {4, 3, 2}, {0, 4}, MA_SILVERFISH_SEGMENT, 1, 0, 0.0f, {0} },
+	{ {0, 20, 1}, {-3, 0, -1.5f}, {6, 4, 3}, {0, 9}, MA_SILVERFISH_SEGMENT, 2, 0, 0.0f, {0} },
+	{ {0, 21, 4}, {-1.5f, 0, -1.5f}, {3, 3, 3}, {0, 16}, MA_SILVERFISH_SEGMENT, 3, 0, 0.0f, {0} },
+	{ {0, 22, 7}, {-1, 0, -1.5f}, {2, 2, 3}, {0, 22}, MA_SILVERFISH_SEGMENT, 4, 0, 0.0f, {0} },
+	{ {0, 23, 9.5f}, {-1, 0, -1}, {2, 1, 2}, {11, 0}, MA_SILVERFISH_SEGMENT, 5, 0, 0.0f, {0} },
+	{ {0, 23, 11.5f}, {-0.5f, 0, -1}, {1, 1, 2}, {13, 4}, MA_SILVERFISH_SEGMENT, 6, 0, 0.0f, {0} },
+	{ {0, 16, 1}, {-5, 0, -1.5f}, {10, 8, 3}, {20, 0}, MA_SILVERFISH_PLATE, 0, 0, 0.0f, {0} },
+	{ {0, 20, 7}, {-3, 0, -1.5f}, {6, 4, 3}, {20, 11}, MA_SILVERFISH_PLATE, 1, 0, 0.0f, {0} },
+	{ {0, 19, -1.5f}, {-3, 0, -1}, {6, 5, 2}, {20, 18}, MA_SILVERFISH_PLATE, 2, 0, 0.0f, {0} },
+};
+
+/* ModelSquid from bih, 64x32 sheet: one body box and eight tentacles on a ring of radius 5, each turned to face outward. */
+static const MobPart squid_parts[] = {
+	{ {0, 8, 0}, {-6, -8, -6}, {12, 16, 12}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {5.0f, 15, 0.0f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 0, 0, 0.0f, {0, 1.5707964f, 0} },
+	{ {3.5355339f, 15, 3.5355339f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 1, 0, 0.0f, {0, 0.7853982f, 0} },
+	{ {0.0f, 15, 5.0f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 2, 0, 0.0f, {0, 0.0f, 0} },
+	{ {-3.5355339f, 15, 3.5355339f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 3, 0, 0.0f, {0, -0.7853982f, 0} },
+	{ {-5.0f, 15, 0.0f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 4, 0, 0.0f, {0, -1.5707964f, 0} },
+	{ {-3.5355339f, 15, -3.5355339f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 5, 0, 0.0f, {0, -2.3561945f, 0} },
+	{ {0.0f, 15, -5.0f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 6, 0, 0.0f, {0, -3.1415927f, 0} },
+	{ {3.5355339f, 15, -3.5355339f}, {-1, 0, -1}, {2, 18, 2}, {48, 0}, MA_SQUID_TENTACLE, 7, 0, 0.0f, {0, -3.9269908f, 0} },
+};
+
+/* ModelBat from bhc, 64x64 sheet. The ears hang from the head and the wings from the body; each wing tip hangs from its wing. */
+static const MobPart bat_parts[] = {
+	{ {0, 0, 0}, {-3, -3, -3}, {6, 6, 6}, {0, 0}, MA_BAT_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, -6, -2}, {3, 4, 1}, {24, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {1, -6, -2}, {3, 4, 1}, {24, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 1 },
+	{ {0, 0, 0}, {-3, 4, -3}, {6, 12, 6}, {0, 16}, MA_BAT_BODY, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-5, 16, 0}, {10, 6, 1}, {0, 34}, MA_BAT_BODY, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-12, 1, 1.5f}, {10, 16, 1}, {42, 0}, MA_BAT_WING, 0, 0, 0.0f, {0}, 0, 4 },
+	{ {-12, 1, 1.5f}, {-8, 1, 0}, {8, 12, 1}, {24, 16}, MA_BAT_TIP, 0, 0, 0.0f, {0}, 0, 6 },
+	{ {0, 0, 0}, {2, 1, 1.5f}, {10, 16, 1}, {42, 0}, MA_BAT_WING, 1, 0, 0.0f, {0}, 1, 4 },
+	{ {12, 1, 1.5f}, {0, 1, 0}, {8, 12, 1}, {24, 16}, MA_BAT_TIP, 1, 0, 0.0f, {0}, 1, 8 },
+};
+
+
+/* ModelSlime from bie, 64x32 sheet: the body with its eyes and mouth, and the translucent outer cube as the overlay. */
+static const MobPart slime_parts[] = {
+	{ {0, 0, 0}, {-3, 17, -3}, {6, 6, 6}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-3.25f, 18, -3.5f}, {2, 2, 2}, {32, 0}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {1.25f, 18, -3.5f}, {2, 2, 2}, {32, 4}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 21, -3.5f}, {1, 1, 1}, {32, 8}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 16, -4}, {8, 8, 8}, {0, 0}, MA_NONE, 0, 1, 0.0f, {0} },
+};
+
+/* ModelMagmaCube from bho: eight one pixel slices that part as it squashes, and the core. Slices 2 and 3 use their own UVs. */
+static const MobPart magma_parts[] = {
+	{ {0, 0, 0}, {-4, 16, -4}, {8, 1, 8}, {0, 0}, MA_MAGMA_SLICE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 17, -4}, {8, 1, 8}, {0, 1}, MA_MAGMA_SLICE, 1, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 18, -4}, {8, 1, 8}, {24, 10}, MA_MAGMA_SLICE, 2, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 19, -4}, {8, 1, 8}, {24, 19}, MA_MAGMA_SLICE, 3, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 20, -4}, {8, 1, 8}, {0, 4}, MA_MAGMA_SLICE, 4, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 21, -4}, {8, 1, 8}, {0, 5}, MA_MAGMA_SLICE, 5, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 22, -4}, {8, 1, 8}, {0, 6}, MA_MAGMA_SLICE, 6, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 23, -4}, {8, 1, 8}, {0, 7}, MA_MAGMA_SLICE, 7, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-2, 18, -2}, {4, 4, 4}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+};
+
+/* ModelGhast from bhl, 64x32 sheet: a 16 pixel body and nine tentacles whose lengths come from Random(1660), as the model constructor draws them. */
+static const MobPart ghast_parts[] = {
+	{ {0, 8, 0}, {-8, -8, -8}, {16, 16, 16}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-3.75f, 15, -5}, {-1, 0, -1}, {2, 8, 2}, {0, 0}, MA_GHAST_TENTACLE, 0, 0, 0.0f, {0} },
+	{ {1.25f, 15, -5}, {-1, 0, -1}, {2, 13, 2}, {0, 0}, MA_GHAST_TENTACLE, 1, 0, 0.0f, {0} },
+	{ {6.25f, 15, -5}, {-1, 0, -1}, {2, 9, 2}, {0, 0}, MA_GHAST_TENTACLE, 2, 0, 0.0f, {0} },
+	{ {-6.25f, 15, 0}, {-1, 0, -1}, {2, 11, 2}, {0, 0}, MA_GHAST_TENTACLE, 3, 0, 0.0f, {0} },
+	{ {-1.25f, 15, 0}, {-1, 0, -1}, {2, 11, 2}, {0, 0}, MA_GHAST_TENTACLE, 4, 0, 0.0f, {0} },
+	{ {3.75f, 15, 0}, {-1, 0, -1}, {2, 10, 2}, {0, 0}, MA_GHAST_TENTACLE, 5, 0, 0.0f, {0} },
+	{ {-3.75f, 15, 5}, {-1, 0, -1}, {2, 12, 2}, {0, 0}, MA_GHAST_TENTACLE, 6, 0, 0.0f, {0} },
+	{ {1.25f, 15, 5}, {-1, 0, -1}, {2, 9, 2}, {0, 0}, MA_GHAST_TENTACLE, 7, 0, 0.0f, {0} },
+	{ {6.25f, 15, 5}, {-1, 0, -1}, {2, 12, 2}, {0, 0}, MA_GHAST_TENTACLE, 8, 0, 0.0f, {0} },
+};
+
+/* ModelBlaze from bhd, 64x32 sheet: the head and twelve rods that circle it on three rings, placed each frame by part_pivot. */
+static const MobPart blaze_parts[] = {
+	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 1, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 2, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 3, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 4, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 5, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 6, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 7, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 8, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 9, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 10, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {0, 0, 0}, {2, 8, 2}, {0, 16}, MA_BLAZE_ROD, 11, 0, 0.0f, {0} },
+};
+
+/* ModelHorse from bhs, 128x128 sheet, the plain horse without saddle, bridle or armour. The head carries the jaw, ears, neck and mane, which vanilla copies from it every frame. Every leg is a thigh with a shin below it and a hoof on the shin; the shins follow their thigh because vanilla places them 7 pixels along its swing. */
+static const MobPart horse_parts[] = {
+	{ {0, 4, -10}, {-2.5f, -10, -1.5f}, {5, 5, 7}, {0, 0}, MA_HORSE_HEAD, 0, 0, 0.0f, {0.5235988f, 0, 0} },
+	{ {0, 0.02f, 0.02f}, {-2, -10, -7}, {4, 3, 6}, {24, 18}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {-2, -7, -6.5f}, {4, 2, 5}, {24, 27}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {0.45f, -12, 4}, {2, 3, 1}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {-2.45f, -12, 4}, {2, 3, 1}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {-2.05f, -9.8f, -2}, {4, 14, 8}, {0, 12}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {-1, -11.5f, 5}, {2, 16, 4}, {58, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 11, 9}, {-5, -8, -19}, {10, 10, 24}, {0, 34}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 3, 14}, {-1, -1, 0}, {2, 2, 3}, {44, 0}, MA_HORSE_TAIL, 0, 0, 0.0f, {0} },
+	{ {0, 3, 14}, {-1.5f, -2, 3}, {3, 4, 7}, {38, 7}, MA_HORSE_TAIL, 0, 0, 0.0f, {0} },
+	{ {0, 3, 14}, {-1.5f, -4.5f, 9}, {3, 4, 7}, {24, 3}, MA_HORSE_TAIL, 0, 0, 0.0f, {-0.2618f, 0, 0} },
+	{ {4, 9, 11}, {-2.5f, -2, -2.5f}, {4, 9, 5}, {78, 29}, MA_HORSE_HIND, 0, 0, 0.0f, {0} },
+	{ {0, 7, 0}, {-2, 0, -1.5f}, {3, 5, 3}, {78, 43}, MA_HORSE_HIND_LOW, 0, 0, 0.0f, {0}, 0, 12 },
+	{ {0, 0, 0}, {-2.5f, 5.1f, -2}, {4, 3, 4}, {78, 51}, MA_NONE, 0, 0, 0.0f, {0}, 0, 13 },
+	{ {-4, 9, 11}, {-1.5f, -2, -2.5f}, {4, 9, 5}, {96, 29}, MA_HORSE_HIND, 1, 0, 0.0f, {0} },
+	{ {0, 7, 0}, {-1, 0, -1.5f}, {3, 5, 3}, {96, 43}, MA_HORSE_HIND_LOW, 1, 0, 0.0f, {0}, 0, 15 },
+	{ {0, 0, 0}, {-1.5f, 5.1f, -2}, {4, 3, 4}, {96, 51}, MA_NONE, 0, 0, 0.0f, {0}, 0, 16 },
+	{ {4, 9, -8}, {-1.9f, -1, -2.1f}, {3, 8, 4}, {44, 29}, MA_HORSE_FRONT, 0, 0, 0.0f, {0} },
+	{ {0, 7, 0}, {-1.9f, 0, -1.6f}, {3, 5, 3}, {44, 41}, MA_HORSE_FRONT_LOW, 0, 0, 0.0f, {0}, 0, 18 },
+	{ {0, 0, 0}, {-2.4f, 5.1f, -2.1f}, {4, 3, 4}, {44, 51}, MA_NONE, 0, 0, 0.0f, {0}, 0, 19 },
+	{ {-4, 9, -8}, {-1.1f, -1, -2.1f}, {3, 8, 4}, {60, 29}, MA_HORSE_FRONT, 1, 0, 0.0f, {0} },
+	{ {0, 7, 0}, {-1.1f, 0, -1.6f}, {3, 5, 3}, {60, 41}, MA_HORSE_FRONT_LOW, 1, 0, 0.0f, {0}, 0, 21 },
+	{ {0, 0, 0}, {-1.6f, 5.1f, -2.1f}, {4, 3, 4}, {60, 51}, MA_NONE, 0, 0, 0.0f, {0}, 0, 22 },
+};
+
+/* ModelSnowMan from bif, 64x64 sheet, every box shrunk by half a pixel. The arms are placed by part_pivot; the pumpkin is the head's equipped block. */
+static const MobPart snowman_parts[] = {
+	{ {0, 13, 0}, {-5, -10, -5}, {10, 10, 10}, {0, 16}, MA_SNOW_BODY, 0, 0, -0.5f, {0} },
+	{ {0, 4, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, -0.5f, {0} },
+	{ {5, 6, 0}, {-1, 0, -1}, {12, 2, 2}, {32, 0}, MA_SNOW_ARM, 0, 0, -0.5f, {0, 0, 1.0f} },
+	{ {-5, 6, 0}, {-1, 0, -1}, {12, 2, 2}, {32, 0}, MA_SNOW_ARM, 1, 0, -0.5f, {0, 0, -1.0f} },
+	{ {0, 24, 0}, {-6, -12, -6}, {12, 12, 12}, {0, 36}, MA_NONE, 0, 0, -0.5f, {0} },
+	{ {0, 4, 0}, {-8, -16.8f, -8}, {16, 16, 16}, {0, 0}, MA_HEAD, 0, 1, 0.0f, {0}, 0, 0, 0.625f },
+};
+
+/* ModelVillager from bik, 64x64 sheet: the head carries the nose, the body its jacket, and the arms are one folded block. */
+static const MobPart villager_parts[] = {
+	{ {0, 0, 0}, {-4, -10, -4}, {8, 10, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, -2, 0}, {-1, -1, -6}, {2, 4, 2}, {24, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, 0, 0}, {-4, 0, -3}, {8, 12, 6}, {16, 20}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 0, -3}, {8, 18, 6}, {0, 38}, MA_NONE, 0, 0, 0.5f, {0} },
+	{ {0, 3, -1}, {-8, -2, -2}, {4, 8, 4}, {44, 22}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
+	{ {0, 3, -1}, {4, -2, -2}, {4, 8, 4}, {44, 22}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
+	{ {0, 3, -1}, {-4, 2, -2}, {8, 4, 4}, {40, 38}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
+	{ {-2, 12, 0}, {-2, 0, -2}, {4, 12, 4}, {0, 22}, MA_HALF_LEG, 0, 0, 0.0f, {0} },
+	{ {2, 12, 0}, {-2, 0, -2}, {4, 12, 4}, {0, 22}, MA_HALF_LEG, 1, 0, 0.0f, {0}, 1 },
+};
+
+/* ModelIronGolem from bij, 128x128 sheet: head with nose, body with its waist, two 30 pixel arms and two legs. */
+static const MobPart iron_golem_parts[] = {
+	{ {0, -7, -2}, {-4, -12, -5.5f}, {8, 10, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, -7, -2}, {-1, -5, -7.5f}, {2, 4, 2}, {24, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, -7, 0}, {-9, -2, -6}, {18, 12, 11}, {0, 40}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, -7, 0}, {-4.5f, 10, -3}, {9, 5, 6}, {0, 70}, MA_NONE, 0, 0, 0.5f, {0} },
+	{ {0, -7, 0}, {-13, -2.5f, -3}, {4, 30, 6}, {60, 21}, MA_GOLEM_ARM, 0, 0, 0.0f, {0} },
+	{ {0, -7, 0}, {9, -2.5f, -3}, {4, 30, 6}, {60, 58}, MA_GOLEM_ARM, 1, 0, 0.0f, {0} },
+	{ {-4, 11, 0}, {-3.5f, -3, -3}, {6, 16, 5}, {37, 0}, MA_GOLEM_LEG, 0, 0, 0.0f, {0} },
+	{ {5, 11, 0}, {-3.5f, -3, -3}, {6, 16, 5}, {60, 0}, MA_GOLEM_LEG, 1, 0, 0.0f, {0}, 1 },
+};
+
+static const MobModel mob_models[MOB_COUNT] = {
+	MOB_MODEL(pig_parts, MOBTEX_PIG, MOBTEX_PIG, 32, 24),
+	MOB_MODEL(cow_parts, MOBTEX_COW, MOBTEX_COW, 32, 24),
+	MOB_MODEL(sheep_parts, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, 32, 24),
+	MOB_MODEL(chicken_parts, MOBTEX_CHICKEN, MOBTEX_CHICKEN, 32, 24),
+	MOB_MODEL(zombie_parts, MOBTEX_ZOMBIE, MOBTEX_ZOMBIE, 64, 24),
+	MOB_MODEL(skeleton_parts, MOBTEX_SKELETON, MOBTEX_SKELETON, 32, 24),
+	MOB_MODEL(creeper_parts, MOBTEX_CREEPER, MOBTEX_CREEPER, 32, 22),
+	MOB_MODEL(spider_parts, MOBTEX_SPIDER, MOBTEX_SPIDER_EYES, 32, 24),
+	MOB_MODEL(wolf_parts, MOBTEX_WOLF, MOBTEX_WOLF, 32, 24),
+	MOB_MODEL(ocelot_parts, MOBTEX_OCELOT, MOBTEX_OCELOT, 32, 24),
+	MOB_MODEL(enderman_parts, MOBTEX_ENDERMAN, MOBTEX_ENDERMAN_EYES, 32, 25),
+	MOB_MODEL(spider_parts, MOBTEX_CAVE_SPIDER, MOBTEX_SPIDER_EYES, 32, 24),
+	MOB_MODEL(silverfish_parts, MOBTEX_SILVERFISH, MOBTEX_SILVERFISH, 32, 24),
+	MOB_MODEL(zombie_parts, MOBTEX_PIGZOMBIE, MOBTEX_PIGZOMBIE, 64, 24),
+	MOB_MODEL(squid_parts, MOBTEX_SQUID, MOBTEX_SQUID, 32, 24),
+	MOB_MODEL(cow_parts, MOBTEX_MOOSHROOM, MOBTEX_MOOSHROOM, 32, 24),
+	MOB_MODEL(bat_parts, MOBTEX_BAT, MOBTEX_BAT, 64, 24),
+	MOB_MODEL(slime_parts, MOBTEX_SLIME, MOBTEX_SLIME, 32, 24),
+	MOB_MODEL(magma_parts, MOBTEX_MAGMA, MOBTEX_MAGMA, 32, 24),
+	MOB_MODEL(ghast_parts, MOBTEX_GHAST, MOBTEX_GHAST, 32, 24),
+	MOB_MODEL(blaze_parts, MOBTEX_BLAZE, MOBTEX_BLAZE, 32, 24),
+	MOB_MODEL(snowman_parts, MOBTEX_SNOWMAN, MOBTEX_PUMPKIN, 64, 24),
+	MOB_MODEL(villager_parts, MOBTEX_VILLAGER, MOBTEX_VILLAGER, 64, 24),
+	MOB_MODEL_W(iron_golem_parts, MOBTEX_IRON_GOLEM, MOBTEX_IRON_GOLEM, 128, 128, 24),
+	MOB_MODEL_W(horse_parts, MOBTEX_HORSE_WHITE, MOBTEX_HORSE_MARK_WHITE, 128, 128, 24),
+	MOB_MODEL_W(witch_parts, MOBTEX_WITCH, MOBTEX_WITCH, 64, 128, 24),
+	MOB_MODEL(zombie_parts, MOBTEX_ZOMBIE, MOBTEX_ZOMBIE, 64, 24),
+	MOB_MODEL(wither_parts, MOBTEX_WITHER, MOBTEX_WITHER, 64, 24),
+	MOB_MODEL_W(dragon_parts, MOBTEX_DRAGON, MOBTEX_DRAGON, 256, 256, 85),
+	MOB_MODEL(crystal_parts, MOBTEX_CRYSTAL, MOBTEX_CRYSTAL, 32, 16),
+};
+
+/* Models whose overlay pass glows at full brightness: enderman and spider eyes. */
+static const u8 mob_glow[MOB_COUNT] = { [MOB_SPIDER] = 1, [MOB_CAVE_SPIDER] = 1, [MOB_ENDERMAN] = 1 };
+
+/* Mobs lit at full brightness whatever the light: getBrightnessForRender of the magma cube and blaze. */
+static const u8 mob_fullbright[MOB_COUNT] = { [MOB_MAGMA_CUBE] = 1, [MOB_BLAZE] = 1 };
+
+/* Models whose overlay pass is translucent rather than alpha tested: the slime's outer cube. */
+static const u8 mob_blend[MOB_COUNT] = { [MOB_SLIME] = 1, [MOB_HORSE] = 1 };
+
+static const char *const mob_texture_files[MOB_TEXTURE_COUNT] = {
+	"mob_pig.tpl", "mob_cow.tpl", "mob_sheep.tpl", "mob_sheep_fur.tpl", "mob_chicken.tpl", "mob_zombie.tpl", "mob_skeleton.tpl", "mob_creeper.tpl", "mob_spider.tpl", "mob_wolf.tpl", "mob_ocelot.tpl", "mob_enderman.tpl", "mob_enderman_eyes.tpl", "mob_cave_spider.tpl", "mob_silverfish.tpl", "mob_spider_eyes.tpl", "mob_squid.tpl", "mob_bat.tpl", "mob_zombie_pigman.tpl", "mob_mooshroom.tpl", "mob_slime.tpl", "mob_magmacube.tpl", "mob_ghast.tpl", "mob_ghast_shooting.tpl", "mob_blaze.tpl", "mob_snowman.tpl", "mob_pumpkin_head.tpl", "mob_villager.tpl", "mob_farmer.tpl", "mob_librarian.tpl", "mob_priest.tpl", "mob_smith.tpl", "mob_butcher.tpl", "mob_iron_golem.tpl", "mob_horse_white.tpl", "mob_horse_creamy.tpl", "mob_horse_chestnut.tpl", "mob_horse_brown.tpl", "mob_horse_black.tpl", "mob_horse_gray.tpl", "mob_horse_darkbrown.tpl", "mob_horse_markings_white.tpl", "mob_horse_markings_whitefield.tpl", "mob_horse_markings_whitedots.tpl", "mob_horse_markings_blackdots.tpl", "mob_witch.tpl", "mob_wither.tpl", "mob_ender_dragon.tpl", "mob_ender_crystal.tpl", "mob_wither_skeleton.tpl"
+};
+
+/* Shade index per face: top, bottom, front, back, right, left. */
+static const int face_shade[6] = { 0, 1, 2, 2, 3, 3 };
+
+/* Vanilla ModelBox quad corners, corner index is x + 2y + 4z with the high bit at the max side. Faces: top (min y), bottom (max y), front (min z), back (max z), right (min x), left (max x). */
+static const u8 face_corners[6][4] = {
+	{ 5, 4, 0, 1 }, { 3, 2, 6, 7 }, { 1, 0, 2, 3 }, { 4, 5, 7, 6 }, { 0, 4, 6, 2 }, { 5, 1, 3, 7 }
+};
+
+static int silverfish_section(const MobPart *part)
+{
+	static const u8 plate_section[3] = { 2, 4, 1 };
+	return part->anim == MA_SILVERFISH_SEGMENT ? part->phase : plate_section[part->phase];
+}
+
+static TPLFile mob_tpl[MOB_TEXTURE_COUNT];
+static GXTexObj mob_tex[MOB_TEXTURE_COUNT];
+
+int mobs_load_textures(void)
+{
+	int i;
+	for (i = 0; i < MOB_TEXTURE_COUNT; ++i) {
+		if (!sd_asset_open_tpl(&mob_tpl[i], mob_texture_files[i], NULL)) return 0;
+		if (TPL_GetTexture(&mob_tpl[i], 0, &mob_tex[i]) < 0) return 0;
+		GX_InitTexObjFilterMode(&mob_tex[i], GX_NEAR, GX_NEAR);
+		GX_InitTexObjWrapMode(&mob_tex[i], GX_CLAMP, GX_CLAMP);
+	}
+	return arrows_load_textures();
+}
+
+/* Vertex format and TEV setup for lit, textured mob boxes. */
+void setup_mob_pipeline(void)
+{
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+	GX_SetVtxAttrFmt(GX_VTXFMT6, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT6, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT6, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+	GX_SetNumChans(1);
+	GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+	GX_SetNumTexGens(1);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	setup_lit_stages(0);
+	GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetZCompLoc(GX_FALSE); /* alpha-tested, so depth is written only where the texel is opaque */
+	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+	GX_SetCullMode(GX_CULL_NONE);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+	set_world_fog(0);
+}
+
+static f32 golem_wave(f32 x, f32 p);
+
+/* Model pixel point to world space. The feet stay at the mob position and the model turns with the body. */
+static f32 mob_scale_y; /* vertical scale of the mob being drawn, set by draw_mob */
+static f32 mob_offset_y; /* extra height of the mob being drawn in blocks, set by draw_mob */
+static f32 mob_roll; /* roll of the mob being drawn about its forward axis, radians: the death fall and the iron golem's walk */
+
+static void mob_point(const Mob *m, const MobModel *model, f32 scale, f32 ms, f32 mc, const f32 p[3], f32 out[3])
+{
+	f32 lateral = p[0] * MOB_UNIT * scale;
+	f32 forward = -p[2] * MOB_UNIT * scale;
+	f32 up = (model->ground - p[1]) * MOB_UNIT * mob_scale_y;
+	if (m->kind == MOB_SQUID) {
+		/* RenderSquid.rotateCorpse: up half a block, yaw, pitch about the side axis, spin about the body axis, then 1.2 back down. */
+		f32 pitch = -m->sq_pitch * (MOB_PI / 180.0f), spin = m->sq_spin * (MOB_PI / 180.0f);
+		f32 y = up - 1.2f, x1 = lateral * cosf(spin) + forward * sinf(spin), z1 = -lateral * sinf(spin) + forward * cosf(spin);
+		f32 y2 = y * cosf(pitch) - z1 * sinf(pitch), z2 = y * sinf(pitch) + z1 * cosf(pitch);
+		out[0] = m->x + x1 * mc + z2 * ms;
+		out[1] = m->y + 0.5f + y2;
+		out[2] = m->z - x1 * ms + z2 * mc;
+		return;
+	}
+	if (mob_roll != 0.0f) {
+		f32 lat = lateral * cosf(mob_roll) - up * sinf(mob_roll);
+		up = lateral * sinf(mob_roll) + up * cosf(mob_roll);
+		lateral = lat;
+	}
+	out[0] = m->x + lateral * mc + forward * ms;
+	out[1] = m->y + m->lift + mob_offset_y + up;
+	out[2] = m->z - lateral * ms + forward * mc;
+}
+
+/* ModelIronGolem.a: a triangle wave of period p that runs from 1 to -1 and back. */
+static f32 golem_wave(f32 x, f32 p)
+{
+	return (fabsf(fmodf(x, p) - p * 0.5f) - p * 0.25f) / (p * 0.25f);
+}
+
+/* Rotation of one part for the mob's pose. Limb swing uses the vanilla 0.6662 walk factor. */
+static void part_pose(const MobPart *p, const Mob *m, f32 rot[3])
+{
+	static const f32 spider_offsets[4] = { 0.0f, MOB_PI, MOB_HALF_PI, 3.0f * MOB_HALF_PI };
+	f32 amt = m->walk_amount, phase = m->walk * 0.6662f, air = m->air;
+	f32 swing = cosf(phase + (p->phase ? MOB_PI : 0.0f));
+	int k;
+	for (k = 0; k < 3; ++k) rot[k] = p->rot[k];
+	switch (p->anim) {
+	case MA_HEAD: rot[0] += m->head_pitch; rot[1] += m->head_yaw; break;
+	case MA_LEG: {
+		/* Vanilla legs keep their stride while a mob is hit, falls or is thrown; they only stop swinging as the limb swing amount fades. A tuck that moved both legs of a biped the same way was not vanilla. */
+		rot[0] += swing * MOB_LEG_SWING * amt;
+		break;
+	}
+	case MA_ARM: rot[0] += swing * MOB_ARM_SWING * amt; break;
+	case MA_RAISE: {
+		/* ModelZombie arms: straight out, 0.1 rad apart, with the idle sway every biped arm has. A melee hit swings them down for six ticks. */
+		f32 side = p->pivot[0] < 0.0f ? 1.0f : -1.0f;
+		f32 hit = m->attack_cd > 14.0f ? sinf((20.0f - m->attack_cd) / 6.0f * MOB_PI) : 0.0f;
+		f32 hit2 = m->attack_cd > 14.0f ? sinf((1.0f - (1.0f - (20.0f - m->attack_cd) / 6.0f) * (1.0f - (20.0f - m->attack_cd) / 6.0f)) * MOB_PI) : 0.0f;
+		rot[0] += -MOB_HALF_PI - (hit * 1.2f - hit2 * 0.4f) + side * sinf(m->age * 0.067f) * 0.05f;
+		rot[1] += -side * (0.1f - hit * 0.6f);
+		rot[2] += side * (cosf(m->age * 0.09f) * 0.05f + 0.05f);
+		break;
+	}
+	case MA_AIM: break;
+	case MA_SQUID_TENTACLE: rot[0] = m->sq_tentacle; break;
+	case MA_HALF_LEG: rot[0] += cosf(phase + (p->phase ? MOB_PI : 0.0f)) * 1.4f * amt * 0.5f; break;
+	case MA_GOLEM_LEG: rot[0] += (p->phase ? 1.5f : -1.5f) * golem_wave(m->walk, 13.0f) * amt; break;
+	case MA_GOLEM_ARM: {
+		/* ModelIronGolem.setLivingAnimations: arms counter-swing with the legs, or raise and drop through ten ticks while the golem attacks. */
+		f32 side = p->phase ? -1.0f : 1.0f;
+		if (m->attack_cd > 10.0f) rot[0] += -2.0f + 1.5f * golem_wave(20.0f - m->attack_cd, 10.0f);
+		else rot[0] += (-0.2f + side * 1.5f * golem_wave(m->walk, 13.0f)) * amt;
+		break;
+	}
+	case MA_HORSE_HEAD:
+		/* ModelHorse.setLivingAnimations: the head follows the look and nods with the stride once the horse moves above 0.2. */
+		rot[0] += m->head_pitch + (amt > 0.2f ? cosf(m->walk * 0.4f) * 0.15f * amt : 0.0f);
+		rot[1] += m->head_yaw;
+		break;
+	case MA_CRYSTAL_SPIN: rot[1] += m->age * 0.05235988f; break; /* innerRotation turns 3 degrees a tick */
+	case MA_HORSE_TAIL:
+		rot[0] += fminf(0.0f, -1.3089f + 1.5f * amt);
+		if (m->swish > 0.0f) rot[1] += cosf(m->age * 0.7f); /* the swish sweeps the tail side to side */
+		break;
+	case MA_HORSE_HIND: {
+		f32 half = -cosf(phase) * 0.5f * amt;
+		rot[0] += p->phase ? -half : half;
+		break;
+	}
+	case MA_HORSE_HIND_LOW: {
+		f32 half = -cosf(phase) * 0.5f * amt, upper = p->phase ? -half : half;
+		rot[0] -= fmaxf(0.0f, -upper);
+		break;
+	}
+	case MA_HORSE_FRONT: {
+		f32 swing_f = -cosf(phase) * 0.8f * amt;
+		rot[0] += p->phase ? -swing_f : swing_f;
+		break;
+	}
+	case MA_HORSE_FRONT_LOW: {
+		f32 swing_f = -cosf(phase) * 0.8f * amt, half = -cosf(phase) * 0.5f * amt;
+		rot[0] += p->phase ? -swing_f + fmaxf(0.0f, -half) : swing_f + fmaxf(0.0f, half);
+		break;
+	}
+	case MA_GHAST_TENTACLE: rot[0] = 0.2f * sinf(m->age * 0.3f + (f32)p->phase) + 0.4f; break;
+	case MA_SNOW_BODY: rot[1] += m->head_yaw * 0.25f; break;
+	case MA_SNOW_ARM: rot[1] += (p->phase ? MOB_PI : 0.0f) + m->head_yaw * 0.25f; break;
+	case MA_BAT_HEAD:
+		if (m->hanging) {
+			rot[0] += m->head_pitch;
+			rot[1] += MOB_PI - m->head_yaw;
+			rot[2] += MOB_PI;
+		} else {
+			rot[0] += m->head_pitch;
+			rot[1] += m->head_yaw;
+		}
+		break;
+	case MA_BAT_BODY: rot[0] = m->hanging ? MOB_PI : 0.7853982f + cosf(m->age * 0.1f) * 0.15f; break;
+	case MA_BAT_WING:
+	case MA_BAT_TIP: {
+		/* ModelBat: hanging, the wings fold against the body; flying, they beat with the tips following at half the swing. */
+		f32 side = p->phase ? -1.0f : 1.0f, beat = cosf(m->age * 1.3f) * MOB_PI * 0.25f;
+		if (p->anim == MA_BAT_WING) {
+			if (m->hanging) {
+				rot[0] = -0.15707964f;
+				rot[1] = -1.2566371f * side;
+			} else {
+				rot[1] = beat * side;
+			}
+		} else {
+			rot[1] = m->hanging ? -1.7278761f * side : beat * 0.5f * side;
+		}
+		break;
+	}
+	case MA_WING: {
+		/* Wings lift out while airborne, on top of the flap. */
+		f32 side = p->phase ? -1.0f : 1.0f;
+		rot[2] += side * (0.3f * sinf(phase) * amt + 0.8f * air);
+		break;
+	}
+	case MA_SPIDER_LEG: {
+		/* Leg group from the pivot depth, side sign from the pivot x. Matches the spider setRotationAngles pattern. */
+		int group = 2 - p->pivot[2];
+		f32 sign = p->pivot[0] < 0 ? 1.0f : -1.0f;
+		f32 wave_y = -cosf(2.0f * phase + spider_offsets[group]) * 0.4f * amt;
+		f32 wave_z = fabsf(sinf(phase + spider_offsets[group])) * 0.4f * amt;
+		rot[1] += sign * wave_y;
+		rot[2] += sign * wave_z;
+		break;
+	}
+	case MA_WOLF_TAIL:
+		/* Tail angle from EntityWolf.getTailRotation, pi/5 for a wild wolf, and the walking wag about Y. */
+		rot[0] += 0.62831855f;
+		rot[1] += cosf(phase) * MOB_LEG_SWING * amt;
+		break;
+	case MA_OCELOT_LEG:
+		rot[0] += cosf(phase + (p->phase == 2 ? MOB_PI + 0.3f : (p->phase ? MOB_PI : 0.0f))) * amt;
+		break;
+	case MA_OCELOT_TAIL:
+		rot[0] = p->phase ? 1.7278761f + 0.47123894f * cosf(m->walk) * amt : 0.9f;
+		break;
+	case MA_ENDERMAN_ARM:
+		rot[0] += fmaxf(-0.4f, fminf(0.4f, cosf(phase + (p->phase ? MOB_PI : 0.0f)) * 0.5f * amt));
+		break;
+	case MA_ENDERMAN_LEG:
+		rot[0] += fmaxf(-0.4f, fminf(0.4f, cosf(phase + (p->phase ? MOB_PI : 0.0f)) * 0.7f * amt));
+		break;
+	case MA_SILVERFISH_SEGMENT:
+	case MA_SILVERFISH_PLATE: {
+		int section = silverfish_section(p);
+		f32 wave = m->age * 0.9f + section * 0.15f * MOB_PI;
+		f32 distance = fabsf((f32)section - 2.0f);
+		rot[1] += cosf(wave) * MOB_PI * 0.05f * (1.0f + distance);
+		break;
+	}
+	default: break;
+	}
+}
+
+/* Pivot of one part for the mob's pose. A hanging bat moves its head and wing pivots. */
+static void part_pivot(const MobPart *p, const Mob *m, f32 out[3])
+{
+	int k;
+	for (k = 0; k < 3; ++k) out[k] = p->pivot[k];
+	if (p->anim == MA_MAGMA_SLICE) {
+		/* ModelMagmaCube: the slices part by 1.7 pixels per slice from the middle as the cube stretches. */
+		out[1] = -(4.0f - (f32)p->phase) * fmaxf(m->squish, 0.0f) * 1.7f;
+		return;
+	}
+	if (p->anim == MA_BLAZE_ROD) {
+		/* ModelBlaze.setRotationAngles: rods 0 to 3 turn one way on a ring of 9, 4 to 7 the other on 7, 8 to 11 on 5, each bobbing on a cosine. */
+		f32 age = m->age, angle;
+		int i = p->phase, ring = i < 4 ? 0 : (i < 8 ? 1 : 2), n = i - ring * 4;
+		if (ring == 0) {
+			angle = age * MOB_PI * -0.1f + (f32)n * MOB_HALF_PI;
+			out[1] = -2.0f + cosf(((f32)(i * 2) + age) * 0.25f);
+			out[0] = cosf(angle) * 9.0f;
+			out[2] = sinf(angle) * 9.0f;
+		} else if (ring == 1) {
+			angle = 0.7853982f + age * MOB_PI * 0.03f + (f32)n * MOB_HALF_PI;
+			out[1] = 2.0f + cosf(((f32)(i * 2) + age) * 0.25f);
+			out[0] = cosf(angle) * 7.0f;
+			out[2] = sinf(angle) * 7.0f;
+		} else {
+			angle = 0.47123894f + age * MOB_PI * -0.05f + (f32)n * MOB_HALF_PI;
+			out[1] = 11.0f + cosf(((f32)i * 1.5f + age) * 0.5f);
+			out[0] = cosf(angle) * 5.0f;
+			out[2] = sinf(angle) * 5.0f;
+		}
+		return;
+	}
+	if (p->anim == MA_SNOW_ARM) {
+		/* The arms swing round the body with its yaw. */
+		f32 body = m->head_yaw * 0.25f, side = p->phase ? -1.0f : 1.0f;
+		out[0] = side * cosf(body) * 5.0f;
+		out[2] = -side * sinf(body) * 5.0f;
+		return;
+	}
+	if (m->kind != MOB_BAT || !m->hanging) return;
+	if (p->anim == MA_BAT_HEAD && !p->parent) {
+		out[1] = -2.0f;
+	} else if (p->anim == MA_BAT_WING) {
+		out[0] = p->phase ? 3.0f : -3.0f;
+		out[2] = 3.0f;
+	}
+}
+
+/* Rotates v about X, then Y, then Z, as the vanilla model matrix does. */
+static void rotate_xyz(f32 v[3], const f32 rot[3])
+{
+	f32 y1 = v[1] * cosf(rot[0]) - v[2] * sinf(rot[0]), z1 = v[1] * sinf(rot[0]) + v[2] * cosf(rot[0]);
+	f32 x2 = v[0] * cosf(rot[1]) + z1 * sinf(rot[1]), z2 = -v[0] * sinf(rot[1]) + z1 * cosf(rot[1]);
+	v[0] = x2 * cosf(rot[2]) - y1 * sinf(rot[2]);
+	v[1] = x2 * sinf(rot[2]) + y1 * cosf(rot[2]);
+	v[2] = z2;
+}
+
+/* UV per face vertex, same rectangles and vertex order as the vanilla ModelBox and TexturedQuad. */
+static void part_face_uv(const MobPart *p, int face, f32 tex_w, f32 tex_h, f32 uv[4][2])
+{
+	f32 u = p->uv[0], v = p->uv[1], w = p->size[0], h = p->size[1], d = p->size[2];
+	f32 u1, v1, u2, v2;
+	switch (face) {
+	case 0: u1 = u + d; v1 = v; u2 = u + d + w; v2 = v + d; break;
+	case 1: u1 = u + d + w; v1 = v + d; u2 = u + d + 2.0f * w; v2 = v; break;
+	case 2: u1 = u + d; v1 = v + d; u2 = u + d + w; v2 = v + d + h; break;
+	case 3: u1 = u + 2.0f * d + w; v1 = v + d; u2 = u + 2.0f * d + 2.0f * w; v2 = v + d + h; break;
+	case 4: u1 = u; v1 = v + d; u2 = u + d; v2 = v + d + h; break;
+	default: u1 = u + d + w; v1 = v + d; u2 = u + 2.0f * d + w; v2 = v + d + h; break;
+	}
+	uv[0][0] = u2 / tex_w; uv[0][1] = v1 / tex_h;
+	uv[1][0] = u1 / tex_w; uv[1][1] = v1 / tex_h;
+	uv[2][0] = u1 / tex_w; uv[2][1] = v2 / tex_h;
+	uv[3][0] = u2 / tex_w; uv[3][1] = v2 / tex_h;
+}
+
+/* Emits the six faces of one box, rotated and placed in the world. */
+static int part_is_head(const MobModel *model, const MobPart *p)
+{
+	for (;;) {
+		if (p->anim == MA_HEAD || p->anim == MA_HORSE_HEAD) return 1;
+		if (!p->parent) return 0;
+		p = &model->parts[p->parent - 1];
+	}
+}
+
+/* The ModelQuadruped, ModelChicken and ModelBiped child render: the head keeps its size and sits lower and nearer the body (a zombie's at three quarters), the rest shrinks to half about the feet. Villagers and horses scale as a whole instead. */
+static void baby_adjust(const Mob *m, const MobModel *model, const MobPart *p, f32 local[3])
+{
+	int head = part_is_head(model, p), k;
+	switch (m->kind) {
+	case MOB_PIG:
+	case MOB_COW:
+	case MOB_MUSHROOM_COW:
+	case MOB_SHEEP:
+	case MOB_CHICKEN:
+		if (head) {
+			local[1] += m->kind == MOB_PIG ? 4.0f : (m->kind == MOB_CHICKEN ? 5.0f : 8.0f);
+			local[2] += m->kind == MOB_CHICKEN ? 2.0f : 4.0f;
+			return;
+		}
+		break;
+	case MOB_ZOMBIE:
+	case MOB_PIGZOMBIE:
+		if (head) {
+			local[1] += 16.0f;
+			for (k = 0; k < 3; ++k) local[k] *= 0.75f;
+			return;
+		}
+		break;
+	default:
+		return;
+	}
+	local[1] += 24.0f;
+	for (k = 0; k < 3; ++k) local[k] *= 0.5f;
+}
+
+static void emit_part(const Mob *m, const MobModel *model, const MobPart *p, f32 scale, f32 ms, f32 mc, const GXColor colours[6])
+{
+	f32 rot[3], pivot[3], lo[3], hi[3], world[8][3];
+	f32 sx, cx, sy, cy, sz, cz;
+	int c, k, face, i;
+	part_pose(p, m, rot);
+	part_pivot(p, m, pivot);
+	for (k = 0; k < 3; ++k) {
+		lo[k] = p->min[k] - p->grow;
+		hi[k] = p->min[k] + p->size[k] + p->grow;
+		if (p->scale != 0.0f) {
+			lo[k] *= p->scale;
+			hi[k] *= p->scale;
+		}
+	}
+	if (p->anim == MA_SILVERFISH_SEGMENT || p->anim == MA_SILVERFISH_PLATE) {
+		int section = silverfish_section(p);
+		f32 wave = m->age * 0.9f + section * 0.15f * MOB_PI;
+		pivot[0] += sinf(wave) * MOB_PI * 0.2f * fabsf((f32)section - 2.0f);
+	}
+	sx = sinf(rot[0]); cx = cosf(rot[0]);
+	sy = sinf(rot[1]); cy = cosf(rot[1]);
+	sz = sinf(rot[2]); cz = cosf(rot[2]);
+	for (c = 0; c < 8; ++c) {
+		f32 x = ((c & 1) != 0) != (p->mirror != 0) ? hi[0] : lo[0];
+		f32 y = (c & 2) ? hi[1] : lo[1];
+		f32 z = (c & 4) ? hi[2] : lo[2];
+		f32 y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+		f32 x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+		f32 x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz;
+		f32 local[3];
+		const MobPart *up = p;
+		local[0] = x3 + pivot[0];
+		local[1] = y3 + pivot[1];
+		local[2] = z2 + pivot[2];
+		while (up->parent) {
+			f32 prot[3], ppivot[3];
+			int k2;
+			up = &model->parts[up->parent - 1];
+			part_pose(up, m, prot);
+			part_pivot(up, m, ppivot);
+			rotate_xyz(local, prot);
+			for (k2 = 0; k2 < 3; ++k2) local[k2] += ppivot[k2];
+		}
+		if (mobs_is_baby(m)) baby_adjust(m, model, p, local);
+		mob_point(m, model, scale, ms, mc, local, world[c]);
+	}
+	for (face = 0; face < 6; ++face) {
+		f32 uv[4][2];
+		part_face_uv(p, face, model->tex_w ? (f32)model->tex_w : 64.0f, (f32)model->tex_h, uv);
+		for (i = 0; i < 4; ++i) {
+			int corner = face_corners[face][i];
+			GX_Position3f32(world[corner][0], world[corner][1], world[corner][2]);
+			GX_Color4u8(colours[face].r, colours[face].g, colours[face].b, colours[face].a);
+			GX_TexCoord2f32(uv[i][0], uv[i][1]);
+		}
+	}
+}
+
+/* Head pivot height above the feet in blocks, used for the look pitch. */
+f32 mobs_head_height(u8 kind)
+{
+	const MobModel *model = &mob_models[kind];
+	f32 scale = kind == MOB_CAVE_SPIDER ? 0.7f : 1.0f;
+	int i;
+	for (i = 0; i < model->count; ++i) {
+		if (model->parts[i].anim == MA_HEAD || model->parts[i].anim == MA_HORSE_HEAD) return (model->ground - model->parts[i].pivot[1]) * MOB_UNIT * scale;
+	}
+	return 0.0f;
+}
+
+/* A horse draws all its parts twice: with its coat, then with its markings over it. Other models split their parts between the passes. */
+static int part_in_pass(const Mob *m, const MobPart *p, int overlay)
+{
+	return p->overlay == overlay || (m->kind == MOB_HORSE && overlay);
+}
+
+/* One GX batch per texture: the main pass or the overlay pass of a mob. */
+static void draw_mob_pass(const Mob *m, const MobModel *model, int overlay, f32 scale, f32 ms, f32 mc, const GXColor colours[6])
+{
+	const MobPart *parts = model->parts;
+	int i, boxes = 0;
+	for (i = 0; i < model->count; ++i) {
+		if (part_in_pass(m, &parts[i], overlay)) ++boxes;
+	}
+	if (!boxes || (overlay && m->kind == MOB_SHEEP && m->sheared)) return;
+	{
+		int texture = overlay ? model->overlay_texture : model->texture;
+		if (m->kind == MOB_GHAST && !overlay && m->charging) texture = MOBTEX_GHAST_SHOOTING;
+		if (m->kind == MOB_HORSE) texture = overlay ? MOBTEX_HORSE_MARK_WHITE + (m->marking > 0 ? m->marking - 1 : 0) : MOBTEX_HORSE_WHITE + (m->variant < 7 ? m->variant : 0);
+		if (m->kind == MOB_SKELETON && m->variant == 1) texture = MOBTEX_WITHER_SKELETON;
+		if (m->kind == MOB_VILLAGER) texture = m->variant < 5 ? MOBTEX_FARMER + m->variant : MOBTEX_VILLAGER;
+		GX_LoadTexObj(&mob_tex[texture], GX_TEXMAP0);
+	}
+	GX_Begin(GX_QUADS, GX_VTXFMT6, boxes * 24);
+	for (i = 0; i < model->count; ++i) {
+		if (part_in_pass(m, &parts[i], overlay)) emit_part(m, model, &parts[i], scale, ms, mc, colours);
+	}
+	GX_End();
+}
+
+/* The body roll of a mob: RenderLivingBase.rotateCorpse tips a dying mob 90 degrees over its death fall, and the iron golem rocks 6.5 degrees as it walks. */
+static f32 mob_roll_of(const Mob *m)
+{
+	if (m->dying) {
+		f32 fall = sqrtf(fmaxf(m->death_time - 1.0f, 0.0f) / MOB_DEATH_TICKS * 1.6f);
+		return (fall > 1.0f ? 1.0f : fall) * MOB_HALF_PI;
+	}
+	if (m->kind == MOB_IRON_GOLEM && m->walk_amount >= 0.01f) return 0.11344640f * golem_wave(m->walk + 6.0f, 13.0f);
+	return 0.0f;
+}
+
+static void draw_mob_inner(const Mob *m)
+{
+	const MobModel *model = &mob_models[m->kind];
+	GXColor light = light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z));
+	GXColor colours[6];
+	f32 scale = 1.0f, ms = sinf(m->body_yaw), mc = cosf(m->body_yaw);
+	int f;
+	if (mob_fullbright[m->kind]) light = (GXColor){ 255, 255, 255, 255 };
+	for (f = 0; f < 6; ++f) colours[f] = shade_colour(light, face_shades[face_shade[f]], 0xFFFFFF);
+	mob_scale_y = 1.0f;
+	mob_offset_y = 0.0f;
+	mob_roll = mob_roll_of(m);
+	if (m->hurt_time > 0.0f || m->dying) {
+		/* The hurt flash is a colour tint: the lit colour is scaled down and red lifted, in one pass with no extra GX state. */
+		for (f = 0; f < 6; ++f) {
+			int r = colours[f].r * 7 / 10 + 76;
+			colours[f].r = (u8)(r > 255 ? 255 : r);
+			colours[f].g = (u8)(colours[f].g * 7 / 10);
+			colours[f].b = (u8)(colours[f].b * 7 / 10);
+		}
+	}
+
+	if (m->kind == MOB_SLIME || m->kind == MOB_MAGMA_CUBE) {
+		/* RenderSlime.preRenderCallback: squash by f3 across and stretch by 1 / f3, both times the size. */
+		f32 size = (f32)m->size, f2 = m->squish / (size * 0.5f + 1.0f), f3 = 1.0f / (f2 + 1.0f);
+		scale = f3 * size;
+		mob_scale_y = size / f3;
+	}
+	if (m->kind == MOB_VILLAGER) {
+		/* RenderVillager.preRenderCallback */
+		scale = mobs_is_baby(m) ? 0.46875f : 0.9375f;
+		mob_scale_y = scale;
+	}
+	if (m->kind == MOB_WITCH) scale = 0.9375f; /* RenderWitch.preRenderCallback */
+	if (m->kind == MOB_GIANT) scale = 6.0f; /* RenderGiantZombie */
+	if (m->kind == MOB_WITHER) scale = 2.0f; /* RenderWither */
+	if (m->kind == MOB_ENDER_CRYSTAL) scale = 2.0f;
+	if (m->kind == MOB_SKELETON && m->variant == 1) scale = 1.2f; /* RenderSkeleton: the wither skeleton is 20 percent larger */
+	if (m->kind == MOB_HORSE && mobs_is_baby(m)) {
+		/* A foal grows from half size to full over its twenty minutes. */
+		scale = 0.5f + 0.5f * (1.0f + m->grow_age / 24000.0f);
+		mob_scale_y = scale;
+	}
+	if (m->kind == MOB_GHAST) {
+		/* RenderGhast.preRenderCallback: the winding-up ghast stretches tall and thin from a body 4.5 blocks across. */
+		f32 charge = m->attack_counter / 20.0f, f5;
+		if (charge < 0.0f) charge = 0.0f;
+		charge = 1.0f / (charge * charge * charge * charge * charge * 2.0f + 1.0f);
+		f5 = (8.0f + charge) / 2.0f;
+		scale = (8.0f + 1.0f / charge) / 2.0f;
+		mob_scale_y = f5;
+	}
+	if (m->kind == MOB_BAT) {
+		/* RenderBat: a third of the size, bobbing while it flies and a tenth lower while it hangs. */
+		scale = 0.35f;
+		mob_scale_y = 0.35f;
+		mob_offset_y = m->hanging ? -0.1f : cosf(m->age * 0.3f) * 0.1f;
+	}
+	if (m->kind == MOB_CREEPER) {
+		/* RenderCreeper.preRenderCallback: swell 1 + 0.4 f^4 across, 1 + 0.1 f^4 up, with a wobble that grows with the fuse. */
+		f32 flash = m->fuse / (MOB_FUSE_TICKS - 2.0f), wobble = 1.0f + sinf(flash * 100.0f) * flash * 0.01f, swell;
+		swell = flash < 0.0f ? 0.0f : flash > 1.0f ? 1.0f : flash;
+		swell *= swell;
+		swell *= swell;
+		scale = (1.0f + swell * 0.4f) * wobble;
+		mob_scale_y = (1.0f + swell * 0.1f) / wobble;
+	}
+	if (m->kind == MOB_CAVE_SPIDER) {
+		scale = 0.7f;
+		mob_scale_y = 0.7f;
+	} else if (mob_scale_y == 1.0f && scale != 1.0f && m->kind != MOB_BAT) {
+		mob_scale_y = scale;
+	}
+	draw_mob_pass(m, model, 0, scale, ms, mc, colours);
+	if (m->kind == MOB_HORSE && !m->marking) return;
+	if (mob_blend[m->kind]) {
+		/* Translucent outer layer: blended over the body, no depth write. */
+		GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+		GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+		GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+		draw_mob_pass(m, model, 1, scale, ms, mc, colours);
+		GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+		GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+		GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+		return;
+	}
+	if (m->kind == MOB_SHEEP) {
+		/* RenderSheep: the fleece is drawn in its dye colour. */
+		u8 rgb[3];
+		mobs_fleece_rgb(m->color, rgb);
+		for (f = 0; f < 6; ++f) {
+			colours[f].r = (u8)(colours[f].r * rgb[0] / 255);
+			colours[f].g = (u8)(colours[f].g * rgb[1] / 255);
+			colours[f].b = (u8)(colours[f].b * rgb[2] / 255);
+		}
+	}
+	if (mob_glow[m->kind]) {
+		GXColor bright = { 255, 255, 255, 255 };
+		for (f = 0; f < 6; ++f) colours[f] = shade_colour(bright, 1.0f, 0xFFFFFF);
+	}
+	draw_mob_pass(m, model, 1, scale, ms, mc, colours);
+}
+
+/* Small affine transform in model units, built like the GL matrix stack of the vanilla renderer: each call multiplies on the right. */
+typedef struct {
+	f32 r[3][3];
+	f32 t[3];
+} ModelXf;
+
+static void xf_identity(ModelXf *x)
+{
+	int i, j;
+	for (i = 0; i < 3; ++i) {
+		for (j = 0; j < 3; ++j) x->r[i][j] = i == j ? 1.0f : 0.0f;
+		x->t[i] = 0.0f;
+	}
+}
+
+static void xf_translate(ModelXf *x, f32 tx, f32 ty, f32 tz)
+{
+	int i;
+	for (i = 0; i < 3; ++i) x->t[i] += x->r[i][0] * tx + x->r[i][1] * ty + x->r[i][2] * tz;
+}
+
+static void xf_scale(ModelXf *x, f32 sx, f32 sy, f32 sz)
+{
+	int i;
+	for (i = 0; i < 3; ++i) {
+		x->r[i][0] *= sx;
+		x->r[i][1] *= sy;
+		x->r[i][2] *= sz;
+	}
+}
+
+/* axis 0, 1, 2 for X, Y, Z; angle in radians. */
+static void xf_rotate(ModelXf *x, int axis, f32 rad)
+{
+	f32 c = cosf(rad), s = sinf(rad), n[3][3];
+	f32 q[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+	int i, j, k;
+	if (axis == 0) {
+		q[1][1] = c; q[1][2] = -s; q[2][1] = s; q[2][2] = c;
+	} else if (axis == 1) {
+		q[0][0] = c; q[0][2] = s; q[2][0] = -s; q[2][2] = c;
+	} else {
+		q[0][0] = c; q[0][1] = -s; q[1][0] = s; q[1][1] = c;
+	}
+	for (i = 0; i < 3; ++i) {
+		for (j = 0; j < 3; ++j) {
+			n[i][j] = 0.0f;
+			for (k = 0; k < 3; ++k) n[i][j] += x->r[i][k] * q[k][j];
+		}
+	}
+	for (i = 0; i < 3; ++i) {
+		for (j = 0; j < 3; ++j) x->r[i][j] = n[i][j];
+	}
+}
+
+typedef struct {
+	const Mob *mob;
+	const MobModel *model;
+	ModelXf xf;
+	f32 ms, mc;
+} HeldCtx;
+
+/* Flat item point to world: through the arm transform into model units, then model pixels to the world like any model point. */
+static void held_point(const void *ctx, const f32 in[3], f32 out[3])
+{
+	const HeldCtx *h = (const HeldCtx *)ctx;
+	f32 px[3];
+	int i;
+	for (i = 0; i < 3; ++i) px[i] = (h->xf.r[i][0] * in[0] + h->xf.r[i][1] * in[1] + h->xf.r[i][2] * in[2] + h->xf.t[i]) / MOB_UNIT;
+	mob_point(h->mob, h->model, 1.0f, h->ms, h->mc, px, out);
+}
+
+/* The bow in a skeleton's right hand, as RenderBiped.renderEquippedItems: the arm's postRender, the hand offset, then the bow's own pose. */
+static void draw_skeleton_bow(const Mob *m)
+{
+	const MobModel *model = &mob_models[m->kind];
+	const MobPart *arm = NULL;
+	HeldCtx h;
+	FlatItem src;
+	f32 rot[3];
+	int i;
+	for (i = 0; i < model->count; ++i) {
+		if (model->parts[i].anim == MA_RAISE && model->parts[i].pivot[0] < 0.0f) {
+			arm = &model->parts[i];
+			break;
+		}
+	}
+	if (!arm) return;
+	part_pose(arm, m, rot);
+	h.mob = m;
+	h.model = model;
+	h.ms = sinf(m->body_yaw);
+	h.mc = cosf(m->body_yaw);
+	xf_identity(&h.xf);
+	xf_translate(&h.xf, arm->pivot[0] * MOB_UNIT, arm->pivot[1] * MOB_UNIT, arm->pivot[2] * MOB_UNIT);
+	xf_rotate(&h.xf, 2, rot[2]);
+	xf_rotate(&h.xf, 1, rot[1]);
+	xf_rotate(&h.xf, 0, rot[0]);
+	xf_translate(&h.xf, -0.0625f, 0.4375f, 0.0625f);
+	xf_translate(&h.xf, 0.0f, 0.125f, 0.3125f);
+	xf_rotate(&h.xf, 1, -20.0f * MOB_PI / 180.0f);
+	xf_scale(&h.xf, 0.625f, -0.625f, 0.625f);
+	xf_rotate(&h.xf, 0, -100.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 1, 45.0f * MOB_PI / 180.0f);
+	/* ItemRenderer.renderItem, which every held item goes through, third person included: 1.5 times up, turned 50 degrees about Y and 335 about Z, and the sprite's grip moved to the origin. */
+	xf_scale(&h.xf, 1.5f, 1.5f, 1.5f);
+	xf_rotate(&h.xf, 1, 50.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 2, 335.0f * MOB_PI / 180.0f);
+	xf_translate(&h.xf, -0.9375f, -0.0625f, 0.0f);
+	mob_scale_y = 1.0f;
+	mob_roll = mob_roll_of(m);
+	flat_item_source(&src, ITEM_BOW, light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z)));
+	flat_item_draw(&src, GX_VTXFMT6, held_point, &h);
+}
+
+/* A red mushroom sprite as vanilla renderBlockAsItem draws it: two crossed squares through the current matrix. */
+static void draw_mushroom(const Mob *m, const MobModel *model, const FlatItem *src, const ModelXf *xf, f32 ms, f32 mc, GXColor colour)
+{
+	static const f32 d = 0.45f;
+	static const f32 corners[2][4][2] = {
+		{ { -d, -d }, { -d, -d }, { d, d }, { d, d } },
+		{ { -d, d }, { -d, d }, { d, -d }, { d, -d } },
+	};
+	static const f32 tops[4] = { 0.5f, -0.5f, -0.5f, 0.5f };
+	static const int u_side[4] = { 0, 0, 1, 1 };
+	static const int v_side[4] = { 0, 1, 1, 0 };
+	int q, k;
+	for (q = 0; q < 2; ++q) {
+		for (k = 0; k < 4; ++k) {
+			f32 u[3] = { corners[q][k][0], tops[k], corners[q][k][1] }, v[3], px[3], out[3];
+			int a;
+			for (a = 0; a < 3; ++a) v[a] = xf->r[a][0] * u[0] + xf->r[a][1] * u[1] + xf->r[a][2] * u[2] + xf->t[a];
+			for (a = 0; a < 3; ++a) px[a] = v[a] / MOB_UNIT;
+			mob_point(m, model, 1.0f, ms, mc, px, out);
+			GX_Position3f32(out[0], out[1], out[2]);
+			GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
+			GX_TexCoord2f32(atlas_u(src->tile, (f32)u_side[k], src->grid), atlas_v(src->tile, (f32)v_side[k], src->grid));
+		}
+	}
+}
+
+/* RenderMooshroom.renderEquippedItems: two red mushrooms on the back and one on the head. */
+static void draw_mooshroom_mushrooms(const Mob *m)
+{
+	const MobModel *model = &mob_models[m->kind];
+	const MobPart *head = NULL;
+	GXColor light = light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z));
+	GXColor colour = shade_colour(light, face_shades[0], 0xFFFFFF);
+	f32 ms = sinf(m->body_yaw), mc = cosf(m->body_yaw), rot[3];
+	ModelXf xf;
+	FlatItem src;
+	int i;
+	for (i = 0; i < model->count; ++i) {
+		if (model->parts[i].anim == MA_HEAD) {
+			head = &model->parts[i];
+			break;
+		}
+	}
+	mob_scale_y = 1.0f;
+	mob_offset_y = 0.0f;
+	mob_roll = mob_roll_of(m);
+	flat_item_source(&src, BLOCK_RED_MUSHROOM, light);
+	GX_LoadTexObj(src.tex, GX_TEXMAP0);
+	GX_Begin(GX_QUADS, GX_VTXFMT6, 24);
+	xf_identity(&xf);
+	xf_scale(&xf, 1.0f, -1.0f, 1.0f);
+	xf_translate(&xf, 0.2f, 0.4f, 0.5f);
+	xf_rotate(&xf, 1, 42.0f * MOB_PI / 180.0f);
+	draw_mushroom(m, model, &src, &xf, ms, mc, colour);
+	xf_translate(&xf, 0.1f, 0.0f, -0.6f);
+	xf_rotate(&xf, 1, 42.0f * MOB_PI / 180.0f);
+	draw_mushroom(m, model, &src, &xf, ms, mc, colour);
+	if (head) {
+		part_pose(head, m, rot);
+		xf_identity(&xf);
+		xf_translate(&xf, head->pivot[0] * MOB_UNIT, head->pivot[1] * MOB_UNIT, head->pivot[2] * MOB_UNIT);
+		xf_rotate(&xf, 2, rot[2]);
+		xf_rotate(&xf, 1, rot[1]);
+		xf_rotate(&xf, 0, rot[0]);
+		xf_scale(&xf, 1.0f, -1.0f, 1.0f);
+		xf_translate(&xf, 0.0f, 0.75f, -0.2f);
+		xf_rotate(&xf, 1, 12.0f * MOB_PI / 180.0f);
+		draw_mushroom(m, model, &src, &xf, ms, mc, colour);
+	}
+	GX_End();
+}
+
+static void draw_mob(const Mob *m)
+{
+	draw_mob_inner(m);
+}
+
+void mobs_draw(void)
+{
+	int i, pipeline = 0;
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		f32 dx, dz;
+		if (!m->active) continue;
+		dx = m->x - player_x;
+		dz = m->z - player_z;
+		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
+		if (!pipeline) {
+			setup_mob_pipeline();
+			pipeline = 1;
+		}
+		draw_mob(m);
+	}
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		f32 dx, dz;
+		if (!m->active || m->kind != MOB_SKELETON) continue;
+		dx = m->x - player_x;
+		dz = m->z - player_z;
+		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
+		setup_mob_pipeline();
+		draw_skeleton_bow(m);
+		pipeline = 1;
+	}
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		f32 dx, dz;
+		if (!m->active || m->kind != MOB_MUSHROOM_COW) continue;
+		dx = m->x - player_x;
+		dz = m->z - player_z;
+		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
+		setup_mob_pipeline();
+		draw_mooshroom_mushrooms(m);
+		pipeline = 1;
+	}
+	if (pipeline) {
+		GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+		GX_SetZCompLoc(GX_TRUE);
+	}
+}
