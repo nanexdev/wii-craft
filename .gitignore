@@ -14,3 +14,4 @@ font_widths.h
 /dist/
 __pycache__/
 *.pyc
+/handoff/release/
