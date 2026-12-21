@@ -606,10 +606,12 @@ int hurt_player_raw(f32 amount)
 		if (amount <= hurt_last) return 0;
 		health -= amount - hurt_last;
 		hurt_last = amount;
+		sound_play_player_hurt();
 	} else {
 		hurt_last = amount;
 		hurt_invuln = 20.0f;
 		health -= amount;
+		sound_play_player_hurt();
 		hurt_roll_seed = hurt_roll_seed * 1664525u + 1013904223u;
 		hurt_dir = (hurt_roll_seed >> 24) & 1u ? 1.0f : -1.0f; /* a hit with no attacker rolls either way */
 	}
@@ -986,7 +988,11 @@ void update_player(const InputState *in)
 	if (on_ground && !was_ground && survival_active) {
 		f32 fall = fall_peak - player_y;
 		farm_trample((int)floorf(player_x), (int)floorf(player_y - PLAYER_EYE_HEIGHT - 0.2f), (int)floorf(player_z), fall);
-		if (fall > FALL_SAFE_DISTANCE) hurt_player_raw(fall - FALL_SAFE_DISTANCE - (effect_amp(FX_JUMP) >= 0 ? (f32)(effects[FX_JUMP].amp + 1) : 0.0f));
+		f32 fall_cost = fall - FALL_SAFE_DISTANCE - (effect_amp(FX_JUMP) >= 0 ? (f32)(effects[FX_JUMP].amp + 1) : 0.0f);
+		if (fall_cost > 0.0f) {
+			sound_play_fall((int)ceilf(fall_cost) > 4, -1, 0.0f, 0.0f, 0.0f);
+			hurt_player_raw(fall_cost);
+		}
 	}
 	if (on_ground && !was_ground) spawn_landing_particles(fall_peak - player_y);
 	if (player_y < -8.0f) respawn_player();

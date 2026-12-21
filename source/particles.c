@@ -424,10 +424,10 @@ static void particle_animate(Particle *p)
 void update_particles(f32 ticks)
 {
 	f32 friction = powf(PARTICLE_GROUND_FRICTION, ticks);
-	f32 drag_of[PT_EXPLODE + 1];
+	f32 drag_of[PT_ITEM + 1];
 	int i;
 	/* powf is slow on this CPU, so each type's drag over this frame is worked out once, not for every particle */
-	for (i = 0; i <= PT_EXPLODE; ++i) drag_of[i] = powf(particle_physics[i].drag, ticks);
+	for (i = 0; i <= PT_ITEM; ++i) drag_of[i] = powf(particle_physics[i].drag, ticks);
 	for (i = 0; i < PARTICLE_MAX; ++i) {
 		Particle *p = &particles[i];
 		const ParticlePhysics *phys;

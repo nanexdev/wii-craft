@@ -1047,7 +1047,11 @@ static void mob_fall(Mob *m, f32 ticks)
 			m->y = top;
 			m->vy = 0.0f;
 			m->on_ground = 1;
-			if (!was_ground && !m->in_water && !m->dying && m->kind != MOB_CHICKEN && m->fall_peak - top > MOB_FALL_SAFE) mob_hurt(m, ceilf(m->fall_peak - top - MOB_FALL_SAFE));
+			if (!was_ground && !m->in_water && !m->dying && m->kind != MOB_CHICKEN && m->fall_peak - top > MOB_FALL_SAFE) {
+				f32 cost = ceilf(m->fall_peak - top - MOB_FALL_SAFE);
+				sound_play_fall(cost > 4.0f, m->kind, m->x, m->y, m->z);
+				mob_hurt(m, cost);
+			}
 			m->fall_peak = top;
 			return;
 		}

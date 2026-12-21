@@ -128,6 +128,10 @@ def build_random_sound_jobs(objects):
 	jobs = []
 	for name, out_name in RANDOM_SOUNDS:
 		jobs.append(("minecraft/sounds/random/%s.ogg" % name, "sounds/random/%s.ogg" % out_name, 1, SFX_QUALITY, SFX_RATE))
+	for n in (1, 2, 3):
+		jobs.append(("minecraft/sounds/damage/hit%d.ogg" % n, "sounds/random/hurt%d.ogg" % n, 1, SFX_QUALITY, SFX_RATE)) # game.player.hurt and game.neutral.hurt
+	jobs.append(("minecraft/sounds/damage/fallbig.ogg", "sounds/random/fallbig1.ogg", 1, SFX_QUALITY, SFX_RATE))
+	jobs.append(("minecraft/sounds/damage/fallsmall.ogg", "sounds/random/fallsmall1.ogg", 1, SFX_QUALITY, SFX_RATE))
 	jobs.append(("minecraft/sounds/fire/fire.ogg", "sounds/random/fire1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.fire, played as a crackle
 	jobs.append(("minecraft/sounds/fire/ignite.ogg", "sounds/random/ignite1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.ignite, flint and steel
 	return jobs

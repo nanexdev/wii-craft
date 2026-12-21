@@ -315,7 +315,7 @@ static SfxSet sfx_orb;
 static SfxSet sfx_fizz, sfx_fuse;
 static SfxSet sfx_fire;
 static SfxSet sfx_ignite;
-static SfxSet sfx_eat, sfx_burp, sfx_itembreak, sfx_chest_open, sfx_chest_close, sfx_drink;
+static SfxSet sfx_player_hurt, sfx_fall_big, sfx_fall_small, sfx_eat, sfx_burp, sfx_itembreak, sfx_chest_open, sfx_chest_close, sfx_drink;
 /* Arrow clips from sounds/random/. random.bow is one file, random.bowhit has four variants. */
 static SfxSet sfx_bow;
 static SfxSet sfx_bowhit;
@@ -351,6 +351,7 @@ static int mob_is_hostile(int mob_kind)
 	}
 }
 
+static int mob_sound_mix(f32 x, f32 y, f32 z, f32 volume, f32 *gain, f32 *pan);
 static SoundCategory mob_category(int mob_kind)
 {
 	return mob_is_hostile(mob_kind) ? SOUND_CATEGORY_HOSTILE : SOUND_CATEGORY_NEUTRAL;
@@ -578,6 +579,9 @@ void sound_init(void)
 	sfx_load_set(&sfx_fire, "random", "fire");
 	sfx_load_set(&sfx_ignite, "random", "ignite");
 	sfx_load_set(&sfx_eat, "random", "eat");
+	sfx_load_set(&sfx_player_hurt, "random", "hurt");
+	sfx_load_set(&sfx_fall_big, "random", "fallbig");
+	sfx_load_set(&sfx_fall_small, "random", "fallsmall");
 	sfx_load_set(&sfx_chest_open, "random", "chestopen");
 	sfx_load_set(&sfx_chest_close, "random", "chestclosed");
 	sfx_load_set(&sfx_drink, "random", "drink");
@@ -725,6 +729,20 @@ void sound_play_extinguish(void)
 void sound_play_eat(void)
 {
 	sfx_play(SOUND_HIT_VOICE, sfx_pick(&sfx_eat), pitch_percent(1.0f + (sound_unit() - sound_unit()) * 0.2f), 50 + (int)(sound_unit() * 2.0f) * 50, SOUND_CATEGORY_PLAYERS);
+}
+
+/* EntityPlayer.getHurtSound: game.player.hurt, one of the three hits at volume 1 and pitch 1 +- 0.2. */
+void sound_play_player_hurt(void)
+{
+	sfx_play(SOUND_MOB_HURT_VOICE, sfx_pick(&sfx_player_hurt), pitch_percent(1.0f + (sound_unit() - sound_unit()) * 0.2f), 100, SOUND_CATEGORY_PLAYERS);
+}
+
+/* EntityLivingBase.fall: game.neutral.hurt.fall.big for a fall costing more than 4, small otherwise, at volume 1 and pitch 1. A mob kind below 0 is the player; the others are heard from where they land. */
+void sound_play_fall(int big, int mob_kind, f32 x, f32 y, f32 z)
+{
+	f32 gain = 1.0f, pan = 0.0f;
+	if (mob_kind >= 0 && !mob_sound_mix(x, y, z, 1.0f, &gain, &pan)) return;
+	sfx_play_pan(SOUND_BOWHIT_VOICE, sfx_pick(big ? &sfx_fall_big : &sfx_fall_small), 100, (int)(100.0f * gain), mob_kind >= 0 ? mob_category(mob_kind) : SOUND_CATEGORY_PLAYERS, pan);
 }
 
 /* TileEntityChest: random.chestopen or random.chestclosed at volume 0.5, pitch r * 0.1 + 0.9. */
