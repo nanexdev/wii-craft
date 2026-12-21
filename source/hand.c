@@ -206,26 +206,25 @@ static int is_turned_item(int item)
 /* Held item in the right hand, as vanilla renderItemInFirstPerson. */
 static void held_frame(HandFrame *frame, int turn)
 {
+	f32 elapsed = eating_ticks();
 	frame_begin(frame);
-	held_swing_translate(frame);
+	if (elapsed > 0.0f) {
+		/* ItemRenderer.renderItemInFirstPerson while eating or drinking: this replaces the swing offset and comes before the move into the hand and the scale, so it works at full size. The item bobs once a fifth of the meal is gone and, by a cubed-three-times ease, rises toward the mouth turning about all three axes. */
+		f32 left = 33.0f - elapsed, done = 1.0f - left / 32.0f, g = 1.0f - done, c;
+		g = g * g * g; g = g * g * g; g = g * g * g;
+		c = 1.0f - g;
+		frame_translate(frame, 0.0f, fabsf(cosf(left / 4.0f * 3.14159265f) * 0.1f) * (done > 0.2f ? 1.0f : 0.0f), 0.0f);
+		frame_translate(frame, c * 0.6f, -c * 0.5f, 0.0f);
+		frame_rotate(frame, c * 90.0f, ROT_Y);
+		frame_rotate(frame, c * 10.0f, ROT_X);
+		frame_rotate(frame, c * 30.0f, ROT_Z);
+	} else {
+		held_swing_translate(frame);
+	}
 	frame_translate(frame, 0.56f, -0.52f - equip_drop(), -0.72f);
 	frame_rotate(frame, 45.0f, ROT_Y);
 	held_swing_rotate(frame);
 	frame_scale(frame, 0.4f);
-	{
-		/* ItemRenderer while eating or drinking: the item bobs from the fifth of the meal on and is drawn to the mouth, turning as it comes */
-		f32 elapsed = eating_ticks();
-		if (elapsed > 0.0f) {
-			f32 left = 33.0f - elapsed, done = 1.0f - left / 32.0f, g = 1.0f - done, c;
-			g = g * g * g; g = g * g * g; g = g * g * g;
-			c = 1.0f - g;
-			frame_translate(frame, 0.0f, fabsf(cosf(left / 4.0f * 3.14159265f) * 0.1f) * (done > 0.2f ? 1.0f : 0.0f), 0.0f);
-			frame_translate(frame, c * 0.6f, -c * 0.5f, 0.0f);
-			frame_rotate(frame, c * 90.0f, ROT_Y);
-			frame_rotate(frame, c * 10.0f, ROT_X);
-			frame_rotate(frame, c * 30.0f, ROT_Z);
-		}
-	}
 	if (turn)
 		frame_rotate(frame, 180.0f, ROT_Y);
 }

@@ -132,7 +132,7 @@ f32 eating_ticks(void) { return eat_time * 20.0f; }
 
 static void update_eating(u32 held, f32 seconds)
 {
-	static int eat_locked;
+	static int eat_locked, eat_slot;
 	ItemStack *stack = &inventory[hotbar_selection];
 	const ItemDef *def = item_def(hand_item());
 	int milk = hand_item() == ITEM_MILK_BUCKET;
@@ -142,8 +142,16 @@ static void update_eating(u32 held, f32 seconds)
 		eat_time = 0.0f;
 		return;
 	}
+	/* EntityPlayer.onUpdate stops a meal when the held stack is no longer the one being eaten */
+	if (eat_time > 0.0f && eat_slot != hotbar_selection) {
+		eat_time = 0.0f;
+		eat_locked = 1; /* a new press starts the next meal */
+		return;
+	}
+	if (eat_time == 0.0f) eat_slot = hotbar_selection;
 	eat_time += seconds;
-	if (eat_time > 0.35f && (int)(eat_time * 5.0f) != (int)(before * 5.0f)) {
+	/* a bite every 4 ticks while 25 or fewer of the 32 are left: at 8, 12, 16, 20, 24 and 28 ticks, six in all */
+	if (eat_time > 0.35f && eat_time < 1.6f && (int)(eat_time * 5.0f) != (int)(before * 5.0f)) {
 		if (milk) sound_play_swallow();
 		else {
 			/* EntityPlayer.updateItemUse: five crumbs of the item in front of the mouth with every bite */
@@ -167,7 +175,7 @@ static void update_eating(u32 held, f32 seconds)
 	if (food > FOOD_MAX) food = FOOD_MAX;
 	saturation += (f32)def->food * ((f32)def->saturation / 10.0f) * 2.0f;
 	if (saturation > food) saturation = food;
-	sound_play_burp();
+	if (def->food) sound_play_burp(); /* milk is drunk without a burp */
 	food_effects(stack->item);
 	if (stack->item == ITEM_MUSHROOM_STEW) {
 		stack->item = ITEM_BOWL; /* the stew leaves its bowl */
