@@ -49,8 +49,13 @@ void model_face_texels(const f32 lo[3], const f32 hi[3], int face, int mirror, f
 /* Corners and texcoords of each box face (top, bottom, +z, -z, -x, +x). */
 extern const u8 box_face_corners[6][4][3];
 extern const u8 box_face_tc[6][4][2];
+/* The atlas tile of a face of a south facing chest part, and the texel (0 to 1) of point p of the block on world face face of a turned chest, which also returns the tile. */
+int chest_face_tile(int part, int face);
+int chest_texel(const ModelBox *box, int face, const f32 p[3], f32 *s, f32 *t);
+/* The boxes a block collides and outlines with: the model boxes, but a chest keeps vanilla's fixed 14 x 14 x 14. */
+int model_bound_boxes(int block, unsigned links, ModelBox *out);
 /* Atlas tile of a box face: top, bottom, or the side. */
-static inline int model_face_tile(const ModelBox *box, int face) { return (box->front_mask >> face) & 1 ? box->front_tile : box->tile[face == 0 ? 0 : (face == 1 ? 2 : 1)]; }
+static inline int model_face_tile(const ModelBox *box, int face) { if (box->chest) return chest_face_tile(box->chest, face); return (box->front_mask >> face) & 1 ? box->front_tile : box->tile[face == 0 ? 0 : (face == 1 ? 2 : 1)]; }
 static inline int is_torch(int block) { return (block_def(block)->flags & BF_TORCH) != 0; }
 static inline int is_wall_sprite(int block) { return (block_def(block)->flags & BF_WALL) != 0; }
 static inline int is_flat(int block) { return (block_def(block)->flags & BF_FLAT) != 0; }

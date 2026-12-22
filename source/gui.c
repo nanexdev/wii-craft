@@ -575,9 +575,8 @@ void ensure_world_visible(void)
 }
 
 /* Button background: left and right halves of the sheet, so any width works. */
-static void draw_button_sprite(f32 x, f32 y, f32 w, int hovered)
+static void draw_button_sprite(f32 x, f32 y, f32 w, f32 v)
 {
-	f32 v = hovered ? WIDGET_HOVER_V : WIDGET_NORMAL_V;
 	f32 left = w * 0.5f;
 	f32 right = w - left;
 	gui_sprite(x, y, left, 20.0f, 0.0f, v, left, 20.0f, WIDGET_SHEET_W, WIDGET_SHEET_H, MENU_WHITE);
@@ -595,7 +594,9 @@ void draw_slot_sprites(int current)
 			gui_sprite(slot->x, slot->y, slot->w, slot->h, 0.0f, hovered ? WIDGET_GLOBE_HOVER_V : WIDGET_GLOBE_V,
 				slot->w, slot->h, WIDGET_SHEET_W, WIDGET_SHEET_H, MENU_WHITE);
 		else if (slot->kind == SLOT_BUTTON)
-			draw_button_sprite(slot->x, slot->y, slot->w, hovered);
+			draw_button_sprite(slot->x, slot->y, slot->w, hovered ? WIDGET_HOVER_V : WIDGET_NORMAL_V);
+		else if (slot->kind == SLOT_DISABLED)
+			draw_button_sprite(slot->x, slot->y, slot->w, WIDGET_DISABLED_V);
 	}
 }
 
@@ -604,9 +605,9 @@ void draw_slot_labels(int current)
 	int i;
 	for (i = 0; i < menu_slot_count; ++i) {
 		const MenuSlot *slot = &menu_slots[i];
-		if (slot->kind != SLOT_BUTTON || !slot->label[0]) continue;
+		if ((slot->kind != SLOT_BUTTON && slot->kind != SLOT_DISABLED) || !slot->label[0]) continue;
 		gui_text_centered(slot->label, slot->x + slot->w * 0.5f, slot->y + (slot->h - FONT_CELL) * 0.5f,
-			i == current ? MENU_TEXT_HOVER : MENU_TEXT);
+			slot->kind == SLOT_DISABLED ? MENU_TEXT_DISABLED : i == current ? MENU_TEXT_HOVER : MENU_TEXT);
 	}
 }
 
@@ -621,7 +622,7 @@ void draw_world_list(const MenuSlot *list)
 	int i, index;
 	gui_bind(&widgets_texture);
 	for (i = 0; i < WORLD_VISIBLE_ROWS && world_scroll + i < saved_world_count; ++i)
-		if (world_scroll + i == world_selection) draw_button_sprite(list->x, list->y + i * 24.0f, list->w, 1);
+		if (world_scroll + i == world_selection) draw_button_sprite(list->x, list->y + i * 24.0f, list->w, WIDGET_HOVER_V);
 	for (i = 0; i < WORLD_VISIBLE_ROWS && world_scroll + i < saved_world_count; ++i) {
 		char label[MENU_LABEL_LEN];
 		index = world_scroll + i;
@@ -701,6 +702,13 @@ static void draw_gui_gradient(f32 width, f32 height, GXColor top, GXColor bottom
 	overlay_vertex(width * GUI_SCALE, height * GUI_SCALE, bottom);
 	overlay_vertex(0.0f, height * GUI_SCALE, bottom);
 	GX_End();
+}
+
+/* The shade GuiScreen.drawWorldBackground lays over a running world. */
+void draw_world_dim(void)
+{
+	GXColor top = { 16, 16, 16, 192 }, bottom = { 16, 16, 16, 208 };
+	draw_gui_gradient(menu_width, menu_height, top, bottom);
 }
 
 /* Ticks since the first call; a float from boot time loses precision and steps the yaw. */
@@ -818,12 +826,12 @@ void draw_splash(void)
 /* Button lists for the controls tab, one entry per action. */
 static const char *const wii_control_lines[] = {
 	"Nunchuk stick: move", "D-pad: turn and look", "A: destroy block", "B: place block", "1: next block",
-	"2 or C: jump", "2 twice: fly (creative)", "Z: climb down", "Minus: save world", "Home: pause menu"
+	"2 or C: jump", "2 twice: fly (creative)", "Z: climb down", "Minus: inventory", "In inventory: 1 splits, Z moves", "Home: pause menu"
 };
 
 static const char *const gc_control_lines[] = {
 	"Left stick: move", "C-stick: look", "D-pad: turn and look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "X: next block",
-	"Y: inventory", "R: destroy block", "L: place block", "Z: climb down", "Start: pause menu"
+	"Y: inventory", "In inventory: X splits, Z moves", "R: destroy block", "L: place block", "Z: climb down", "Start: pause menu"
 };
 
 /* Controller photo with its button list for the selected tab. */
@@ -1334,6 +1342,7 @@ static void draw_creative_menu(f32 px, f32 py)
 	int tab, row, col, slot, index, count;
 
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	draw_gui_box(0.0f, 0.0f, (f32)viewport_width / GUI_SCALE, (f32)viewport_height / GUI_SCALE, (GXColor){ 16, 16, 16, 190 });
 	gui_bind(&legacy_ui_texture);
 	draw_legacy_panel(px, py);
 	for (tab = 0; tab < CREATIVE_TAB_COUNT; ++tab) {
@@ -1434,6 +1443,11 @@ static void draw_container_screen(void)
 	else if (container_kind == UI_FURNACE) gui_text("Furnace", px + (176.0f - (f32)font_text_width("Furnace")) * 0.5f, py + 6.0f, label);
 	else if (container_kind == UI_CHEST) gui_text("Chest", px + 8.0f, py + 6.0f, label);
 	if (container_kind != UI_INVENTORY) gui_text("Inventory", px + 8.0f, py + panel_h - 94.0f, label);
+	/* an empty armor slot shows the outline of what goes there, from the icons beside the inventory panel */
+	gui_bind(&container_texture);
+	for (i = 0; i < ui_slot_count; ++i)
+		if (ui_slots[i].type == UT_ARMOR && !ui_slots[i].stack->count)
+			gui_sprite(px + ui_slots[i].x, py + ui_slots[i].y, 16.0f, 16.0f, 232.0f, (f32)(ui_slots[i].arg - 1) * 16.0f, 16.0f, 16.0f, 512.0f, 512.0f, MENU_WHITE);
 	for (i = 0; i < ui_slot_count; ++i) draw_slot_stack(ui_slots[i].stack, px + ui_slots[i].x, py + ui_slots[i].y, 1);
 	draw_gui_box(px + ui_slots[ui_cursor].x, py + ui_slots[ui_cursor].y, 16.0f, 16.0f, light);
 	if (held_stack.count) {

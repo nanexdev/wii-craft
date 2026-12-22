@@ -1,4 +1,6 @@
 #include "menu.h"
+#include "app.h"
+#include "hand.h"
 #include "container.h"
 #include "gameplay.h"
 #include "gui.h"
@@ -336,7 +338,7 @@ static int menu_closest_on_row(int row, f32 from_x)
 	f32 best_distance = 0.0f;
 	for (i = 0; i < menu_slot_count; ++i) {
 		f32 distance;
-		if (menu_slots[i].row != row) continue;
+		if (menu_slots[i].row != row || menu_slots[i].kind == SLOT_DISABLED) continue;
 		distance = fabsf(menu_slots[i].x + menu_slots[i].w * 0.5f - from_x);
 		if (best < 0 || distance < best_distance) {
 			best = i;
@@ -353,6 +355,7 @@ static int menu_find_row(int from_row, int dr)
 	for (pass = 0; pass < 2 && !found; ++pass)
 		for (i = 0; i < menu_slot_count; ++i) {
 			int row = menu_slots[i].row;
+			if (menu_slots[i].kind == SLOT_DISABLED) continue;
 			if (pass == 0 && (dr > 0 ? row <= from_row : row >= from_row)) continue;
 			if (!found || (dr > 0 ? row < target : row > target)) {
 				target = row;
@@ -369,7 +372,7 @@ static int menu_step_col(int cur, int dc)
 	const MenuSlot *from = &menu_slots[cur];
 	for (i = 0; i < menu_slot_count; ++i) {
 		int col;
-		if (i == cur || menu_slots[i].row != from->row) continue;
+		if (i == cur || menu_slots[i].row != from->row || menu_slots[i].kind == SLOT_DISABLED) continue;
 		col = menu_slots[i].col;
 		if (dc > 0) {
 			if (col > from->col && (best < 0 || col < menu_slots[best].col)) best = i;
@@ -608,8 +611,11 @@ static void build_select_slots(void)
 	f32 cx = menu_width * 0.5f;
 	add_slot(cx - 100.0f, 30.0f, 200.0f, WORLD_VISIBLE_ROWS * 24.0f, 0, 0, SLOT_LIST, ACT_NONE, world_selection, "");
 	int armed = delete_armed && world_selection < saved_world_count && saved_worlds[world_selection].seed == delete_armed_seed;
-	add_slot(cx - 100.0f, 156.0f, 200.0f, 20.0f, 1, 0, SLOT_BUTTON, ACT_PLAY_WORLD, world_selection, "Play Selected World");
-	add_slot(cx - 100.0f, 180.0f, 200.0f, 20.0f, 2, 0, SLOT_BUTTON, ACT_DELETE_WORLD, 0, armed ? "Confirm Delete" : "Delete Selected World");
+	int world_button = saved_world_count ? SLOT_BUTTON : SLOT_DISABLED;
+	/* an empty list has nothing to focus */
+	if (!saved_world_count && menu_sel_row < 3) { menu_sel_row = 3; menu_sel_col = 0; }
+	add_slot(cx - 100.0f, 156.0f, 200.0f, 20.0f, 1, 0, world_button, ACT_PLAY_WORLD, world_selection, "Play Selected World");
+	add_slot(cx - 100.0f, 180.0f, 200.0f, 20.0f, 2, 0, world_button, ACT_DELETE_WORLD, 0, armed ? "Confirm Delete" : "Delete Selected World");
 	add_slot(cx - 100.0f, 204.0f, 98.0f, 20.0f, 3, 0, SLOT_BUTTON, ACT_OPEN_CREATE, 0, "Create New World");
 	add_slot(cx + 2.0f, 204.0f, 98.0f, 20.0f, 3, 1, SLOT_BUTTON, ACT_TO_TITLE, 0, "Cancel");
 }
@@ -755,8 +761,16 @@ static void draw_menu_screen(void)
 	int i;
 	f32 cx = menu_width * 0.5f;
 	if (!menu_assets_loaded) return;
+	/* the pause menu and the screens opened from it sit over the world, the rest over the panorama or dirt */
+	int over_world = world_active && (ui_screen == UI_PAUSE || ui_screen == UI_CONTROLS || ui_screen == UI_OPTIONS || ui_screen == UI_SOUND_OPTIONS);
+	if (over_world) {
+		draw_world_view();
+		if (!spectator_mode) draw_first_person_hand();
+	}
 	begin_gui();
-	if (ui_screen == UI_TITLE) {
+	if (over_world) {
+		draw_world_dim();
+	} else if (ui_screen == UI_TITLE) {
 		draw_panorama();
 		draw_logo();
 	} else {

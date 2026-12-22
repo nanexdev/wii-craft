@@ -681,7 +681,7 @@ static int target_boxes(int block, unsigned links, f32 boxes[FENCE_MAX_BOXES][6]
 		target_bounds(block, links, boxes[0]);
 		return 1;
 	}
-	count = model_boxes(block, links, model);
+	count = model_bound_boxes(block, links, model);
 	for (i = 0; i < count; ++i) {
 		model_bounds(block, &model[i], lo, hi);
 		boxes[i][0] = lo[0]; boxes[i][1] = hi[0];
@@ -864,17 +864,10 @@ static void setup_block_cube_pipeline(void)
 /* Chest lids: the lid and latch of each chest that is opening, open or closing, as boxes turned about the hinge at the back edge, 9/16 up. Coordinates are 1/16 of a block in the chest's own frame, facing south (+z); the facing turns them about the middle. */
 static void draw_chest_lids(void)
 {
-	/* per face: the corner picks (0 low, 1 high) of x, y, z for four corners, and the axes whose texels run across (s) and down (t) */
-	static const u8 corner[6][4][3] = {
-		{{0,1,0},{0,1,1},{1,1,1},{1,1,0}}, {{0,0,1},{0,0,0},{1,0,0},{1,0,1}},
-		{{0,0,1},{1,0,1},{1,1,1},{0,1,1}}, {{1,0,0},{0,0,0},{0,1,0},{1,1,0}},
-		{{0,0,0},{0,0,1},{0,1,1},{0,1,0}}, {{1,0,1},{1,0,0},{1,1,0},{1,1,1}}
-	};
-	static const u8 s_axis[6] = { 0, 0, 0, 0, 2, 2 };
 	/* the lid is 14 wide and deep from 1 to 15 and 5 tall from 9 to 14, the latch 2 wide, 4 tall and 1 deep on the front */
-	static const struct { u8 lo[3], hi[3]; u8 tile[6]; } part[2] = {
-		{ {1, 9, 1}, {15, 14, 15}, { CHEST_TOP_TILE, CHEST_INNER_TILE, CHEST_FRONT_TILE, CHEST_SIDE_TILE, CHEST_SIDE_TILE, CHEST_SIDE_TILE } },
-		{ {7, 7, 15}, {9, 11, 16}, { CHEST_LATCH_TILE, CHEST_LATCH_TILE, CHEST_LATCH_TILE, CHEST_LATCH_TILE, CHEST_LATCH_TILE, CHEST_LATCH_TILE } }
+	static const struct { u8 lo[3], hi[3], chest; } part[2] = {
+		{ {1, 9, 1}, {15, 14, 15}, CHEST_PART_LID },
+		{ {7, 7, 15}, {9, 11, 16}, CHEST_PART_LATCH }
 	};
 	int n, p, face, c;
 	if (!chest_lid_count) return;
@@ -889,13 +882,21 @@ static void draw_chest_lids(void)
 		for (p = 0; p < 2; ++p) {
 			GX_Begin(GX_QUADS, GX_VTXFMT3, 24);
 			for (face = 0; face < 6; ++face) {
-				int tile = part[p].tile[face];
+				ModelBox box = { .chest = part[p].chest, .turn = 2 }; /* the texels come from the unturned, shut model */
+				/* shaded like the meshed body's faces, from the normal as the swing and the facing leave it */
+				static const s8 normal[6][3] = { {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {-1, 0, 0}, {1, 0, 0} };
+				f32 ny = normal[face][1] * cs + normal[face][2] * sn, nz = normal[face][2] * cs - normal[face][1] * sn, nx = normal[face][0];
+				f32 along_x = facing >= 4 ? nz : nx, along_z = facing >= 4 ? nx : nz;
+				f32 shade = along_x * along_x * 0.6f + along_z * along_z * 0.8f + ny * ny * (ny > 0.0f ? 1.0f : 0.5f);
+				u8 sky = (u8)(light.r * shade + 0.5f);
 				for (c = 0; c < 4; ++c) {
-					f32 local[3], u, v, cx, cz, py, pz, ry, rz, lx;
-					int k;
-					for (k = 0; k < 3; ++k) local[k] = (f32)(corner[face][c][k] ? part[p].hi[k] : part[p].lo[k]);
-					u = local[s_axis[face]];
-					v = face < 2 ? local[2] : 16.0f - local[1];
+					f32 local[3], at[3], u, v, cx, cz, py, pz, ry, rz, lx;
+					int k, tile;
+					for (k = 0; k < 3; ++k) {
+						local[k] = (f32)(box_face_corners[face][c][k] ? part[p].hi[k] : part[p].lo[k]);
+						at[k] = local[k] / 16.0f;
+					}
+					tile = chest_texel(&box, face, at, &u, &v);
 					/* swing about the hinge */
 					lx = local[0] - 8.0f;
 					py = local[1] - 9.0f;
@@ -908,8 +909,8 @@ static void draw_chest_lids(void)
 					else if (facing == 4) { f32 tmp = cx; cx = -cz; cz = tmp; }
 					else if (facing == 5) { f32 tmp = cx; cx = cz; cz = -tmp; }
 					GX_Position3f32((f32)lid->x + 0.5f + cx / 16.0f, (f32)lid->y + (ry + 9.0f) / 16.0f, (f32)lid->z + 0.5f + cz / 16.0f);
-					GX_Color4u8(light.r, light.g, light.b, light.a);
-					GX_TexCoord2f32(atlas_u(tile, u / 16.0f, &block_grid), atlas_v(tile, v / 16.0f, &block_grid));
+					GX_Color4u8(sky, sky, sky, light.a);
+					GX_TexCoord2f32(atlas_u(tile, u, &block_grid), atlas_v(tile, v, &block_grid));
 				}
 			}
 			GX_End();
@@ -1188,6 +1189,36 @@ static void draw_blast(int sprites)
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 }
 
+/* A dropped chest keeps its model's shape and latch, as vanilla draws it through the chest renderer. */
+static void draw_chest_drop(const Entity *e, const EntityDef *def)
+{
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int count = model_boxes(BLOCK_CHEST, 0, boxes), i, face, c, k;
+	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED, sin_a = sinf(angle), cos_a = cosf(angle);
+	f32 cy = entity_draw_y(e, def->size);
+	GXColor light = light_color_at((int)floorf(e->x), (int)floorf(e->y + 0.5f), (int)floorf(e->z));
+	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(24 * count));
+	for (i = 0; i < count; ++i) {
+		f32 lo[3], hi[3];
+		model_bounds(BLOCK_CHEST, &boxes[i], lo, hi);
+		for (face = 0; face < 6; ++face) {
+			int tile = model_face_tile(&boxes[i], face);
+			f32 st[4];
+			model_face_texels(lo, hi, face, boxes[i].flip, st);
+			for (c = 0; c < 4; ++c) {
+				f32 o[3], s, t;
+				for (k = 0; k < 3; ++k) o[k] = ((box_face_corners[face][c][k] ? hi[k] : lo[k]) - 0.5f) * def->size;
+				s = (st[0] + box_face_tc[face][c][0] * (st[1] - st[0])) / 16.0f;
+				t = (st[2] + box_face_tc[face][c][1] * (st[3] - st[2])) / 16.0f;
+				GX_Position3f32(e->x + o[0] * cos_a + o[2] * sin_a, cy + o[1], e->z - o[0] * sin_a + o[2] * cos_a);
+				GX_Color4u8(light.r, light.g, light.b, light.a);
+				GX_TexCoord2f32(atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
+			}
+		}
+	}
+	GX_End();
+}
+
 static void draw_block_cube(const Entity *e, const EntityDef *def)
 {
 	int face, corner;
@@ -1196,6 +1227,10 @@ static void draw_block_cube(const Entity *e, const EntityDef *def)
 	f32 cos_a = cosf(angle);
 	f32 cy = entity_draw_y(e, def->size);
 	GXColor light = light_color_at((int)floorf(e->x), (int)floorf(e->y + 0.5f), (int)floorf(e->z));
+	if (e->item == BLOCK_CHEST) {
+		draw_chest_drop(e, def);
+		return;
+	}
 	GX_Begin(GX_QUADS, GX_VTXFMT3, 24);
 	for (face = 0; face < 6; ++face) {
 		int tile = layer_tile(e->item, face, LAYER_OPAQUE);

@@ -129,9 +129,9 @@ static const ModelBox furnace_lit_model[1] = {
 
 /* Chest: 14 wide and 14 tall, as vanilla's model. */
 static const ModelBox chest_model[2] = {
-	{ {1, 0, 1}, {15, 14, 15}, {CHEST_TOP_TILE, CHEST_SIDE_TILE, CHEST_TOP_TILE}, 0, 0, 1u << 2, CHEST_FRONT_TILE },
+	{ {1, 0, 1}, {15, 14, 15}, {CHEST_TOP_TILE, CHEST_SIDE_TILE, CHEST_BOTTOM_TILE}, (1u << 3) | (1u << 5), 0, 0, 0, CHEST_PART_BODY, 2 },
 	/* the latch on the front, 2 wide, 4 tall and 1 deep, as vanilla's model has it */
-	{ {7, 7, 15}, {9, 11, 16}, {CHEST_LATCH_TILE, CHEST_LATCH_TILE, CHEST_LATCH_TILE}, 0, 0, 1u << 2, CHEST_LATCH_TILE },
+	{ {7, 7, 15}, {9, 11, 16}, {CHEST_LATCH_TILE, CHEST_LATCH_TILE, CHEST_LATCH_TILE}, (1u << 3) | (1u << 5), 0, 0, 0, CHEST_PART_LATCH, 2 },
 };
 
 /* Farmland is 15/16 high. Its top tile follows the moisture, see model_boxes. */

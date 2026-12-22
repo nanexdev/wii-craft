@@ -519,7 +519,7 @@ int block_model_hits(int bx, int by, int bz, f32 x, f32 feet, f32 z, f32 hw, f32
 	ModelBox boxes[FENCE_MAX_BOXES];
 	int count, box;
 	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE)) return 0;
-	count = model_boxes(block, model_links(block, bx, by, bz), boxes);
+	count = model_bound_boxes(block, model_links(block, bx, by, bz), boxes);
 	for (box = 0; box < count; ++box) {
 		f32 lo[3], hi[3];
 		model_bounds(block, &boxes[box], lo, hi);
@@ -542,7 +542,7 @@ static f32 model_top_under(int block, int bx, int by, int bz, f32 x, f32 z, f32 
 	int count, box;
 	f32 top = 0.0f;
 	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE)) return 0.0f;
-	count = model_boxes(block, model_links(block, bx, by, bz), boxes);
+	count = model_bound_boxes(block, model_links(block, bx, by, bz), boxes);
 	for (box = 0; box < count; ++box) {
 		f32 lo[3], hi[3];
 		model_bounds(block, &boxes[box], lo, hi);

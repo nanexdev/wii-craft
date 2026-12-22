@@ -352,6 +352,9 @@
 #define BED_EMPTY_TILE 198 /* fully transparent */
 #define CHEST_INNER_TILE 199
 #define CHEST_LATCH_TILE 200
+#define CHEST_BACK_TILE 201
+#define CHEST_BOTTOM_TILE 202
+#define CHEST_LID_INNER_TILE 203
 #define FIRE_TILE 159 /* the first frame of the fire, for the inventory icon; the block itself draws from fire_strip.tpl */
 #define FIRE_MAX 192 /* fire blocks drawn at once */
 
@@ -584,7 +587,10 @@ typedef struct {
 	u8 rot; /* 1: the top face samples its texture turned a quarter, as the anvil's X-aligned form does */
 	u8 front_mask; /* faces (bit per face) that use front_tile instead of the side tile: furnace and chest fronts */
 	u8 front_tile;
+	u8 chest; /* CHEST_PART_*: the faces take the chest's own tiles, see chest_face_tile. 0 for every other box */
+	u8 turn; /* a chest's facing, a face number: its texels turn with it */
 } ModelBox;
+enum { CHEST_PART_BODY = 1, CHEST_PART_OPEN, CHEST_PART_LID, CHEST_PART_LATCH };
 
 /* One entry per block, filled from block_list.h. See that file for the field meanings. */
 typedef struct {
@@ -1087,7 +1093,7 @@ enum {
 };
 
 /* A button uses the wide sheet, a globe the round icon, and a list the saved world rows. */
-enum { SLOT_BUTTON, SLOT_GLOBE, SLOT_LIST };
+enum { SLOT_BUTTON, SLOT_GLOBE, SLOT_LIST, SLOT_DISABLED }; /* disabled: a greyed button the cursor passes over */
 
 enum {
 	ACT_NONE, ACT_SINGLEPLAYER, ACT_UNAVAILABLE, ACT_QUIT, ACT_PLAY_WORLD, ACT_OPEN_CREATE, ACT_TO_TITLE, ACT_TO_SELECT,
@@ -1116,6 +1122,8 @@ enum {
 #define WIDGET_SHEET_H 100.0f
 
 #define WIDGET_NORMAL_V 20.0f
+#define WIDGET_DISABLED_V 0.0f
+#define MENU_TEXT_DISABLED ((GXColor){ 160, 160, 160, 255 })
 
 #define WIDGET_HOVER_V 40.0f
 

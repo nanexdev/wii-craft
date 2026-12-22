@@ -12,14 +12,24 @@ def tile(parts):
         t.paste(sheet.crop(box), at)
     return t
 
+def under(box, at):
+    # the model is drawn upside down, so a face seen from below reads the sheet bottom up
+    t = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    t.paste(sheet.crop(box).transpose(Image.FLIP_TOP_BOTTOM), at)
+    return t
+
 def side(strip_x):
     # five lid rows, then the body without the row the lid covers
     return [((strip_x, 14, strip_x + 14, 19), (1, 2)), ((strip_x, 34, strip_x + 14, 43), (1, 7))]
 
+# strips along the sheet: 0 left (west when facing south), 14 front, 28 right, 42 back (the same art as the right)
 tile(side(0)).save(out + "chest_side.png")
 tile(side(14)).save(out + "chest_front.png")
+tile(side(28)).save(out + "chest_back.png")
 tile([((14, 0, 28, 14), (1, 1))]).save(out + "chest_top.png")
-tile([((28, 0, 42, 14), (1, 1))]).save(out + "chest_inner.png")
-# latch: 2x4 front at (7,5), its 1 wide sides in column 15 and its top in row 15, the places the box maps to
-tile([((1, 1, 3, 5), (7, 5)), ((0, 1, 1, 5), (15, 5)), ((1, 0, 3, 1), (7, 15))]).save(out + "chest_latch.png")
+under((28, 19, 42, 33), (1, 1)).save(out + "chest_bottom.png")
+tile([((14, 19, 28, 33), (1, 1))]).save(out + "chest_inner.png")  # the body's rim around its black inside
+under((28, 0, 42, 14), (1, 1)).save(out + "chest_lid_inner.png")
+# latch: 2x4 front at (7,5), its 1 wide left side in column 15 and right side in column 0, its top in row 15 and bottom in row 0, the places the box maps to
+tile([((1, 1, 3, 5), (7, 5)), ((0, 1, 1, 5), (15, 5)), ((3, 1, 4, 5), (0, 5)), ((1, 0, 3, 1), (7, 15)), ((3, 0, 5, 1), (7, 0))]).save(out + "chest_latch.png")
 Image.new("RGBA", (16, 16), (0, 0, 0, 0)).save(out + "bed_empty.png")

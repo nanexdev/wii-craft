@@ -156,6 +156,41 @@ void model_face_texels(const f32 lo[3], const f32 hi[3], int face, int mirror, f
 	}
 }
 
+/* The sheet's art sits in each tile where a south facing box maps it, see tools/prepare_chest_tiles.py. Vanilla mirrors nothing on the back and right, so those two faces set ModelBox.flip to undo the block convention. */
+int chest_face_tile(int part, int face)
+{
+	if (part == CHEST_PART_LATCH) return CHEST_LATCH_TILE;
+	if (face == 0) return part == CHEST_PART_OPEN ? CHEST_INNER_TILE : CHEST_TOP_TILE;
+	if (face == 1) return part == CHEST_PART_LID ? CHEST_LID_INNER_TILE : CHEST_BOTTOM_TILE;
+	if (face == 2) return CHEST_FRONT_TILE;
+	return face == 4 ? CHEST_SIDE_TILE : CHEST_BACK_TILE;
+}
+
+/* Turns the point and the face back to the south facing frame, so the texture turns with the chest as TileEntityChestRenderer rotates the whole model. */
+int chest_texel(const ModelBox *box, int face, const f32 p[3], f32 *s, f32 *t)
+{
+	/* the model face seen on each world face, by facing (2 south, 3 north, 4 west, 5 east) */
+	static const u8 local_face[4][6] = { { 0, 1, 2, 3, 4, 5 }, { 0, 1, 3, 2, 5, 4 }, { 0, 1, 5, 4, 2, 3 }, { 0, 1, 4, 5, 3, 2 } };
+	f32 cx = p[0] - 0.5f, cz = p[2] - 0.5f, x = cx, z = cz;
+	int f = local_face[box->turn - 2][face];
+	if (box->turn == 3) { x = -cx; z = -cz; }
+	else if (box->turn == 4) { x = cz; z = -cx; }
+	else if (box->turn == 5) { x = -cz; z = cx; }
+	x += 0.5f;
+	z += 0.5f;
+	*s = f >= 4 ? z : x;
+	if (f == 3 || f == 5) *s = 1.0f - *s;
+	*t = f == 0 ? z : (f == 1 ? 1.0f - z : 1.0f - p[1]);
+	return chest_face_tile(box->chest, f);
+}
+
+int model_bound_boxes(int block, unsigned links, ModelBox *out)
+{
+	if (block != BLOCK_CHEST) return model_boxes(block, links, out);
+	model_boxes(block, links & 7u, out);
+	return 1;
+}
+
 /* Stairs: the eight variants of a kind follow its item in facing * 2 + top order, and the other variants drop the item. Returns the item id, or -1 for other blocks. */
 static int stair_base(int block)
 {
@@ -277,8 +312,8 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		out[1] = def->model[1];
 		if (open) {
 			/* the lid is drawn apart, so the box stops where it hinges and shows the inside */
-			out[0].max[1] = 9;
-			out[0].tile[0] = CHEST_INNER_TILE;
+			out[0].max[1] = 10;
+			out[0].chest = CHEST_PART_OPEN;
 		}
 		if (dir < 2 || dir > 5) dir = 2;
 		for (i = 0; i < n; ++i) {
@@ -295,7 +330,7 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 				out[i].min[0] = lo[2]; out[i].max[0] = hi[2];
 				out[i].min[2] = 16 - hi[0]; out[i].max[2] = 16 - lo[0];
 			}
-			out[i].front_mask = (u8)(1u << dir);
+			out[i].turn = (u8)dir;
 		}
 		return n;
 	}

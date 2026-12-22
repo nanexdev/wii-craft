@@ -17,6 +17,7 @@ void draw_world_list(const MenuSlot *list);
 f32 panorama_ticks(void);
 void draw_panorama(void);
 void draw_dirt_background(void);
+void draw_world_dim(void);
 void draw_logo(void);
 void draw_splash(void);
 void draw_controls_panel(void);

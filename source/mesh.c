@@ -1047,6 +1047,10 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 							}
 							s = (st[0] + texcoords[face][j][0] * (st[1] - st[0])) / 16.0f;
 							t = (st[2] + texcoords[face][j][1] * (st[3] - st[2])) / 16.0f;
+							if (model->chest) {
+								f32 p[3] = { faces[face][i][0] ? hi[0] : lo[0], faces[face][i][1] ? hi[1] : lo[1], faces[face][i][2] ? hi[2] : lo[2] };
+								tile = chest_texel(model, face, p, &s, &t);
+							}
 							f32 px = (f32)local_x + (faces[face][i][0] ? hi[0] : lo[0]);
 							f32 py = (f32)y + (faces[face][i][1] ? hi[1] : lo[1]);
 							f32 pz = (f32)local_z + (faces[face][i][2] ? hi[2] : lo[2]);

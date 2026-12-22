@@ -107,6 +107,25 @@ static void report_missing_assets(void)
 	while (1) VIDEO_WaitVSync();
 }
 
+void draw_world_view(void)
+{
+	update_view_matrix();
+	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+	update_eye_fluid();
+	GX_SetCopyClear(frame_in_lava ? LAVA_FOG_COLOR : frame_underwater ? frame_water_fog_color : frame_sky_color, 0x00ffffff);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+	configure_game_viewport();
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+	render_world();
+	if (option_on[OPT_TARGET_OUTLINE]) draw_target_outline();
+	if (option_on[OPT_BREAK_OVERLAY]) draw_break_overlay();
+	draw_entities();
+	arrows_draw();
+	projectiles_draw();
+	draw_particles();
+}
+
 int main(void)
 {
 	VIDEO_Init();
@@ -196,22 +215,8 @@ int main(void)
 		 * step below waits for that copy, so CPU and GPU work overlap.
 		 */
 		render_start = gettime();
-		update_view_matrix();
-		GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
-		GX_SetCurrentMtx(GX_PNMTX0);
 		update_daylight();
-		update_eye_fluid();
-		GX_SetCopyClear(frame_in_lava ? LAVA_FOG_COLOR : frame_underwater ? frame_water_fog_color : frame_sky_color, 0x00ffffff);
-		GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-		configure_game_viewport();
-		GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
-		render_world();
-		if (option_on[OPT_TARGET_OUTLINE]) draw_target_outline();
-		if (option_on[OPT_BREAK_OVERLAY]) draw_break_overlay();
-		draw_entities();
-		arrows_draw();
-		projectiles_draw();
-		draw_particles();
+		draw_world_view();
 		if (option_on[OPT_DEBUG_OVERLAY]) draw_debug_overlay();
 		if (!inventory_open && !spectator_mode) draw_first_person_hand();
 		mark_gpu_pass(GPU_PASS_POST);

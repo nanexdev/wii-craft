@@ -228,6 +228,9 @@ TILE_SOURCES = (
 	("bed_empty.png", None),
 	("chest_inner.png", None),
 	("chest_latch.png", None),
+	("chest_back.png", None),
+	("chest_bottom.png", None),
+	("chest_lid_inner.png", None),
 )
 
 # Grid of TILE_COLUMNS x TILE_ROWS (see source/common.h). Tile n is at column n % columns, row n // columns.
