@@ -1,3 +1,4 @@
+#include "fishing.h"
 #include "hand.h"
 #include "blocks.h"
 #include "arrows.h"
@@ -486,6 +487,7 @@ void draw_first_person_hand(void)
 		f32 drawn = bow_charge();
 		item = drawn >= 18.0f ? ITEM_BOW_PULLING_2 : drawn > 13.0f ? ITEM_BOW_PULLING_1 : ITEM_BOW_PULLING_0;
 	}
+	if (item == ITEM_FISHING_ROD && fishing_active()) item = ITEM_FISHING_ROD_CAST;
 	setup_hand_pipeline();
 	clear_hand_depth();
 	if (item == BLOCK_AIR) {

@@ -88,7 +88,7 @@ void flat_item_source(FlatItem *src, int item, GXColor light)
 	} else {
 		src->tex = &item_atlas_texture;
 		src->grid = &item_grid;
-		src->tile = item - ITEM_FIRST;
+		src->tile = item_icon(item) - ITEM_FIRST;
 		src->rgb = 0xFFFFFF;
 	}
 }

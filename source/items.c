@@ -1,3 +1,4 @@
+#include "lighting.h"
 #include "items.h"
 #include "blocks.h"
 #include "creative.h"
@@ -218,7 +219,7 @@ int hand_spawn_egg(void)
 }
 
 /* Adds as much of count as fits, merging into existing stacks first. Returns the amount that did not fit. */
-static int inventory_add(int item, int count)
+static int inventory_add(int item, int count, int wear)
 {
 	int i, stack_max = item_stack_max(item);
 	if (item == BLOCK_AIR || stack_max <= 0) return 0;
@@ -236,7 +237,7 @@ static int inventory_add(int item, int count)
 		if (!stack->count) {
 			int move = count < stack_max ? count : stack_max;
 			stack->item = (u16)item;
-			stack->wear = 0;
+			stack->wear = (u8)wear;
 			stack->count = (u8)move;
 			count -= move;
 		}
@@ -247,7 +248,7 @@ static int inventory_add(int item, int count)
 /* Adds items to the inventory. Returns the amount that did not fit. */
 int inventory_give(int item, int count)
 {
-	return inventory_add(item, count);
+	return inventory_add(item, count, 0);
 }
 
 /* Total of an item across the inventory. */
@@ -327,6 +328,66 @@ void spawn_entity_item(f32 x, f32 y, f32 z, int item, int count)
 	e->vz = entity_random() * 0.2f - 0.1f;
 }
 
+/* A stack leaving the player's hands: it flies where the player looks and can be picked up again after two seconds, as EntityPlayer.dropPlayerItemWithRandomChoice. */
+void drop_stack(const ItemStack *stack)
+{
+	Entity *e;
+	if (!stack->count) return;
+	e = spawn_entity(ENTITY_ITEM, player_x, player_y - 0.3f, player_z);
+	if (!e) return;
+	e->item = stack->item;
+	e->wear = stack->wear;
+	e->count = stack->count;
+	e->vx = sinf(yaw) * cosf(pitch) * 0.3f;
+	e->vy = sinf(pitch) * 0.3f + 0.1f;
+	e->vz = cosf(yaw) * cosf(pitch) * 0.3f;
+	e->age = ENTITY_PICKUP_DELAY - 2.0f;
+}
+
+/* What the player loses at death lands where they fell, tools as worn as they were. */
+static void spill_stack(const ItemStack *stack)
+{
+	Entity *e;
+	if (!stack->count) return;
+	e = spawn_entity(ENTITY_ITEM, player_x, player_y - PLAYER_EYE_HEIGHT, player_z);
+	if (!e) return;
+	e->item = stack->item;
+	e->wear = stack->wear;
+	e->count = stack->count;
+	e->vx = entity_random() * 0.2f - 0.1f;
+	e->vy = 0.2f;
+	e->vz = entity_random() * 0.2f - 0.1f;
+}
+
+/* A stack thrown from a point with a given motion, as a fish comes out of the water. */
+void spawn_entity_flung(f32 x, f32 y, f32 z, const ItemStack *stack, f32 vx, f32 vy, f32 vz)
+{
+	Entity *e = spawn_entity(ENTITY_ITEM, x, y, z);
+	if (!e) return;
+	e->item = stack->item;
+	e->wear = stack->wear;
+	e->count = stack->count;
+	e->vx = vx;
+	e->vy = vy;
+	e->vz = vz;
+}
+
+/* The item whose picture stands for this one right now: a compass needle points to the world spawn (TextureCompass) and a clock turns with the day (TextureClock). */
+int item_icon(int item)
+{
+	int k;
+	if (item == ITEM_COMPASS) {
+		f32 angle = yaw + PI * 0.5f + atan2f(spawn_z - player_z, spawn_x - player_x);
+		k = (int)floorf(angle / (2.0f * PI) * 16.0f + 0.5f) & 15;
+		return k ? ITEM_COMPASS_1 + k - 1 : item;
+	}
+	if (item == ITEM_CLOCK) {
+		k = (int)floorf((day_phase() + 0.75f) * 16.0f) & 15;
+		return k ? ITEM_CLOCK_1 + k - 1 : item;
+	}
+	return item;
+}
+
 /* The level a total of experience points reaches: 2 level + 7 points to climb to the next below 16, 5 level - 38 below 31, 9 level - 158 after. */
 static int level_of(u32 total)
 {
@@ -372,21 +433,20 @@ void spawn_entity_xp(f32 x, f32 y, f32 z, int xp)
 void drop_all_items(void)
 {
 	if (container_kind) container_close();
-	f32 drop_y = player_y - PLAYER_EYE_HEIGHT;
 	int i;
 	for (i = 0; i < INVENTORY_SLOTS; ++i) {
-		spawn_entity_item(player_x, drop_y, player_z, inventory[i].item, inventory[i].count);
+		spill_stack(&inventory[i]);
 		inventory[i].item = BLOCK_AIR; inventory[i].wear = 0;
 		inventory[i].count = 0;
 	}
 	for (i = 0; i < 4; ++i) {
-		spawn_entity_item(player_x, drop_y, player_z, armor[i].item, armor[i].count);
+		spill_stack(&armor[i]);
 		armor[i].item = BLOCK_AIR; armor[i].wear = 0; armor[i].count = 0;
 	}
-	spawn_entity_item(player_x, drop_y, player_z, held_stack.item, held_stack.count);
+	spill_stack(&held_stack);
 	held_stack.item = BLOCK_AIR; held_stack.wear = 0;
 	held_stack.count = 0;
-	spawn_entity_xp(player_x, drop_y, player_z, (int)(experience < 65535u ? experience : 65535u));
+	spawn_entity_xp(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, (int)(experience < 65535u ? experience : 65535u));
 	experience = 0;
 }
 
@@ -406,7 +466,7 @@ void close_inventory(void)
 {
 	int item = held_stack.item;
 	if (container_kind) container_close();
-	int left = inventory_add(item, held_stack.count);
+	int left = inventory_add(item, held_stack.count, held_stack.wear);
 	if (left > 0) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, item, left);
 	held_stack.item = BLOCK_AIR; held_stack.wear = 0;
 	held_stack.count = 0;
@@ -695,7 +755,7 @@ static void merge_entities(f32 dt)
 			Entity *b = &entities[j];
 			f32 dx, dy, dz, dist, step;
 			if (!b->active || b->kind != a->kind) continue;
-			if (def->merge_same_block && b->item != a->item) continue;
+			if (def->merge_same_block && (b->item != a->item || b->wear != a->wear)) continue;
 			dx = a->x - b->x;
 			dy = a->y - b->y;
 			dz = a->z - b->z;
@@ -742,7 +802,7 @@ static void collect_entity(Entity *e)
 		return;
 	}
 	give = e->count > 100000u ? 100000 : (int)e->count;
-	left = inventory_add(e->item, give);
+	left = inventory_add(e->item, give, e->wear);
 	e->count = e->count - (u32)give + (u32)left;
 	if (left < give) sound_play_pop();
 	if (e->count == 0) e->active = 0;

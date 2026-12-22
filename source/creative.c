@@ -23,7 +23,7 @@ static void build_listings(void)
 		}
 	}
 	for (id = ITEM_FIRST; id < ITEM_COUNT; ++id) {
-		if (id >= ITEM_BOW_PULLING_0 && id <= ITEM_BOW_PULLING_2) continue;
+		if ((id >= ITEM_BOW_PULLING_0 && id <= ITEM_BOW_PULLING_2) || (id >= ITEM_FISHING_ROD_CAST && id <= ITEM_CLOCK_15)) continue;
 		item_listing[listing_count[1]] = (u16)id;
 		++listing_count[1];
 	}
@@ -70,8 +70,9 @@ void creative_handle_input(const InputState *in)
 		close_inventory();
 		return;
 	}
-	if (in->pressed & IN_CYCLE) {
-		creative_menu.tab = (creative_menu.tab + 1) % CREATIVE_TAB_COUNT;
+	/* the shoulder buttons step through the tabs; the next button does too, for the Wii Remote */
+	if (in->pressed & (IN_CYCLE | IN_TAB_NEXT | IN_TAB_PREV)) {
+		creative_menu.tab = (creative_menu.tab + ((in->pressed & IN_TAB_PREV) ? CREATIVE_TAB_COUNT - 1 : 1)) % CREATIVE_TAB_COUNT;
 		creative_open_menu();
 		return;
 	}

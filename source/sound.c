@@ -421,7 +421,7 @@ static int material_for_block(int block)
 		return MAT_GRASS;
 	if (block == BLOCK_DIRT || block == BLOCK_GRAVEL || block == BLOCK_PODZOL || block == BLOCK_CLAY || block == BLOCK_FARMLAND)
 		return MAT_GRAVEL;
-	if (block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES)
+	if (block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES || block == BLOCK_PUMPKIN_STEM || block == BLOCK_MELON_STEM)
 		return MAT_GRASS;
 	if (block == BLOCK_SAND || block == BLOCK_RED_SAND || block == BLOCK_SOUL_SAND)
 		return MAT_SAND;

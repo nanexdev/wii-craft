@@ -1,3 +1,5 @@
+#include <string.h>
+#include "input.h"
 #include "gui.h"
 #include "sound.h"
 #include "blocks.h"
@@ -826,12 +828,12 @@ void draw_splash(void)
 /* Button lists for the controls tab, one entry per action. */
 static const char *const wii_control_lines[] = {
 	"Nunchuk stick: move", "D-pad: turn and look", "A: destroy block", "B: place block", "1: next block",
-	"2 or C: jump", "2 twice: fly (creative)", "Z: climb down", "Minus: inventory", "In inventory: 1 splits, Z moves", "Home: pause menu"
+	"2 or C: jump", "2 twice: fly (creative)", "Z: climb down", "Minus: inventory", "In inventory: 1 halves", "Z quick move, + drop", "Home: pause menu"
 };
 
 static const char *const gc_control_lines[] = {
-	"Left stick: move", "C-stick: look", "D-pad: turn and look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "X: next block",
-	"Y: inventory", "In inventory: X splits, Z moves", "R: destroy block", "L: place block", "Z: climb down", "Start: pause menu"
+	"Left stick: move", "C-stick or D-pad: look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "X: next block",
+	"Y: inventory", "In inventory: X halves,", "Y quick move, click drops", "R (light): destroy", "L (light): place", "Z: climb down", "Start: pause menu"
 };
 
 /* Controller photo with its button list for the selected tab. */
@@ -1154,7 +1156,7 @@ static void draw_hud_item(int item, f32 x, f32 y)
 {
 	int tile;
 	if (!is_block_item(item)) {
-			tile = item - ITEM_FIRST;
+			tile = item_icon(item) - ITEM_FIRST;
 			gui_bind(&item_atlas_texture);
 			gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, &item_grid), atlas_v(tile, 0.0f, &item_grid), atlas_u(tile, 1.0f, &item_grid), atlas_v(tile, 1.0f, &item_grid), MENU_WHITE);
 			return;
@@ -1411,6 +1413,28 @@ static void draw_survival_inventory(f32 px, f32 py)
 	}
 }
 
+/* The button line under a container screen: what each button does to the slot under the cursor, named for the controller in use. */
+static void draw_container_hints(f32 gui_width, f32 gui_height)
+{
+	const UiSlot *s = &ui_slots[ui_cursor];
+	int held = held_stack.count, here = s->stack->count, output = s->type == UT_OUT_CRAFT || s->type == UT_OUT_FURNACE;
+	GXColor shade = { 0, 0, 0, 160 };
+	char line[96];
+	f32 width, x, y = gui_height - 20.0f;
+	line[0] = 0;
+	if (held && !output) strcat(line, "A Place  ");
+	else if (here) strcat(line, "A Take  ");
+	if (held && !output) strcat(line, input_gamecube ? "X Place One  " : "1 Place One  ");
+	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "X Half  " : "1 Half  ");
+	if (!held && here) strcat(line, input_gamecube ? "Y Quick Move  " : "Z Quick Move  ");
+	if (held || (here && s->type != UT_OUT_CRAFT)) strcat(line, input_gamecube ? "R-click Drop  " : "+ Drop  ");
+	strcat(line, "B Exit");
+	width = (f32)font_text_width(line);
+	x = floorf((gui_width - width) * 0.5f);
+	draw_gui_box(x - 3.0f, y - 2.0f, width + 6.0f, FONT_CELL + 4.0f, shade);
+	gui_text(line, x, y, MENU_WHITE);
+}
+
 /* Vanilla container screens from container_ui.tpl: the panel, the furnace flame and arrow, the labels, every slot and the held stack. */
 static void draw_container_screen(void)
 {
@@ -1449,6 +1473,7 @@ static void draw_container_screen(void)
 		if (ui_slots[i].type == UT_ARMOR && !ui_slots[i].stack->count)
 			gui_sprite(px + ui_slots[i].x, py + ui_slots[i].y, 16.0f, 16.0f, 232.0f, (f32)(ui_slots[i].arg - 1) * 16.0f, 16.0f, 16.0f, 512.0f, 512.0f, MENU_WHITE);
 	for (i = 0; i < ui_slot_count; ++i) draw_slot_stack(ui_slots[i].stack, px + ui_slots[i].x, py + ui_slots[i].y, 1);
+	draw_container_hints(gui_width, gui_height);
 	draw_gui_box(px + ui_slots[ui_cursor].x, py + ui_slots[ui_cursor].y, 16.0f, 16.0f, light);
 	if (held_stack.count) {
 		draw_slot_stack(&held_stack, px + ui_slots[ui_cursor].x + 4.0f, py + ui_slots[ui_cursor].y + 4.0f, 1);

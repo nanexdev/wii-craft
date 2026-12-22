@@ -355,6 +355,8 @@
 #define CHEST_BACK_TILE 201
 #define CHEST_BOTTOM_TILE 202
 #define CHEST_LID_INNER_TILE 203
+#define PUMPKIN_STEM_TILE 204 /* eight growth stages */
+#define MELON_STEM_TILE 212 /* eight growth stages */
 #define FIRE_TILE 159 /* the first frame of the fire, for the inventory icon; the block itself draws from fire_strip.tpl */
 #define FIRE_MAX 192 /* fire blocks drawn at once */
 
@@ -822,7 +824,8 @@ enum {
 	IN_UP = 1u << 0, IN_DOWN = 1u << 1, IN_LEFT = 1u << 2, IN_RIGHT = 1u << 3,
 	IN_SELECT = 1u << 4, IN_BACK = 1u << 5, IN_JUMP = 1u << 6, IN_DESTROY = 1u << 7,
 	IN_PLACE = 1u << 8, IN_CYCLE = 1u << 9, IN_CLIMB_DOWN = 1u << 10, IN_DEBUG = 1u << 11,
-	IN_SAVE = 1u << 12, IN_PAUSE = 1u << 13, IN_INVENTORY = 1u << 14
+	IN_SAVE = 1u << 12, IN_PAUSE = 1u << 13, IN_INVENTORY = 1u << 14,
+	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18
 };
 
 /* Survival rules: items, hearts, hunger, mining time and dropped items. Creative and adventure skip them. */
@@ -970,6 +973,7 @@ typedef struct {
 	u32 xp; /* value of an experience orb: orbs merge without limit */
 	u16 item;
 	u8 kind, active, ground;
+	u8 wear; /* of a dropped tool or armour piece */
 } Entity;
 
 /* Player state, written as the SECTION_PLAYER section. */
@@ -1042,7 +1046,7 @@ enum { GPU_PASS_OPAQUE, GPU_PASS_TINT, GPU_PASS_CUTOUT, GPU_PASS_LAVA, GPU_PASS_
 #define OPTIONS_FILE WORLD_DIRECTORY "/options.cfg"
 
 /* Version 6 adds sections after the block edits. Version 5 has none. */
-#define WORLD_VERSION 10u /* 10: nine blocks (table, furnaces, chest, farmland, crops, bed) took ids, moving item ids up. 9: stacks carry a wear byte (older saves had padding there). 8: the fire block took an id, moving every item id up by one */
+#define WORLD_VERSION 11u /* 11: the pumpkin and melon stems took ids, moving item ids up by two. 10: nine blocks (table, furnaces, chest, farmland, crops, bed) took ids, moving item ids up. 9: stacks carry a wear byte (older saves had padding there). 8: the fire block took an id, moving every item id up by one */
 #define WORLD_VERSION_SETTINGS 5u
 
 #define WORLD_MAX_EDITS (1u << 18)

@@ -15,6 +15,7 @@ extern const f32 face_shades[6];
 /* Applies a face shade and biome tint to the light, with full alpha. */
 GXColor shade_colour(GXColor light, f32 shade, u32 rgb);
 void update_daylight(void);
+f32 day_phase(void); /* time of day in [0, 1): 0 dawn, 0.25 noon */
 void update_eye_fluid(void);
 void mark_neighbourhood_dirty(int world_x, int world_z);
 void light_relight_cell(int channel, int world_x, int y, int world_z);

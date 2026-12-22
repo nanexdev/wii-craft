@@ -255,6 +255,17 @@ def main():
 		raise SystemExit("usage: prepare_block_atlas.py output.png")
 	texture_dir = Path(__file__).resolve().parents[1] / "textures" / "blocks"
 	tiles = [load_tile(texture_dir, name, tint) for name, tint in TILE_SOURCES]
+	# Stems, as renderBlockStem: a stage shows the top (age * 2 + 2) rows of the texture standing on the ground, green turning yellow with age.
+	for name in ("pumpkin_stem_disconnected.png", "melon_stem_disconnected.png"):
+		source = Image.open(texture_dir / name).convert("RGBA")
+		for age in range(8):
+			height = age * 2 + 2
+			tile = Image.new("RGBA", (TILE_SIZE, TILE_SIZE))
+			tile.paste(source.crop((0, 0, TILE_SIZE, height)), (0, TILE_SIZE - height))
+			tint = (age * 32, 255 - age * 8, age * 4)
+			bands = tile.split()
+			tile = Image.merge("RGBA", [band.point(lambda v, m=m: v * m // 255) for band, m in zip(bands[:3], tint)] + [bands[3]])
+			tiles.append(tile)
 	if len(tiles) > TILE_COLUMNS * TILE_ROWS:
 		raise SystemExit(f"{len(tiles)} tiles do not fit a {TILE_COLUMNS}x{TILE_ROWS} grid")
 

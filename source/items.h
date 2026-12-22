@@ -42,6 +42,9 @@ void spawn_entity_xp(f32 x, f32 y, f32 z, int xp);
 int random_between(int lo, int hi);
 int xp_round(int hundredths);
 void drop_all_items(void);
+void spawn_entity_flung(f32 x, f32 y, f32 z, const ItemStack *stack, f32 vx, f32 vy, f32 vz);
+int item_icon(int item); /* the frame to draw for an item with a moving picture */
+void drop_stack(const ItemStack *stack); /* thrown out of the inventory */
 const EntityDef *entity_def(int kind);
 void open_inventory(void);
 int inventory_cursor_slot(void);

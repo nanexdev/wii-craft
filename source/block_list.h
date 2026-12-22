@@ -306,3 +306,5 @@ BLOCK_ENTRY(WHEAT, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CU
 BLOCK_ENTRY(CARROTS, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {CARROTS_TILE, CARROTS_TILE, CARROTS_TILE}, .model = crop_model, .model_count = 1, .hardness = 0.0f))
 BLOCK_ENTRY(POTATOES, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {POTATOES_TILE, POTATOES_TILE, POTATOES_TILE}, .model = crop_model, .model_count = 1, .hardness = 0.0f))
 BLOCK_ENTRY(BED, BDEF(.flags = BF_COLLIDE | BF_DATA, .tile = {BED_FEET_TOP_TILE, BED_FEET_SIDE_TILE, PLANKS_OAK_TILE}, .model = bed_model, .model_count = 2, .height = 0.5625f, .hardness = 0.2f))
+BLOCK_ENTRY(PUMPKIN_STEM, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {PUMPKIN_STEM_TILE + 7, PUMPKIN_STEM_TILE + 7, PUMPKIN_STEM_TILE + 7}, .model = crop_model, .model_count = 1, .hardness = 0.0f))
+BLOCK_ENTRY(MELON_STEM, BDEF(.flags = BF_PLANT | BF_CROP | BF_DATA, .layer = LAYER_CUTOUT, .tile = {MELON_STEM_TILE + 7, MELON_STEM_TILE + 7, MELON_STEM_TILE + 7}, .model = crop_model, .model_count = 1, .hardness = 0.0f))

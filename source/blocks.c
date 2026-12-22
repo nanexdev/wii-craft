@@ -70,7 +70,7 @@ int plant_ground_ok(int block, int ground)
 		return ground == BLOCK_GRASS || ground == BLOCK_PODZOL || ground == BLOCK_MYCELIUM;
 	case BLOCK_DEAD_BUSH:
 		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND;
-	case BLOCK_WHEAT: case BLOCK_CARROTS: case BLOCK_POTATOES:
+	case BLOCK_WHEAT: case BLOCK_CARROTS: case BLOCK_POTATOES: case BLOCK_PUMPKIN_STEM: case BLOCK_MELON_STEM:
 		return ground == BLOCK_FARMLAND;
 	case BLOCK_CACTUS:
 		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND || ground == BLOCK_CACTUS;

@@ -1,3 +1,4 @@
+#include "fishing.h"
 #include "projectiles.h"
 #include "gameplay.h"
 #include "ambience.h"
@@ -95,7 +96,9 @@ static void use_flint_and_steel(void)
 		sound_play_ignite();
 		fire_light(place_x, place_y, place_z);
 	} else return;
-	hand_item_damage(1);
+	/* ItemFireball: a fire charge does the same and is used up */
+	if (hand_item() != ITEM_FIRE_CHARGE) hand_item_damage(1);
+	else if (survival_active) consume_hand_item();
 	hand_swing();
 }
 
@@ -382,7 +385,7 @@ static int use_item_on_target(void)
 		if (farm_bonemeal(target_x, target_y, target_z)) hand_swing();
 		return 1;
 	}
-	if (item == ITEM_WHEAT_SEEDS || item == ITEM_CARROT || item == ITEM_POTATO) {
+	if (item == ITEM_WHEAT_SEEDS || item == ITEM_PUMPKIN_SEEDS || item == ITEM_MELON_SEEDS || item == ITEM_CARROT || item == ITEM_POTATO) {
 		if (place_x == target_x && place_z == target_z && place_y == target_y + 1 && farm_plant(item, place_x, place_y, place_z)) hand_swing();
 		return item != ITEM_CARROT && item != ITEM_POTATO ? 1 : 0; /* carrots and potatoes are food: when they cannot be planted the press falls through */
 	}
@@ -410,7 +413,13 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			use_bucket();
 			return;
 		}
-		if (!(target_valid && is_usable(block_at(target_x, target_y, target_z))) && projectile_use(item)) return;
+		if (!(target_valid && is_usable(block_at(target_x, target_y, target_z)))) {
+			if (projectile_use(item)) return;
+			if (item == ITEM_FISHING_ROD) {
+				fishing_use();
+				return;
+			}
+		}
 	}
 	if (!target_valid) {
 		break_progress = 0.0f;
@@ -475,7 +484,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 	}
 	if ((pressed & IN_PLACE) && place_delay <= 0.0f && use_item_on_target()) return;
 	if (!target_valid || !((pressed | held) & IN_PLACE) || place_delay > 0.0f) return;
-	if (inventory[hotbar_selection].count && inventory[hotbar_selection].item == ITEM_FLINT_AND_STEEL) {
+	if (inventory[hotbar_selection].count && (inventory[hotbar_selection].item == ITEM_FLINT_AND_STEEL || inventory[hotbar_selection].item == ITEM_FIRE_CHARGE)) {
 		if (pressed & IN_PLACE) use_flint_and_steel();
 		return;
 	}

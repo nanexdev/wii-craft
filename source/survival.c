@@ -1,3 +1,4 @@
+#include "fishing.h"
 #include "survival.h"
 #include "chest.h"
 #include "arrows.h"
@@ -61,16 +62,17 @@ const ButtonMap wpad_map[] = {
 	{ WPAD_BUTTON_UP, IN_UP }, { WPAD_BUTTON_DOWN, IN_DOWN }, { WPAD_BUTTON_LEFT, IN_LEFT }, { WPAD_BUTTON_RIGHT, IN_RIGHT },
 	{ WPAD_BUTTON_A, IN_SELECT | IN_DESTROY }, { WPAD_BUTTON_B, IN_BACK | IN_PLACE }, { WPAD_BUTTON_1, IN_CYCLE },
 	{ WPAD_BUTTON_2, IN_JUMP }, { WPAD_NUNCHUK_BUTTON_C, IN_JUMP }, { WPAD_NUNCHUK_BUTTON_Z, IN_CLIMB_DOWN },
-	{ WPAD_BUTTON_PLUS, IN_DEBUG }, { WPAD_BUTTON_MINUS, IN_SAVE | IN_INVENTORY }, { WPAD_BUTTON_HOME, IN_PAUSE }
+	{ WPAD_BUTTON_PLUS, IN_DEBUG | IN_DROP }, { WPAD_BUTTON_MINUS, IN_SAVE | IN_INVENTORY }, { WPAD_BUTTON_HOME, IN_PAUSE }
 };
 
 /* GameCube layout: A selects and jumps, B goes back, X cycles blocks, Y opens the inventory, Start pauses,
- * R destroys, L places, Z climbs down. The C-stick looks around (see read_input). */
+ * Z climbs down. The C-stick looks around, and a light press of R destroys and of L places (see read_input).
+ * The click at the bottom of a trigger is left for extra functions: in the inventory it drops the stack. */
 const ButtonMap pad_map[] = {
 	{ PAD_BUTTON_UP, IN_UP }, { PAD_BUTTON_DOWN, IN_DOWN }, { PAD_BUTTON_LEFT, IN_LEFT }, { PAD_BUTTON_RIGHT, IN_RIGHT },
 	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_CYCLE },
-	{ PAD_BUTTON_Y, IN_DEBUG | IN_INVENTORY }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DESTROY },
-	{ PAD_TRIGGER_L, IN_PLACE }, { PAD_TRIGGER_Z, IN_CLIMB_DOWN }
+	{ PAD_BUTTON_Y, IN_DEBUG | IN_INVENTORY | IN_QUICK }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DROP },
+	{ PAD_TRIGGER_L, IN_DROP }, { PAD_TRIGGER_Z, IN_CLIMB_DOWN }
 };
 
 /* Sets the survival rules for the current world and clears survival state. Creative and survival both start with an empty inventory. */
@@ -106,6 +108,7 @@ void reset_survival_state(void)
 	mobs_reset();
 	arrows_reset();
 	projectiles_reset();
+	fishing_reset();
 	blast_reset();
 	heal_timer = 0.0f;
 	starve_timer = 0.0f;

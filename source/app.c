@@ -1,8 +1,10 @@
+#include "container.h"
 #include "app.h"
 #include "effects.h"
 #include "chest.h"
 #include "blockdata.h"
 #include "farming.h"
+#include "fishing.h"
 #include "blast.h"
 #include "arrows.h"
 #include "projectiles.h"
@@ -123,6 +125,7 @@ void draw_world_view(void)
 	draw_entities();
 	arrows_draw();
 	projectiles_draw();
+	fishing_draw();
 	draw_particles();
 }
 
@@ -163,9 +166,13 @@ int main(void)
 			if (ui_screen != UI_GAME) present_frame();
 			continue;
 		}
-		if (input.pressed & IN_INVENTORY) {
+		/* in a container screen Y quick moves, as on consoles; B closes it */
+		if ((input.pressed & IN_INVENTORY) && !(inventory_open && container_kind && (input.pressed & IN_QUICK))) {
 			if (inventory_open) close_inventory();
-			else open_inventory();
+			else {
+				open_inventory();
+				input.pressed &= ~IN_QUICK; /* the press that opened the screen does nothing in it */
+			}
 		}
 		if (inventory_open) {
 			handle_inventory_input(&input);
@@ -204,7 +211,7 @@ int main(void)
 		update_start = gettime();
 		TIME_UPDATE(UPD_ENTITIES, update_entities(simulation_ticks_per_frame));
 		TIME_UPDATE(UPD_MOBS, mobs_update(simulation_ticks_per_frame));
-		TIME_UPDATE(UPD_SHOTS, bow_update(input.pressed, input.held, simulation_ticks_per_frame); arrows_update(simulation_ticks_per_frame); projectiles_update(simulation_ticks_per_frame); blast_update(simulation_ticks_per_frame));
+		TIME_UPDATE(UPD_SHOTS, bow_update(input.pressed, input.held, simulation_ticks_per_frame); arrows_update(simulation_ticks_per_frame); projectiles_update(simulation_ticks_per_frame); fishing_update(simulation_ticks_per_frame); blast_update(simulation_ticks_per_frame));
 		TIME_UPDATE(UPD_PARTICLES, update_particles(simulation_ticks_per_frame));
 		TIME_UPDATE(UPD_AMBIENCE, update_ambience(simulation_ticks_per_frame));
 		TIME_UPDATE(UPD_FLUID, process_fluid_queues(debug_cpu_busy > 100 ? FLUID_JOB_BUDGET_US / 3 : debug_cpu_busy > 85 ? FLUID_JOB_BUDGET_US * 2 / 3 : FLUID_JOB_BUDGET_US));

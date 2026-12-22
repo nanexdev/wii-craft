@@ -135,7 +135,8 @@ void tile_block_removed(int x, int y, int z)
 	slots = t->type == TILE_CHEST ? TILE_SLOTS : 3;
 	for (i = 0; i < slots; ++i) {
 		if (!t->slots[i].count) continue;
-		spawn_entity_item(x + 0.5f, y + 0.5f, z + 0.5f, t->slots[i].item, t->slots[i].count);
+		/* thrown with its wear, spread by slot so the stacks do not lie in one spot */
+		spawn_entity_flung(x + 0.5f, y + 0.5f, z + 0.5f, &t->slots[i], (f32)(i % 5 - 2) * 0.04f, 0.2f, (f32)(i % 3 - 1) * 0.06f);
 	}
 	t->used = 0;
 }

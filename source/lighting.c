@@ -86,7 +86,7 @@ u64 day_epoch;
 f32 frame_sun_dir[3];
 
 /* Time of day in [0, 1) counted from game start: 0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight. */
-static f32 day_phase(void)
+f32 day_phase(void)
 {
 	u64 ms = ticks_to_millisecs(diff_ticks(day_epoch, gettime())) % DAY_LENGTH_MS;
 	return (f32)ms / (f32)DAY_LENGTH_MS;

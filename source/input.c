@@ -1,5 +1,6 @@
 #include "input.h"
 #include "survival.h"
+#include <ogc/lwp_watchdog.h>
 
 static f32 clamp_unit(f32 v)
 {
@@ -15,6 +16,38 @@ static f32 stick_axis(s8 value)
 	return clamp_unit(v);
 }
 
+/* Trigger travel, of 255, at which a press starts and at which it ends; a resting trigger reads well under the second. */
+#define TRIGGER_ON 80
+#define TRIGGER_OFF 55
+/* A held menu direction repeats after the first delay, then at the second interval, in milliseconds. */
+#define REPEAT_DELAY_MS 350
+#define REPEAT_EVERY_MS 100
+
+int input_gamecube;
+
+/* A GameCube trigger as a button that needs only a light press. Sets now and returns whether it just went down. */
+static int light_trigger(int value, int clicked, int *now)
+{
+	int was = *now;
+	*now = clicked || value >= (was ? TRIGGER_OFF : TRIGGER_ON);
+	return *now && !was;
+}
+
+/* The directions to repeat this frame while one is held. */
+static u32 repeat_directions(u32 dirs)
+{
+	static u32 last;
+	static u64 due;
+	if (dirs != last) {
+		last = dirs;
+		due = gettime() + millisecs_to_ticks(REPEAT_DELAY_MS);
+		return 0;
+	}
+	if (!dirs || gettime() < due) return 0;
+	due = gettime() + millisecs_to_ticks(REPEAT_EVERY_MS);
+	return dirs;
+}
+
 static u32 map_buttons(u32 buttons, const ButtonMap *map, int count)
 {
 	u32 actions = 0;
@@ -28,6 +61,8 @@ static u32 map_buttons(u32 buttons, const ButtonMap *map, int count)
 void read_input(InputState *in)
 {
 	static u32 stick_dirs_prev;
+	static int left_down, right_down;
+	int left_hit, right_hit;
 	const WPADData *wd = WPAD_Data(0);
 	const int wpad_count = sizeof(wpad_map) / sizeof(wpad_map[0]);
 	const int pad_count = sizeof(pad_map) / sizeof(pad_map[0]);
@@ -53,6 +88,16 @@ void read_input(InputState *in)
 	dirs = (stick_y > 0.5f ? IN_UP : 0) | (stick_y < -0.5f ? IN_DOWN : 0) | (stick_x < -0.5f ? IN_LEFT : 0) | (stick_x > 0.5f ? IN_RIGHT : 0);
 	in->pressed |= dirs & ~stick_dirs_prev;
 	stick_dirs_prev = dirs;
+	in->pressed |= repeat_directions(dirs | (in->held & (IN_UP | IN_DOWN | IN_LEFT | IN_RIGHT)));
+	left_hit = light_trigger(PAD_TriggerL(0), (PAD_ButtonsHeld(0) & PAD_TRIGGER_L) != 0, &left_down);
+	right_hit = light_trigger(PAD_TriggerR(0), (PAD_ButtonsHeld(0) & PAD_TRIGGER_R) != 0, &right_down);
+	if (left_down) in->held |= IN_PLACE;
+	if (right_down) in->held |= IN_DESTROY;
+	if (left_hit) in->pressed |= IN_PLACE | IN_TAB_PREV;
+	if (right_hit) in->pressed |= IN_DESTROY | IN_TAB_NEXT;
+	/* which controller was touched last, for the button hints */
+	if (PAD_ButtonsHeld(0) || stick_x != 0.0f || stick_y != 0.0f || left_down || right_down) input_gamecube = 1;
+	if (WPAD_ButtonsHeld(0)) input_gamecube = 0;
 	if (in->held & IN_LEFT) in->yaw_rate += 1.0f;
 	if (in->held & IN_RIGHT) in->yaw_rate -= 1.0f;
 	if (in->held & IN_UP) in->pitch_rate += 1.0f;

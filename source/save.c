@@ -184,6 +184,7 @@ static ItemStack migrate_stack(ItemStack stack)
 	if (loaded_world_version < 8u && stack.item >= 237) stack.item = (u16)(stack.item + 1);
 	if (loaded_world_version < 9u) stack.wear = 0; /* that byte was padding */
 	if (loaded_world_version < 10u && stack.item >= 239) stack.item = (u16)(stack.item + 9); /* the table, furnaces, chest, farmland, crops and bed took ids */
+	if (loaded_world_version < 11u && stack.item >= 248) stack.item = (u16)(stack.item + 2); /* the two stems */
 	return stack;
 }
 
@@ -357,6 +358,11 @@ int load_world(u32 seed)
 	if (pending_tiles) {
 		tile_unpack(pending_tiles, pending_tiles_bytes);
 		if (loaded_world_version < 10u) tile_reset();
+		else {
+			int t, k;
+			for (t = 0; t < TILE_MAX; ++t)
+				for (k = 0; k < TILE_SLOTS; ++k) tiles[t].slots[k] = migrate_stack(tiles[t].slots[k]);
+		}
 	}
 	free(pending_bdata); free(pending_tiles);
 	pending_bdata = pending_tiles = NULL;

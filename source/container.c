@@ -278,7 +278,39 @@ static void move_cursor(int dx, int dy)
 		score = along + across * 3;
 		if (score < best_score) { best_score = score; best = i; }
 	}
+	/* past the edge the cursor comes back from the far side, as on consoles */
+	for (i = 0; best < 0 && i < ui_slot_count; ++i) {
+		int ax = ui_slots[i].x - cur->x, ay = ui_slots[i].y - cur->y, along = ax * dx + ay * dy, across = dx ? ay : ax, score;
+		int j;
+		if (along >= 0) continue;
+		if (across < 0) across = -across;
+		score = along + across * 1000;
+		for (j = 0; j < ui_slot_count; ++j) {
+			int bx = ui_slots[j].x - cur->x, by = ui_slots[j].y - cur->y, other = bx * dx + by * dy, side = dx ? by : bx;
+			if (other >= 0) continue;
+			if (side < 0) side = -side;
+			if (other + side * 1000 < score) break;
+		}
+		if (j == ui_slot_count) best = i;
+	}
 	if (best >= 0) ui_cursor = best;
+}
+
+/* Throws the held stack, or else the one under the cursor, out of the screen. */
+static void drop_from_screen(void)
+{
+	UiSlot *s = &ui_slots[ui_cursor];
+	if (held_stack.count) {
+		drop_stack(&held_stack);
+		clear_stack(&held_stack);
+		return;
+	}
+	if (s->type == UT_OUT_CRAFT || !s->stack->count) return;
+	if (s->type == UT_OUT_FURNACE) furnace_xp(s->stack->count, s->stack->count);
+	drop_stack(s->stack);
+	clear_stack(s->stack);
+	if (s->type == UT_GRID) craft_refresh();
+	selected_block = hand_block();
 }
 
 void container_input(const InputState *in)
@@ -289,6 +321,7 @@ void container_input(const InputState *in)
 	if (in->pressed & IN_RIGHT) move_cursor(1, 0);
 	if (in->pressed & IN_SELECT) slot_click(ui_cursor, 0);
 	if (in->pressed & IN_CYCLE) slot_click(ui_cursor, 1);
-	if (in->pressed & IN_CLIMB_DOWN) quick_move(ui_cursor);
+	if (in->pressed & (IN_QUICK | IN_CLIMB_DOWN)) quick_move(ui_cursor);
+	if (in->pressed & IN_DROP) drop_from_screen();
 	if (in->pressed & IN_BACK) close_inventory();
 }

@@ -2,7 +2,7 @@
 """Pack the non-block item textures into one 16x16-tile atlas.
 
 Reads the entries of source/item_list.h in order, so tile i holds item ITEM_FIRST + i.
-Animated textures (clock, compass) use their first 16x16 frame.
+A texture named "file.png:N" is frame N of an animated strip (clock, compass); without the number the first is used.
 Usage: prepare_item_atlas.py OUTPUT.png
 """
 import re
@@ -33,10 +33,12 @@ def read_texture_names():
 
 
 def load_tile(name):
+    name, _, frame = name.partition(":")
+    top = int(frame or 0) * TILE_SIZE
     image = Image.open(TEXTURE_DIR / name).convert("RGBA")
     if image.width != TILE_SIZE:
         raise SystemExit(f"{name}: expected width {TILE_SIZE}, got {image.width}")
-    return image.crop((0, 0, TILE_SIZE, TILE_SIZE))
+    return image.crop((0, top, TILE_SIZE, top + TILE_SIZE))
 
 
 def main():

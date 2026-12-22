@@ -769,7 +769,7 @@ static void emit_torch(int block, f32 x, f32 y, f32 z, GXColor light)
 	}
 }
 
-/* Crops, as renderBlockCropsImpl: two pairs of planes a quarter in from the cell edges, drawn a sixteenth low, tile from the growth age. */
+/* Crops, as renderBlockCropsImpl: two pairs of planes a quarter in from the cell edges, drawn a sixteenth low, tile from the growth age. A stem is instead two crossed planes, its pairs doubled onto the diagonals. */
 static void emit_crop(int block, int wx, int wy, int wz, f32 x, f32 y, f32 z, GXColor light)
 {
 	static const f32 plane_uv[4][2] = { {0, 0}, {0, 1}, {1, 1}, {1, 0} };
@@ -781,7 +781,8 @@ static void emit_crop(int block, int wx, int wy, int wz, f32 x, f32 y, f32 z, GX
 		for (i = 0; i < 4; ++i) {
 			int foot = (i == 1 || i == 2), far = (i >= 2);
 			f32 along = far ? 1.0f : 0.0f;
-			if (k < 2) { p[i][0] = x + at[k]; p[i][2] = z + along; }
+			if (block == BLOCK_PUMPKIN_STEM || block == BLOCK_MELON_STEM) { p[i][0] = x + along; p[i][2] = z + ((k & 1) ? 1.0f - along : along); }
+			else if (k < 2) { p[i][0] = x + at[k]; p[i][2] = z + along; }
 			else { p[i][0] = x + along; p[i][2] = z + at[k]; }
 			p[i][1] = foot ? y : y + 1.0f;
 			uv[i][0] = plane_uv[i][0]; uv[i][1] = plane_uv[i][1];

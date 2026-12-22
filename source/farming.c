@@ -33,9 +33,14 @@ static int rnd_int(int n)
 	return (int)((rnd() >> 8) % (u32)n);
 }
 
+static int farm_is_stem(int block)
+{
+	return block == BLOCK_PUMPKIN_STEM || block == BLOCK_MELON_STEM;
+}
+
 int farm_is_crop(int block)
 {
-	return block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES;
+	return block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES || farm_is_stem(block);
 }
 
 static int farm_is_sapling(int block)
@@ -85,6 +90,7 @@ static int max_age(int block)
 static int crop_tile_for(int block, int age)
 {
 	if (block == BLOCK_WHEAT) return WHEAT_TILE + age;
+	if (farm_is_stem(block)) return (block == BLOCK_PUMPKIN_STEM ? PUMPKIN_STEM_TILE : MELON_STEM_TILE) + age;
 	return (block == BLOCK_CARROTS ? CARROTS_TILE : POTATOES_TILE) + (age >= 7 ? 3 : age >= 5 ? 2 : age >= 3 ? 1 : 0);
 }
 
@@ -146,6 +152,20 @@ static int water_near(int x, int y, int z)
 	return 0;
 }
 
+/* BlockStem.updateTick on a grown stem: one fruit at a time, on a random side with ground to lie on. */
+static void stem_fruit(int stem, int x, int y, int z)
+{
+	static const int side_x[4] = { -1, 1, 0, 0 }, side_z[4] = { 0, 0, -1, 1 };
+	int fruit = stem == BLOCK_PUMPKIN_STEM ? BLOCK_PUMPKIN : BLOCK_MELON, i, ground;
+	for (i = 0; i < 4; ++i)
+		if (block_at(x + side_x[i], y, z + side_z[i]) == fruit) return;
+	i = rnd_int(4);
+	x += side_x[i];
+	z += side_z[i];
+	ground = block_at(x, y - 1, z);
+	if (block_at(x, y, z) == BLOCK_AIR && (ground == BLOCK_FARMLAND || ground == BLOCK_DIRT || ground == BLOCK_GRASS)) set_block(x, y, z, (u8)fruit);
+}
+
 static void sapling_advance(int x, int y, int z)
 {
 	if (!bdata_get(x, y, z)) bdata_set(x, y, z, 1);
@@ -167,9 +187,11 @@ static void tick_cell(const FarmCell *c)
 		}
 	} else if (farm_is_crop(block)) {
 		int age = bdata_get(c->x, c->y, c->z);
-		if (age < max_age(block) && crop_light(c->x, c->y + 1, c->z) >= 9) {
+		if ((age < max_age(block) || farm_is_stem(block)) && crop_light(c->x, c->y + 1, c->z) >= 9) {
 			f32 rate = growth_rate(block, c->x, c->y, c->z);
-			if (rnd_int((int)(25.0f / rate) + 1) == 0) set_age(c->x, c->y, c->z, age + 1);
+			if (rnd_int((int)(25.0f / rate) + 1) != 0) return;
+			if (age < max_age(block)) set_age(c->x, c->y, c->z, age + 1);
+			else stem_fruit(block, c->x, c->y, c->z);
 		}
 	} else if (farm_is_sapling(block)) {
 		/* BlockSapling.updateTick: with light 9 above, one tick in seven advances it; the first marks it, the next grows the tree */
@@ -228,6 +250,8 @@ static int crop_block_for(int item)
 	if (item == ITEM_WHEAT_SEEDS) return BLOCK_WHEAT;
 	if (item == ITEM_CARROT) return BLOCK_CARROTS;
 	if (item == ITEM_POTATO) return BLOCK_POTATOES;
+	if (item == ITEM_PUMPKIN_SEEDS) return BLOCK_PUMPKIN_STEM;
+	if (item == ITEM_MELON_SEEDS) return BLOCK_MELON_STEM;
 	return 0;
 }
 
@@ -265,6 +289,14 @@ void farm_harvest(int block, int x, int y, int z)
 {
 	int age = bdata_get(x, y, z), seed_item = block == BLOCK_WHEAT ? ITEM_WHEAT_SEEDS : block == BLOCK_CARROTS ? ITEM_CARROT : ITEM_POTATO;
 	f32 fx = x + 0.5f, fz = z + 0.5f;
+	if (farm_is_stem(block)) {
+		/* BlockStem.dropBlockAsItemWithChance: three tries at a seed, likelier the older the stem */
+		int n = 0, k;
+		for (k = 0; k < 3; ++k)
+			if (rnd_int(15) <= age) ++n;
+		if (n) spawn_entity_item(fx, y + 0.3f, fz, block == BLOCK_PUMPKIN_STEM ? ITEM_PUMPKIN_SEEDS : ITEM_MELON_SEEDS, n);
+		return;
+	}
 	/* BlockCrops.getDrops: the seed or vegetable always, and a ripe plant three more tries each worth a seed when nextInt(15) <= age; wheat gives its wheat item when ripe */
 	int count = 1, i;
 	if (age >= max_age(block)) {
