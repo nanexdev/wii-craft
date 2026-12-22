@@ -47,7 +47,8 @@ LIQUID_SOUNDS = [
 ]
 
 # Each mob event maps to the 1.7.10 sound events that vanilla plays for it (names from sounds.json). Several names are joined into one pool, which weights the pick by how many clips each has.
-# SPECIAL is a one-off cue (jump, teleport, shake); the *_big events are the larger slimes' version. Wild ocelots, creepers and squid have no ambient sound in vanilla, as the entities return none.
+# SPECIAL is a one-off cue (jump, teleport, shake); the *_big events are the larger slimes' version, and the horse and wolf use them for their extra cues.
+# Creepers and squid have no ambient sound in vanilla, as the entities return none; wild ocelots are silent in the game code.
 MOB_SOUND_EVENTS = {
 	"pig": {"ambient": ["mob.pig.say"], "hurt": ["mob.pig.say"], "death": ["mob.pig.death"], "step": ["mob.pig.step"], "special": ["mob.horse.leather"]},
 	"cow": {"ambient": ["mob.cow.say"], "hurt": ["mob.cow.hurt"], "death": ["mob.cow.hurt"], "step": ["mob.cow.step"]},
@@ -57,8 +58,8 @@ MOB_SOUND_EVENTS = {
 	"skeleton": {"ambient": ["mob.skeleton.say"], "hurt": ["mob.skeleton.hurt"], "death": ["mob.skeleton.death"], "step": ["mob.skeleton.step"]},
 	"creeper": {"hurt": ["mob.creeper.say"], "death": ["mob.creeper.death"]},
 	"spider": {"ambient": ["mob.spider.say"], "hurt": ["mob.spider.say"], "death": ["mob.spider.death"], "step": ["mob.spider.step"]},
-	"wolf": {"ambient": ["mob.wolf.bark", "mob.wolf.panting"], "hurt": ["mob.wolf.hurt"], "death": ["mob.wolf.death"], "step": ["mob.wolf.step"]},
-	"ocelot": {"hurt": ["mob.cat.hitt"], "death": ["mob.cat.hitt"]},
+	"wolf": {"ambient": ["mob.wolf.bark"], "hurt": ["mob.wolf.hurt"], "death": ["mob.wolf.death"], "step": ["mob.wolf.step"], "attack": ["mob.wolf.growl"], "special": ["mob.wolf.whine"], "special_big": ["mob.wolf.panting"]},
+	"ocelot": {"ambient": ["mob.cat.meow", "mob.cat.purreow"], "hurt": ["mob.cat.hitt"], "death": ["mob.cat.hitt"], "special": ["mob.cat.purr"]},
 	"enderman": {"ambient": ["mob.endermen.idle"], "hurt": ["mob.endermen.hit"], "death": ["mob.endermen.death"], "attack": ["mob.endermen.scream"], "special": ["mob.endermen.portal"]},
 	"cave_spider": {"ambient": ["mob.spider.say"], "hurt": ["mob.spider.say"], "death": ["mob.spider.death"], "step": ["mob.spider.step"]},
 	"zombie_pigman": {"ambient": ["mob.zombiepig.zpig"], "hurt": ["mob.zombiepig.zpighurt"], "death": ["mob.zombiepig.zpigdeath"], "step": ["mob.zombie.step"], "attack": ["mob.zombiepig.zpigangry"]},
@@ -72,7 +73,7 @@ MOB_SOUND_EVENTS = {
 	"snow_golem": {"hurt": ["game.neutral.hurt"], "death": ["game.neutral.die"]},
 	"villager": {"ambient": ["mob.villager.idle"], "hurt": ["mob.villager.hit"], "death": ["mob.villager.death"]},
 	"iron_golem": {"hurt": ["mob.irongolem.hit"], "death": ["mob.irongolem.death"], "step": ["mob.irongolem.walk"], "attack": ["mob.irongolem.throw"]},
-	"horse": {"ambient": ["mob.horse.idle"], "hurt": ["mob.horse.hit"], "death": ["mob.horse.death"], "step": ["mob.horse.soft"]},
+	"horse": {"ambient": ["mob.horse.idle"], "hurt": ["mob.horse.hit"], "death": ["mob.horse.death"], "step": ["mob.horse.soft"], "attack": ["mob.horse.angry"], "special": ["mob.horse.leather"], "special_big": ["mob.horse.armor"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"]},
 	"witch": {"hurt": ["game.hostile.hurt"], "death": ["game.hostile.die"]},
 	"giant": {"hurt": ["game.hostile.hurt"], "death": ["game.hostile.die"]},
 	"wither": {"ambient": ["mob.wither.idle"], "hurt": ["mob.wither.hurt"], "death": ["mob.wither.death"], "attack": ["mob.wither.shoot"]},

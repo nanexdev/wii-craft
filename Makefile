@@ -132,7 +132,7 @@ legacy_ui.tpl: $(BUILD)/legacy_ui.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
 
 # Vanilla container screens (inventory, crafting table, furnace, chest) packed by tools/prepare_container_ui.py.
-$(BUILD)/container_ui.png: tools/prepare_container_ui.py textures/gui/container/inventory.png textures/gui/container/crafting_table.png textures/gui/container/furnace.png textures/gui/container/generic_54.png textures/gui/container/enchanting_table.png textures/gui/container/anvil.png textures/gui/container/brewing_stand.png textures/font/ascii_sga.png $(addprefix textures/items/empty_armor_slot_,helmet.png chestplate.png leggings.png boots.png) | $(BUILD)
+$(BUILD)/container_ui.png: tools/prepare_container_ui.py textures/gui/container/inventory.png textures/gui/container/crafting_table.png textures/gui/container/furnace.png textures/gui/container/generic_54.png textures/gui/container/enchanting_table.png textures/gui/container/anvil.png textures/gui/container/brewing_stand.png textures/gui/container/horse.png textures/font/ascii_sga.png $(addprefix textures/items/empty_armor_slot_,helmet.png chestplate.png leggings.png boots.png) | $(BUILD)
 	python3 "$<" "$@"
 
 container_ui.tpl: $(BUILD)/container_ui.png
@@ -229,6 +229,18 @@ mob_wolf.tpl: textures/entity/wolf/wolf.png
 
 mob_ocelot.tpl: textures/entity/cat/ocelot.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
+
+# Pets and horse armour. The vanilla sheets are converted to plain RGBA first, as some are paletted.
+PET_TPLS := mob_wolf_tame.tpl mob_wolf_angry.tpl mob_wolf_collar.tpl mob_cat_black.tpl mob_cat_red.tpl mob_cat_siamese.tpl mob_barding_iron.tpl mob_barding_gold.tpl mob_barding_diamond.tpl
+define pet_texture
+$(1).tpl: $(2) | $$(BUILD)
+	python3 -c "from PIL import Image; import sys; Image.open(sys.argv[1]).convert('RGBA').save(sys.argv[2])" "$$<" "$$(BUILD)/$(1).png"
+	gxtexconv -i "$$(BUILD)/$(1).png" -o "$$@" colfmt=5
+
+endef
+$(foreach n,tame angry collar,$(eval $(call pet_texture,mob_wolf_$(n),textures/entity/wolf/wolf_$(n).png)))
+$(foreach n,black red siamese,$(eval $(call pet_texture,mob_cat_$(n),textures/entity/cat/$(n).png)))
+$(foreach n,iron gold diamond,$(eval $(call pet_texture,mob_barding_$(n),textures/entity/horse/armor/horse_armor_$(n).png)))
 
 mob_enderman.tpl: textures/entity/enderman/enderman.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
@@ -327,7 +339,7 @@ mob_iron_golem.tpl: textures/entity/iron_golem.png
 
 # Textures are read from the SD card at startup, so they are staged in build/sd rather than linked into the DOL.
 HORSE_TPLS := $(foreach n,white creamy chestnut brown black gray darkbrown markings_white markings_whitefield markings_whitedots markings_blackdots,mob_horse_$(n).tpl)
-TEXTURE_ASSETS := block_tiles.tpl tint_tiles.tpl water_strip.tpl lava_strip.tpl sky_sprites.tpl cloud_tile.tpl font.tpl destroy_stages.tpl hud_icons.tpl hud_widgets.tpl items.tpl legacy_ui.tpl container_ui.tpl skin.tpl mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl mob_creeper.tpl mob_spider.tpl mob_cave_spider.tpl mob_spider_eyes.tpl mob_silverfish.tpl mob_wolf.tpl mob_ocelot.tpl mob_enderman.tpl mob_enderman_eyes.tpl mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) arrow.tpl boat.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl achievement.tpl menu_logo.tpl menu_widgets.tpl menu_panorama.tpl menu_options.tpl menu_controls_wii.tpl menu_controls_gc.tpl
+TEXTURE_ASSETS := block_tiles.tpl tint_tiles.tpl water_strip.tpl lava_strip.tpl sky_sprites.tpl cloud_tile.tpl font.tpl destroy_stages.tpl hud_icons.tpl hud_widgets.tpl items.tpl legacy_ui.tpl container_ui.tpl skin.tpl mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl mob_creeper.tpl mob_spider.tpl mob_cave_spider.tpl mob_spider_eyes.tpl mob_silverfish.tpl mob_wolf.tpl mob_ocelot.tpl mob_enderman.tpl mob_enderman_eyes.tpl mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) $(PET_TPLS) arrow.tpl boat.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl achievement.tpl menu_logo.tpl menu_widgets.tpl menu_panorama.tpl menu_options.tpl menu_controls_wii.tpl menu_controls_gc.tpl
 SD_TEXTURES := $(addprefix $(BUILD)/sd/wii-blocks/textures/,$(TEXTURE_ASSETS))
 
 $(BUILD)/sd/wii-blocks/textures/%.tpl: %.tpl | $(BUILD)
@@ -340,7 +352,7 @@ $(TARGET).elf: $(OBJECTS) $(THIRD_PARTY_OBJECTS)
 	$(CC) $^ $(LDFLAGS) $(LIBPATHS) $(LIBS) -o "$@"
 
 clean:
-	@rm -rf $(BUILD) $(TARGET).elf $(TARGET).dol $(TARGET).elf.map mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl arrow.tpl boat.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl mob_creeper.tpl mob_spider.tpl items.tpl items.tpl.o items_tpl.h block_tiles.tpl block_tiles.tpl.o block_tiles_tpl.h tint_tiles.tpl tint_tiles.tpl.o tint_tiles_tpl.h water_strip.tpl water_strip.tpl.o water_strip_tpl.h lava_strip.tpl lava_strip.tpl.o lava_strip_tpl.h sky_sprites.tpl sky_sprites.tpl.o sky_sprites_tpl.h cloud_tile.tpl cloud_tile.tpl.o cloud_tile_tpl.h font.tpl font.tpl.o font_tpl.h font_widths.h destroy_stages.tpl destroy_stages.tpl.o destroy_stages_tpl.h menu_logo.tpl menu_logo.tpl.o menu_logo_tpl.h menu_widgets.tpl menu_widgets.tpl.o menu_widgets_tpl.h menu_panorama.tpl menu_panorama.tpl.o menu_panorama_tpl.h menu_options.tpl menu_options.tpl.o menu_options_tpl.h menu_controls_wii.tpl menu_controls_wii.tpl.o menu_controls_wii_tpl.h menu_controls_gc.tpl menu_controls_gc.tpl.o menu_controls_gc_tpl.h hud_icons.tpl hud_icons.tpl.o hud_icons_tpl.h hud_widgets.tpl hud_widgets.tpl.o hud_widgets_tpl.h legacy_ui.tpl legacy_ui.tpl.o legacy_ui_tpl.h container_ui.tpl container_ui.tpl.o container_ui_tpl.h skin.tpl skin.tpl.o skin_tpl.h
+	@rm -rf $(BUILD) $(TARGET).elf $(TARGET).dol $(TARGET).elf.map mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) $(PET_TPLS) mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl arrow.tpl boat.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl mob_creeper.tpl mob_spider.tpl items.tpl items.tpl.o items_tpl.h block_tiles.tpl block_tiles.tpl.o block_tiles_tpl.h tint_tiles.tpl tint_tiles.tpl.o tint_tiles_tpl.h water_strip.tpl water_strip.tpl.o water_strip_tpl.h lava_strip.tpl lava_strip.tpl.o lava_strip_tpl.h sky_sprites.tpl sky_sprites.tpl.o sky_sprites_tpl.h cloud_tile.tpl cloud_tile.tpl.o cloud_tile_tpl.h font.tpl font.tpl.o font_tpl.h font_widths.h destroy_stages.tpl destroy_stages.tpl.o destroy_stages_tpl.h menu_logo.tpl menu_logo.tpl.o menu_logo_tpl.h menu_widgets.tpl menu_widgets.tpl.o menu_widgets_tpl.h menu_panorama.tpl menu_panorama.tpl.o menu_panorama_tpl.h menu_options.tpl menu_options.tpl.o menu_options_tpl.h menu_controls_wii.tpl menu_controls_wii.tpl.o menu_controls_wii_tpl.h menu_controls_gc.tpl menu_controls_gc.tpl.o menu_controls_gc_tpl.h hud_icons.tpl hud_icons.tpl.o hud_icons_tpl.h hud_widgets.tpl hud_widgets.tpl.o hud_widgets_tpl.h legacy_ui.tpl legacy_ui.tpl.o legacy_ui_tpl.h container_ui.tpl container_ui.tpl.o container_ui_tpl.h skin.tpl skin.tpl.o skin_tpl.h
 
 run:
 	wiiload $(TARGET).dol

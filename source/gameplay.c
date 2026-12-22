@@ -1130,8 +1130,9 @@ void update_player(const InputState *in)
 			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) { damage_kind = DMG_FIRE; hurt_player_raw(1.0f); }
 		}
 	}
-	/* On a boat or a pig the body does not move itself: the mount carries it. Sneaking steps off. */
+	/* On a boat, a pig or a horse the body does not move itself: the mount carries it. Sneaking steps off. */
 	if (boats_riding() || mobs_riding()) {
+		mobs_ride_input(in->forward, in->strafe, (in->held & IN_JUMP) != 0);
 		if (in->pressed & IN_CLIMB_DOWN) {
 			boats_dismount();
 			mobs_dismount();

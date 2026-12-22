@@ -5,6 +5,7 @@
 #include "brewing.h"
 #include "enchant.h"
 #include "sound.h"
+#include "mobs.h"
 #include "blocks.h"
 #include "creative.h"
 #include "container.h"
@@ -993,6 +994,28 @@ static void draw_absorption_row(f32 x, f32 y, int points)
 	}
 }
 
+/* GuiIngame: while riding, the mount's hearts stand where the food is, ten to a row. */
+static void draw_mount_row(f32 right, f32 y, f32 value, int hearts)
+{
+	int i, now = (int)ceilf(value);
+	for (i = 0; i < hearts; ++i) {
+		f32 ix = right - (i % 10) * HUD_ICON_STEP, iy = y - (i / 10) * 10.0f;
+		draw_hud_icon(ix, iy, 52.0f, HUD_HEART_V);
+		if (i * 2 + 1 < now) draw_hud_icon(ix, iy, 88.0f, HUD_HEART_V);
+		else if (i * 2 + 1 == now) draw_hud_icon(ix, iy, 97.0f, HUD_HEART_V);
+	}
+}
+
+/* The horse's jump bar takes the experience bar's place: 182 by 5 from v 84, filled from v 89. */
+static void draw_jump_bar(f32 left, f32 bar_y)
+{
+	f32 fill_w = floorf(mobs_jump_charge() * (HUD_XP_BAR_W + 1.0f));
+	if (fill_w > HUD_XP_BAR_W) fill_w = HUD_XP_BAR_W;
+	gui_bind(&hud_icons_texture);
+	gui_sprite(left, bar_y, HUD_XP_BAR_W, HUD_XP_BAR_H, 0.0f, 84.0f, HUD_XP_BAR_W, HUD_XP_BAR_H, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+	if (fill_w > 0.0f) gui_sprite(left, bar_y, fill_w, HUD_XP_BAR_H, 0.0f, 89.0f, fill_w, HUD_XP_BAR_H, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+}
+
 /* Food from the right: drumsticks shake once the saturation is gone, as often as the bar is short, and go green and dark with hunger. */
 static void draw_food_row(f32 right, f32 y, f32 value)
 {
@@ -1401,16 +1424,23 @@ void draw_hud(void)
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	if (survival_active) {
 		gui_bind(&hud_icons_texture);
+		const Mob *horse = mobs_ridden_horse();
+		int mount_hearts = horse ? (int)(horse->max_health + 0.5f) / 2 : 0;
+		f32 mount_rise = mount_hearts > 10 ? (f32)((mount_hearts - 1) / 10) * 10.0f : 0.0f;
 		draw_health_row(left, top - 17.0f, health);
-		draw_food_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 17.0f, food);
+		if (horse) draw_mount_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 17.0f, horse->health, mount_hearts > 30 ? 30 : mount_hearts);
+		else draw_food_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 17.0f, food);
 		if (absorption > 0.0f) draw_absorption_row(left, top - 27.0f, (int)ceilf(absorption));
 		if (armor_points() > 0) draw_armor_row(left, top - (absorption > 0.0f ? 37.0f : 27.0f), armor_points());
-		if (player_air < PLAYER_AIR_MAX) draw_air_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 27.0f);
-		draw_xp_bar(left, top - HUD_XP_GAP, gui_width);
+		if (player_air < PLAYER_AIR_MAX) draw_air_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 27.0f - mount_rise);
+		if (horse && horse->saddled) draw_jump_bar(left, top - HUD_XP_GAP);
+		else draw_xp_bar(left, top - HUD_XP_GAP, gui_width);
 		if (sleep_fade() > 0.0f) {
 			GXColor black = { 0, 0, 0, (u8)(sleep_fade() * 255.0f) };
 			draw_gui_box(0.0f, 0.0f, gui_width, gui_height, black);
 		}
+	} else if (mobs_ridden_horse() && mobs_ridden_horse()->saddled) {
+		draw_jump_bar(left, top - HUD_XP_GAP); /* the jump bar shows in creative too */
 	}
 	draw_crosshair(gui_width, gui_height);
 	if (player_burn_ticks > 0.0f) draw_fire_overlay(gui_width, gui_height);
@@ -1768,7 +1798,7 @@ static void draw_effect_panels(f32 x, f32 y)
 
 static void draw_container_screen(void)
 {
-	static const u16 origin[9][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256} };
+	static const u16 origin[10][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256}, {256, 0} };
 	GXColor dim = { 16, 16, 16, 190 }, light = { 255, 255, 255, 110 }, label = { 64, 64, 64, 255 };
 	f32 gui_width = (f32)viewport_width / GUI_SCALE, gui_height = (f32)viewport_height / GUI_SCALE;
 	f32 panel_h = container_kind == UI_CHEST ? 168.0f : 166.0f;
@@ -1792,6 +1822,11 @@ static void draw_container_screen(void)
 	if (container_kind == UI_CHEST) {
 		gui_sprite(px, py, 176.0f, 71.0f, ox, oy, 176.0f, 71.0f, 1024.0f, 512.0f, MENU_WHITE);
 		gui_sprite(px, py + 71.0f, 176.0f, 97.0f, ox, oy + 126.0f, 176.0f, 97.0f, 1024.0f, 512.0f, MENU_WHITE);
+	} else if (container_kind == UI_HORSE) {
+		/* the horse's top half over the inventory half of the crafting table's panel, and the armour slot's mark */
+		gui_sprite(px, py, 176.0f, 83.0f, 256.0f, 168.0f, 176.0f, 83.0f, 1024.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py + 83.0f, 176.0f, 83.0f, ox, oy + 83.0f, 176.0f, 83.0f, 1024.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px + 7.0f, py + 35.0f, 18.0f, 18.0f, 432.0f, 168.0f, 18.0f, 18.0f, 1024.0f, 512.0f, MENU_WHITE);
 	} else {
 		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 1024.0f, 512.0f, MENU_WHITE);
 	}
@@ -1818,6 +1853,7 @@ static void draw_container_screen(void)
 	else if (container_kind == UI_TABLE) gui_text("Crafting", px + 28.0f, py + 6.0f, label);
 	else if (container_kind == UI_FURNACE) gui_text("Furnace", px + (176.0f - (f32)font_text_width("Furnace")) * 0.5f, py + 6.0f, label);
 	else if (container_kind == UI_CHEST) gui_text("Chest", px + 8.0f, py + 6.0f, label);
+	else if (container_kind == UI_HORSE) gui_text("Horse", px + 8.0f, py + 6.0f, label);
 	if (container_kind != UI_INVENTORY) gui_text("Inventory", px + 8.0f, py + panel_h - 94.0f, label);
 	/* an empty armor slot shows the outline of what goes there, from the icons beside the inventory panel */
 	gui_bind(&container_texture);

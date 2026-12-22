@@ -105,11 +105,30 @@ typedef struct {
 	u8 in_water; /* body is in water */
 	u8 saddled; /* a pig that can be ridden: it is kept and saved */
 	u8 looting; /* Looting level of the last blow the player landed */
+	u8 tame; /* a wolf, cat or horse that belongs to the player */
+	u8 sitting; /* a tamed wolf or cat told to stay */
+	u8 collar; /* wolf collar, as a fleece colour */
+	u8 horse_armour; /* 0 none, 1 iron, 2 gold, 3 diamond */
+	u8 temper; /* wild horse: 0 to 100, its chance to accept a rider */
+	u8 prey; /* 1 + index of the mob a wolf or cat is after, 0 for none */
+	u8 prey_kind; /* its kind, so a reused slot is not attacked */
+	u8 stride; /* ridden horse: footfalls towards the next gallop */
+	f32 max_health; /* horse: 15 to 30 hearts' halves */
+	f32 run_speed; /* horse: movement speed attribute */
+	f32 jump_strength; /* horse: jump strength attribute */
+	f32 beg; /* wolf: head tilt, 0 to 1 */
+	f32 rear; /* horse: drawn rearing, 0 to 1 */
+	f32 rear_time; /* horse: ticks left on its hind legs */
+	f32 scared; /* wild cat: ticks before it will look at a fish again */
+	f32 tempt[4]; /* wild cat: where the player stood and looked */
 	int goal[3]; /* cell of the last path search */
 	int path[MOB_PATH_MAX][3];
 } Mob;
 
 extern Mob mobs[MOB_MAX];
+
+/* what owns the path of a mob (Mob.follow), past the food (1), parent (2) and mate (3) of the passive animals */
+enum { MOB_GOAL_OWNER = 4, MOB_GOAL_PREY, MOB_GOAL_FISH, MOB_GOAL_BUCK, MOB_GOAL_SHY, MOB_GOAL_BOLT };
 
 int mobs_load_textures(void);
 void mobs_reset(void);
@@ -129,22 +148,39 @@ int mobs_is_baby(const Mob *m);
 /* Right click on the mob under the crosshair: feeding, shearing, dyeing. Returns 1 when the click was used. */
 int mobs_use_view(void);
 int mobs_dye_colour(int item);
-/* Riding a saddled pig. */
+/* Riding a saddled pig or a horse. */
 int mobs_riding(void);
 void mobs_dismount(void);
 /* Forgets the rider without moving the player, for teleports and death. */
 void mobs_leave(void);
 /* A right click with a carrot on a stick while riding: a burst of speed. */
 void mobs_carrot_boost(void);
+/* The rider's stick and jump button this frame. */
+void mobs_ride_input(f32 forward, f32 strafe, int jump);
+/* The horse being ridden, or NULL. */
+const Mob *mobs_ridden_horse(void);
+/* The held charge of a horse's jump, 0 to 1. */
+f32 mobs_jump_charge(void);
+/* Opens the screen of the tamed horse under the rider, if on one. Returns 1 when it did. */
+int mobs_open_mount(void);
+/* The player hurt a mob, or a mob hurt the player: tamed wolves take it on. */
+void mobs_pets_attack(const Mob *victim);
+/* The saddle and armour items of a tamed horse within reach, for its screen. Returns 0 when there is none. */
+int mobs_horse_gear(int index, int *saddle, int *armour);
+void mobs_horse_set_gear(int index, int saddle, int armour);
 /* A persistent mob as it is kept while out of range and written to the save. */
 typedef struct {
 	f32 x, y, z, yaw, health, grow_age;
 	u8 kind, variant, marking, color, sheared, saddled, size, pad;
+	/* added after SECTION_MOBS, whose records end at pad */
+	u8 tame, sitting, collar, horse_armour, temper, pad2[3];
+	f32 max_health, run_speed, jump_strength;
 } MobRecord;
+#define MOB_RECORD_OLD_BYTES 32
 /* Every persistent mob, live or put aside, into out (MOB_STASH_MAX + MOB_MAX records). Returns the count. */
 int mobs_pack(MobRecord *out);
-/* Takes saved records; each returns to the world once the player is near it. */
-void mobs_unpack(const MobRecord *in, int count);
+/* Takes saved records of stride bytes each; each returns to the world once the player is near it. */
+void mobs_unpack(const u8 *in, int count, int stride);
 /* Red, green and blue of a sheep's fleece colour. */
 void mobs_fleece_rgb(int colour, u8 out[3]);
 /* Hit box height of a live mob, which grows with slime size. */

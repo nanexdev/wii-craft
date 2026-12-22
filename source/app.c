@@ -212,7 +212,8 @@ int main(void)
 		if ((input.pressed & IN_INVENTORY) && !(inventory_open && container_kind && (input.pressed & IN_QUICK))) {
 			if (inventory_open) close_inventory();
 			else {
-				open_inventory();
+				/* on a tamed horse the button opens the horse's screen, as E does */
+				if (!mobs_open_mount()) open_inventory();
 				input.pressed &= ~IN_QUICK; /* the press that opened the screen does nothing in it */
 			}
 		}

@@ -333,7 +333,7 @@ static SfxSet sfx_mob[MOB_COUNT][SOUND_MOB_EVENT_COUNT];
 static const char *const mob_sound_names[MOB_COUNT] = {
 	"pig", "cow", "sheep", "chicken", "zombie", "skeleton", "creeper", "spider", "wolf", "ocelot", "enderman", "cave_spider", "silverfish", "zombie_pigman", "squid", "mooshroom", "bat", "slime", "magma_cube", "ghast", "blaze", "snow_golem", "villager", "iron_golem", "horse", "witch", "giant", "wither", "ender_dragon", "ender_crystal"
 };
-static const char *const mob_sound_events[SOUND_MOB_EVENT_COUNT] = { "ambient", "hurt", "death", "step", "attack", "special", "hurt_big", "death_big", "special_big" };
+static const char *const mob_sound_events[SOUND_MOB_EVENT_COUNT] = { "ambient", "hurt", "death", "step", "attack", "special", "hurt_big", "death_big", "special_big", "gallop" };
 
 static int mob_is_hostile(int mob_kind)
 {
@@ -861,11 +861,12 @@ static u32 mob_pitch_percent(void)
 	return (u32)(100 + ((int)(sound_random() % 100u) - (int)(sound_random() % 100u)) / 5);
 }
 
-/* Vanilla getSoundVolume of the mobs that override it: wolves 0.4, bats 0.1, ghasts 10 and dragons 5. A volume above 1 reaches 16 blocks per unit, capped at 64 here. */
+/* Vanilla getSoundVolume of the mobs that override it: wolves and cats 0.4, horses 0.8, bats 0.1, ghasts 10 and dragons 5. A volume above 1 reaches 16 blocks per unit, capped at 64 here. */
 static f32 mob_default_volume(int mob_kind)
 {
 	switch (mob_kind) {
-	case MOB_WOLF: return 0.4f;
+	case MOB_WOLF: case MOB_OCELOT: return 0.4f;
+	case MOB_HORSE: return 0.8f;
 	case MOB_BAT: return 0.1f;
 	case MOB_GHAST: return 10.0f;
 	case MOB_ENDER_DRAGON: return 5.0f;
@@ -885,8 +886,8 @@ static int mob_sound_mix(f32 x, f32 y, f32 z, f32 volume, f32 *gain, f32 *pan)
 	return 1;
 }
 
-static const int mob_event_voices[SOUND_MOB_EVENT_COUNT] = { SOUND_MOB_AMBIENT_VOICE, SOUND_MOB_HURT_VOICE, SOUND_MOB_DEATH_VOICE, SOUND_STEP_VOICE, SOUND_MOB_ATTACK_VOICE, SOUND_MOB_ATTACK_VOICE, SOUND_MOB_HURT_VOICE, SOUND_MOB_DEATH_VOICE, SOUND_MOB_ATTACK_VOICE };
-static const int mob_event_volumes[SOUND_MOB_EVENT_COUNT] = { MOB_AMBIENT_VOLUME, MOB_HURT_VOLUME, MOB_DEATH_VOLUME, MOB_STEP_VOLUME, MOB_ATTACK_VOLUME, MOB_ATTACK_VOLUME, MOB_HURT_VOLUME, MOB_DEATH_VOLUME, MOB_ATTACK_VOLUME };
+static const int mob_event_voices[SOUND_MOB_EVENT_COUNT] = { SOUND_MOB_AMBIENT_VOICE, SOUND_MOB_HURT_VOICE, SOUND_MOB_DEATH_VOICE, SOUND_STEP_VOICE, SOUND_MOB_ATTACK_VOICE, SOUND_MOB_ATTACK_VOICE, SOUND_MOB_HURT_VOICE, SOUND_MOB_DEATH_VOICE, SOUND_MOB_ATTACK_VOICE, SOUND_STEP_VOICE };
+static const int mob_event_volumes[SOUND_MOB_EVENT_COUNT] = { MOB_AMBIENT_VOLUME, MOB_HURT_VOLUME, MOB_DEATH_VOLUME, MOB_STEP_VOLUME, MOB_ATTACK_VOLUME, MOB_ATTACK_VOLUME, MOB_HURT_VOLUME, MOB_DEATH_VOLUME, MOB_ATTACK_VOLUME, MOB_STEP_VOLUME };
 
 /*
  * A mob kind's clips are decoded in the background of the frame loop, one clip per sound_update(), starting when a mob of the

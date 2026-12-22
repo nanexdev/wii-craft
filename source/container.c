@@ -16,6 +16,7 @@
 #include "survival.h"
 #include "gameplay.h"
 #include "items.h"
+#include "mobs.h"
 #include "recipes.h"
 #include "sound.h"
 #include "state.h"
@@ -31,6 +32,7 @@ static ItemStack craft_grid[9];
 static int craft_w;
 /* What lies on the enchanting table or the anvil; it goes back to the player when the screen closes. The anvil's third is its result. */
 static ItemStack work[3], no_stack;
+static int horse_index;
 static int at_x, at_y, at_z, anvil_used, anvil_broke;
 static u32 offer_key;
 /* The anvil's name field: it takes the name of whatever is put in the first place. */
@@ -206,6 +208,10 @@ static void build_layout(void)
 		for (c = 0; c < 3; ++c) add_slot(&ui_tile->slots[c], 56 + c * 23, c == 1 ? 53 : 46, UT_BOTTLE, 0, A_STORE);
 		add_slot(&ui_tile->slots[BREW_INGREDIENT], 79, 17, UT_INGREDIENT, 0, A_STORE);
 		add_inventory(84);
+	} else if (container_kind == UI_HORSE) {
+		add_slot(&work[0], 8, 18, UT_SADDLE, 0, A_STORE);
+		add_slot(&work[1], 8, 36, UT_HORSE_ARMOR, 0, A_STORE);
+		add_inventory(84);
 	}
 	craft_refresh();
 }
@@ -240,9 +246,38 @@ void container_open_at(int kind, int x, int y, int z)
 }
 
 /* Puts the grid and the held stack back in the inventory, or on the ground. */
+/* The horse's slots are only a view of what it wears: it is read on opening and written back after every input. */
+static int horse_gear_load(void)
+{
+	int saddle, armour;
+	clear_stack(&work[0]);
+	clear_stack(&work[1]);
+	if (!mobs_horse_gear(horse_index, &saddle, &armour)) return 0;
+	if (saddle) {
+		work[0].item = (u16)saddle;
+		work[0].count = 1;
+	}
+	if (armour) {
+		work[1].item = (u16)armour;
+		work[1].count = 1;
+	}
+	return 1;
+}
+
+void container_open_horse(int mob_index)
+{
+	horse_index = mob_index;
+	if (!horse_gear_load()) return;
+	container_open(UI_HORSE, NULL);
+}
+
 void container_close(void)
 {
 	int i;
+	if (container_kind == UI_HORSE) {
+		clear_stack(&work[0]);
+		clear_stack(&work[1]);
+	}
 	for (i = 0; i < 9; ++i) {
 		int left;
 		if (!craft_grid[i].count) continue;
@@ -281,6 +316,8 @@ static int accepts(const UiSlot *s, int item)
 	case UT_OUT_CRAFT: case UT_OUT_FURNACE: case UT_OUT_ANVIL: case UT_OPTION: case UT_NAME: return 0;
 	case UT_BOTTLE: return item == ITEM_POTION || item == ITEM_SPLASH_POTION || item == ITEM_GLASS_BOTTLE;
 	case UT_INGREDIENT: return brew_ingredient(item);
+	case UT_SADDLE: return item == ITEM_SADDLE;
+	case UT_HORSE_ARMOR: return item == ITEM_IRON_HORSE_ARMOR || item == ITEM_GOLD_HORSE_ARMOR || item == ITEM_DIAMOND_HORSE_ARMOR;
 	case UT_ARMOR: return !is_block_item(item) && item_def(item)->armor_slot == s->arg;
 	case UT_FUEL: return item_fuel_time(item) > 0;
 	case UT_INPUT: { int a, b, c; return smelt_lookup(item, &a, &b, &c); }
@@ -291,7 +328,7 @@ static int accepts(const UiSlot *s, int item)
 /* The enchanting table and each bottle place hold one. */
 static int slot_max(const UiSlot *s, int item)
 {
-	return s->type == UT_ENCHANT || s->type == UT_BOTTLE ? 1 : item_stack_max(item);
+	return s->type == UT_ENCHANT || s->type == UT_BOTTLE || s->type == UT_SADDLE || s->type == UT_HORSE_ARMOR ? 1 : item_stack_max(item);
 }
 
 static int can_merge(const ItemStack *a, const ItemStack *b)
@@ -459,7 +496,7 @@ static void quick_move(int index)
 	}
 	if (s->area == A_MAIN || s->area == A_HOTBAR) {
 		if (!is_block_item(st->item) && item_def(st->item)->armor_slot) move_stack(st, 1u << A_ARMOR);
-		if (st->count && (container_kind == UI_FURNACE || container_kind == UI_CHEST || container_kind == UI_ANVIL || container_kind == UI_BREWING ||
+		if (st->count && (container_kind == UI_FURNACE || container_kind == UI_CHEST || container_kind == UI_ANVIL || container_kind == UI_BREWING || container_kind == UI_HORSE ||
 			(container_kind == UI_ENCHANT && ench_table_level(st->item, 2, 0)))) move_stack(st, 1u << A_STORE);
 		if (st->count) move_stack(st, s->area == A_MAIN ? 1u << A_HOTBAR : 1u << A_MAIN);
 	} else {
@@ -534,6 +571,11 @@ void container_input(const InputState *in)
 		}
 		return;
 	}
+	/* a horse that died or wandered off takes its screen with it */
+	if (container_kind == UI_HORSE && !horse_gear_load()) {
+		close_inventory();
+		return;
+	}
 	if (in->pressed & IN_UP) move_cursor(0, -1);
 	if (in->pressed & IN_DOWN) move_cursor(0, 1);
 	if (in->pressed & IN_LEFT) move_cursor(-1, 0);
@@ -542,6 +584,7 @@ void container_input(const InputState *in)
 	if (in->pressed & IN_CYCLE) slot_click(ui_cursor, 1);
 	if (in->pressed & (IN_QUICK | IN_CLIMB_DOWN)) quick_move(ui_cursor);
 	if (in->pressed & IN_DROP) drop_from_screen();
+	if (container_kind == UI_HORSE) mobs_horse_set_gear(horse_index, work[0].count ? work[0].item : 0, work[1].count ? work[1].item : 0);
 	if ((in->pressed & IN_BACK) || anvil_broke) {
 		anvil_broke = 0;
 		close_inventory();

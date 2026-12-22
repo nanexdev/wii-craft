@@ -2,9 +2,9 @@
 #include "common.h"
 #include "blockdata.h"
 
-/* Container screens: the survival inventory with its 2x2 grid and armour slots, the crafting table, the furnace, the chest, the enchanting table, the anvil and the brewing stand. Slot positions are vanilla's, in texels from the panel's top left corner. */
-enum { UI_NONE, UI_INVENTORY, UI_TABLE, UI_FURNACE, UI_CHEST, UI_SIGN, UI_ENCHANT, UI_ANVIL, UI_BREWING };
-enum { UT_NORMAL, UT_GRID, UT_OUT_CRAFT, UT_OUT_FURNACE, UT_ARMOR, UT_FUEL, UT_INPUT, UT_OPTION, UT_ENCHANT, UT_ANVIL, UT_OUT_ANVIL, UT_BOTTLE, UT_INGREDIENT, UT_NAME };
+/* Container screens: the survival inventory with its 2x2 grid and armour slots, the crafting table, the furnace, the chest, the enchanting table, the anvil, the brewing stand and the horse. Slot positions are vanilla's, in texels from the panel's top left corner. */
+enum { UI_NONE, UI_INVENTORY, UI_TABLE, UI_FURNACE, UI_CHEST, UI_SIGN, UI_ENCHANT, UI_ANVIL, UI_BREWING, UI_HORSE };
+enum { UT_NORMAL, UT_GRID, UT_OUT_CRAFT, UT_OUT_FURNACE, UT_ARMOR, UT_FUEL, UT_INPUT, UT_OPTION, UT_ENCHANT, UT_ANVIL, UT_OUT_ANVIL, UT_BOTTLE, UT_INGREDIENT, UT_NAME, UT_SADDLE, UT_HORSE_ARMOR };
 enum { A_MAIN, A_HOTBAR, A_STORE, A_ARMOR, A_OUT, A_GRID };
 
 #define UI_MAX_SLOTS 70
@@ -25,6 +25,8 @@ extern int anvil_cost; /* levels the anvil asks, 0 when there is nothing to do *
 void container_open(int kind, TileEntity *tile);
 void container_open_at(int kind, int x, int y, int z); /* the enchanting table and the anvil need their place */
 void container_close(void);
+/* The saddle and armour of a tamed horse. */
+void container_open_horse(int mob_index);
 void container_input(const InputState *in);
 /* The anvil's name field, and the same while the keyboard is typing into it, else NULL. */
 const char *anvil_name_field(void);

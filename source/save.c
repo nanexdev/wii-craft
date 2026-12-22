@@ -299,6 +299,7 @@ static f32 pending_pigs[MOB_MAX][5]; /* builds before the mob section saved only
 static int pending_pig_count;
 static u8 *pending_mobs;
 static u32 pending_mobs_bytes;
+static int pending_mobs_stride;
 static u8 *pending_signs;
 static u32 pending_signs_bytes;
 static char pending_world_name[WORLD_NAME_CHARS + 1];
@@ -423,7 +424,10 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			pending_signs = read_blob(file, header.bytes);
 			pending_signs_bytes = header.bytes;
 			if (!pending_signs) return;
-		} else if (header.id == SECTION_MOBS && header.bytes < (1u << 16) && header.bytes % sizeof(MobRecord) == 0) {
+		} else if ((header.id == SECTION_MOBS && header.bytes % MOB_RECORD_OLD_BYTES == 0 && header.bytes < (1u << 16)) ||
+			(header.id == SECTION_PETS && header.bytes % sizeof(MobRecord) == 0 && header.bytes < (1u << 16))) {
+			pending_mobs_stride = header.id == SECTION_PETS ? (int)sizeof(MobRecord) : MOB_RECORD_OLD_BYTES;
+			free(pending_mobs);
 			pending_mobs = read_blob(file, header.bytes);
 			pending_mobs_bytes = header.bytes;
 			if (!pending_mobs) return;
@@ -521,7 +525,7 @@ int save_world(void)
 		ok = records != NULL;
 		if (ok) {
 			int count = mobs_pack(records);
-			if (count) ok = write_section(file, SECTION_MOBS, records, (u32)count * sizeof *records);
+			if (count) ok = write_section(file, SECTION_PETS, records, (u32)count * sizeof *records);
 			free(records);
 		}
 	}
@@ -630,10 +634,10 @@ int load_world(u32 seed)
 	{
 		int i;
 		for (i = 0; i < pending_pig_count; ++i) {
-			MobRecord pig = { pending_pigs[i][0], pending_pigs[i][1], pending_pigs[i][2], pending_pigs[i][3], pending_pigs[i][4], 0.0f, MOB_PIG, 0, 0, 0, 0, 1, 1, 0 };
-			mobs_unpack(&pig, 1);
+			MobRecord pig = { pending_pigs[i][0], pending_pigs[i][1], pending_pigs[i][2], pending_pigs[i][3], pending_pigs[i][4], 0.0f, MOB_PIG, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, { 0 }, 0.0f, 0.0f, 0.0f };
+			mobs_unpack((const u8 *)&pig, 1, (int)sizeof pig);
 		}
-		if (pending_mobs) mobs_unpack((const MobRecord *)pending_mobs, (int)(pending_mobs_bytes / sizeof(MobRecord)));
+		if (pending_mobs) mobs_unpack(pending_mobs, (int)(pending_mobs_bytes / (u32)pending_mobs_stride), pending_mobs_stride);
 	}
 	if (pending_bdata) bdata_unpack(pending_bdata, pending_bdata_bytes);
 	if (pending_tiles) {
