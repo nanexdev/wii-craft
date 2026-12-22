@@ -1,5 +1,6 @@
 #include "relics.h"
 #include "redstone.h"
+#include "structures.h"
 #include "ambience.h"
 #include "arrows.h"
 #include "blast.h"
@@ -521,6 +522,7 @@ static void dispense(int x, int y, int z, int dropper)
 	f32 cx = (f32)x + 0.5f + 0.7f * (f32)step[d][0], cy = (f32)y + 0.5f + 0.7f * (f32)step[d][1], cz = (f32)z + 0.5f + 0.7f * (f32)step[d][2];
 	f32 dx = (f32)step[d][0], dy = (f32)step[d][1] + 0.1f, dz = (f32)step[d][2];
 	ItemStack *s, one;
+	if (!t && structure_loot_waiting(x, y, z)) t = tile_open(x, y, z, TILE_DISPENSER);
 	if (t)
 		for (i = 0; i < 9; ++i)
 			if (t->slots[i].count && rand() % ++n == 0) pick = i;

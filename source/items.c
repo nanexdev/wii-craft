@@ -711,6 +711,7 @@ int block_natural_drop(int block, int *count)
 	case BLOCK_REDSTONE_ORE: *count = 4 + (int)(r * 2.0f); return ITEM_REDSTONE;
 	case BLOCK_GLOWSTONE: *count = 2 + (int)(r * 3.0f); return ITEM_GLOWSTONE_DUST;
 	case BLOCK_CLAY: *count = 4; return ITEM_CLAY_BALL;
+	case BLOCK_DOUBLE_STONE_SLAB: *count = 2; return BLOCK_STONE_SLAB;
 	case BLOCK_SNOW: *count = 4; return ITEM_SNOWBALL;
 	case BLOCK_SNOW_LAYER: return ITEM_SNOWBALL;
 	case BLOCK_BOOKSHELF: *count = 3; return ITEM_BOOK;

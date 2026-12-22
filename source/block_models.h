@@ -209,6 +209,10 @@ static const ModelBox jack_model[1] = {
 	{ {0, 0, 0}, {16, 16, 16}, {PUMPKIN_TOP_TILE, PUMPKIN_SIDE_TILE, PUMPKIN_TOP_TILE}, 0, 0, 1u << 2, JACK_FRONT_TILE },
 };
 /* RenderBlocks.renderBlockDragonEgg: eight slabs, narrow at the top and bottom. */
+static const ModelBox end_frame_model[1] = { MODEL_BOX3(0, 0, 0, 16, 13, 16, ENDFRAME_TOP_TILE, ENDFRAME_SIDE_TILE, END_STONE_TILE) };
+/* TileEntityEndPortalRenderer draws one face at three quarters of the cell */
+static const ModelBox end_portal_model[1] = { MODEL_BOX3(0, 11, 0, 16, 12, 16, END_PORTAL_TILE, END_PORTAL_TILE, END_PORTAL_TILE) };
+
 static const ModelBox dragon_egg_model[8] = {
 	{ {6, 15, 6}, {10, 16, 10}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
 	{ {5, 14, 5}, {11, 15, 11}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },

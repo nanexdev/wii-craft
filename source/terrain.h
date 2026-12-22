@@ -8,5 +8,8 @@ int terrain_chunk_step(WorldChunk *chunk);
 /* Surface heights of the ring around a chunk, without filling blocks. */
 void terrain_ring_heights(int chunk_x, int chunk_z, int heights[RING_SIDE][RING_SIDE]);
 
+/* Surface height of one column from the noise alone. */
+int terrain_height_at(int wx, int wz);
+
 /* Computes one cold density column of the ring around a chunk. Returns 0 when the ring is fully cached. */
 int terrain_prefetch_step(int chunk_x, int chunk_z);

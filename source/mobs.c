@@ -2,11 +2,14 @@
 #include <limits.h>
 #include "progress.h"
 #include "trade.h"
+#include "village.h"
+#include "devices.h"
 #include "achievements.h"
 #include "weather.h"
 #include "names.h"
 #include "blockdata.h"
 #include "mobs.h"
+#include "structures.h"
 #include "enchant.h"
 #include "arrows.h"
 #include "boats.h"
@@ -310,12 +313,15 @@ static f32 mob_idle_ticks(void)
 }
 
 /* Solid or fluid cell, which a mob body cannot enter. Below the world counts as solid. */
+static int path_through_doors; /* a villager's path may lead through a shut wooden door */
+
 static int mob_blocked(int x, int y, int z)
 {
 	int block;
 	if (y < 0) return 1;
 	if (y >= CHUNK_HEIGHT) return 0;
 	block = block_at(x, y, z);
+	if (block == BLOCK_OAK_DOOR && path_through_doors) return 0;
 	return is_collidable(block) || is_fluid(block);
 }
 
@@ -468,6 +474,33 @@ static int mob_rand_int(int n);
 static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z);
 static void mob_witch_throw(Mob *m, f32 ticks, f32 dist_sq);
 
+static int mob_village_day(void)
+{
+	f32 phase = day_phase();
+	return (phase < 0.5225f || phase > 0.9775f) && weather_rain() < 0.2f;
+}
+
+static int mob_under_sky(const Mob *m)
+{
+	int x = floor_to_int(m->x), z = floor_to_int(m->z);
+	const WorldChunk *chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
+	return chunk && floor_to_int(m->y + 0.1f) >= chunk->sky_open[x - chunk->chunk_x * CHUNK_SIZE][z - chunk->chunk_z * CHUNK_SIZE];
+}
+
+/* The home area of a villager or a village's golem: six tenths of the way out from the middle. */
+static int mob_outside_home(const Mob *m, f32 x, f32 z)
+{
+	const Village *v;
+	f32 dx, dz, reach;
+	if (m->kind != MOB_VILLAGER && !(m->kind == MOB_IRON_GOLEM && !m->tame)) return 0;
+	v = village_near(m->x, m->y, m->z, 32);
+	if (!v) return 0;
+	dx = x - v->x;
+	dz = z - v->z;
+	reach = (f32)v->radius * 0.6f;
+	return dx * dx + dz * dz > reach * reach;
+}
+
 static void mob_path_to(Mob *m, int gx, int gy, int gz)
 {
 	int sx = floor_to_int(m->x), sy = floor_to_int(m->y + 0.01f), sz = floor_to_int(m->z);
@@ -482,7 +515,9 @@ static void mob_path_to(Mob *m, int gx, int gy, int gz)
 	m->goal[0] = gx;
 	m->goal[1] = gy;
 	m->goal[2] = gz;
+	path_through_doors = m->kind == MOB_VILLAGER && (mob_village_day() || mob_under_sky(m));
 	TIME_UPDATE(UPD_PATH, find_path(m, sx, sy, sz, gx, gy, gz));
+	path_through_doors = 0;
 }
 
 /* Random standable cell a few blocks away. */
@@ -492,7 +527,7 @@ static int mob_pick_cell(const Mob *m, int *gx, int *gy, int *gz)
 	for (tries = 0; tries < 3; ++tries) {
 		int x = bx + (int)((mob_rand() * 2.0f - 1.0f) * MOB_WANDER_RANGE);
 		int z = bz + (int)((mob_rand() * 2.0f - 1.0f) * MOB_WANDER_RANGE);
-		if (mob_ground(x, by, z, gy)) {
+		if (!mob_outside_home(m, (f32)x, (f32)z) && mob_ground(x, by, z, gy)) {
 			*gx = x;
 			*gz = z;
 			return 1;
@@ -1110,6 +1145,8 @@ static int mob_cat_perch(Mob *m)
 }
 
 static int mob_villager_avoid(Mob *m);
+static int mob_villager_think(Mob *m);
+static void mob_villager_tick(Mob *m, f32 ticks);
 static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_on)
 {
 	const MobDef *d = &mob_defs[m->kind];
@@ -1124,6 +1161,7 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 	}
 	calm_spider = m->state != MOB_CHASE && mob_bright_spider(m); /* one that already hunts keeps at it */
 	if (m->kind == MOB_VILLAGER && mob_villager_avoid(m)) return;
+	if (m->kind == MOB_VILLAGER && mob_villager_think(m)) return;
 	if (m->kind == MOB_CREEPER) {
 		/* EntityAIAvoidEntity: a creeper will not come within six blocks of a cat */
 		int i;
@@ -2088,8 +2126,29 @@ static void mob_golem_combat(Mob *m, f32 t)
 static void mob_iron_golem_combat(Mob *m, f32 t)
 {
 	int target = mob_golem_target(m);
+	const Village *v = m->tame ? NULL : village_near(m->x, m->y, m->z, 32);
+	f32 pdx = player_x - m->x, pdy = player_y - PLAYER_EYE_HEIGHT - m->y, pdz = player_z - m->z, pd2 = pdx * pdx + pdy * pdy + pdz * pdz;
 	m->has_target = 0;
 	if (m->attack_cd > 0.0f) m->attack_cd -= t;
+	if (m->anger > 0.0f) m->anger -= t;
+	/* EntityAIDefendVillage and EntityAIHurtByTarget come before the monsters about */
+	if (!m->tame && survival_active && !spectator_mode && world_settings.difficulty != DIFFICULTY_PEACEFUL && pd2 < 256.0f && (m->anger > 0.0f || (v && v->reputation <= -15))) {
+		m->has_target = 1;
+		m->state = MOB_WANDER;
+		m->rvec[0] -= t;
+		if (pd2 > 2.8f * 2.8f + 1.2f && m->rvec[0] <= 0.0f) {
+			mob_path_to(m, floor_to_int(player_x), floor_to_int(player_y - PLAYER_EYE_HEIGHT), floor_to_int(player_z));
+			m->rvec[0] = 20.0f;
+		}
+		if (pd2 <= 2.8f * 2.8f + 1.2f && m->attack_cd <= 0.0f) {
+			m->attack_cd = MOB_ATTACK_TICKS;
+			m->yaw = atan2f(pdx, pdz);
+			mob_hit_player(m, 7.0f + floorf(mob_rand() * 15.0f));
+			player_push(0.0f, 0.4f, 0.0f);
+			mob_say(m, SOUND_MOB_ATTACK);
+		}
+		return;
+	}
 	if (target < 0) return;
 	{
 		Mob *o = &mobs[target];
@@ -2140,6 +2199,122 @@ static int mob_villager_avoid(Mob *m)
 	return 1;
 }
 
+#define VILLAGER_MATE_TICKS 300.0f
+
+/* EntityAIMoveIndoors, EntityAIMoveTowardsRestriction and the walk up to a mate. Returns 1 when one of them owns the path. */
+static int mob_villager_think(Mob *m)
+{
+	Village *v;
+	if (m->follow == MOB_GOAL_MATE) {
+		Mob *mate = m->prey ? &mobs[m->prey - 1] : NULL;
+		f32 dx, dz;
+		if (mate && mate->active && !mate->dying && mate->kind == MOB_VILLAGER && m->mate_time > 0.0f) {
+			dx = mate->x - m->x;
+			dz = mate->z - m->z;
+			if (dx * dx + dz * dz > 2.25f) mob_path_near(m, mate->x, mate->y, mate->z);
+			else mob_halt(m);
+			m->state = MOB_WANDER;
+			return 1;
+		}
+		m->follow = 0;
+		m->prey = 0;
+		mob_halt(m);
+	}
+	if (m->follow == MOB_GOAL_HOME) {
+		if (m->path_index < m->path_len) return 1;
+		m->follow = 0;
+	}
+	if (!mob_village_day() && mob_under_sky(m) && mob_rand_int(10) == 0) {
+		v = village_near(m->x, m->y, m->z, 14);
+		if (v) {
+			VillageDoor *door = village_door_for(v, floor_to_int(m->x), floor_to_int(m->y), floor_to_int(m->z));
+			if (door) {
+				++door->crowd;
+				m->follow = MOB_GOAL_HOME;
+				m->state = MOB_WANDER;
+				mob_path_to(m, door->x + door->ix, door->y, door->z + door->iz);
+				return 1;
+			}
+		}
+	}
+	if (mob_outside_home(m, m->x, m->z) && mob_rand_int(8) == 0) {
+		v = village_near(m->x, m->y, m->z, 32);
+		if (v) {
+			int gx = v->x + mob_rand_int(9) - 4, gz = v->z + mob_rand_int(9) - 4, gy;
+			if (mob_ground(gx, floor_to_int(m->y), gz, &gy)) {
+				m->follow = MOB_GOAL_HOME;
+				m->state = MOB_WANDER;
+				mob_path_to(m, gx, gy, gz);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+/* The child of two villagers: a baby of a profession of its own, and both parents rest five minutes. */
+static void mob_villager_birth(Mob *m, Mob *mate)
+{
+	Mob *child;
+	int i;
+	m->grow_age = mate->grow_age = 6000.0f;
+	child = mob_spawn(MOB_VILLAGER, mate->x, mate->y, mate->z);
+	if (!child) return;
+	child->grow_age = -24000.0f;
+	child->variant = (u8)mob_rand_int(5);
+	for (i = 0; i < 5; ++i) spawn_heart(child->x + (mob_rand() * 2.0f - 1.0f) * 0.4f, child->y + 0.5f + mob_rand(), child->z + (mob_rand() * 2.0f - 1.0f) * 0.4f);
+}
+
+/* What a villager does every tick: make itself known to its village, open and shut doors, and court. */
+static void mob_villager_tick(Mob *m, f32 ticks)
+{
+	int x = floor_to_int(m->x), y = floor_to_int(m->y + 0.1f), z = floor_to_int(m->z), i;
+	if (mob_rand() * 95.0f < ticks) village_villager_at(x, y, z);
+	/* EntityAIOpenDoor: the door ahead on the way swings open, and shuts a second after it is left behind */
+	if (m->path_index < m->path_len) {
+		const int *next = m->path[m->path_index];
+		if (block_at(next[0], next[1], next[2]) == BLOCK_OAK_DOOR && fabsf(next[0] + 0.5f - m->x) < 1.5f && fabsf(next[2] + 0.5f - m->z) < 1.5f) {
+			device_set_open(next[0], next[1], next[2], 1);
+			m->perch_at[0] = next[0];
+			m->perch_at[1] = next[1];
+			m->perch_at[2] = next[2];
+			m->perch_time = 20.0f;
+		}
+	}
+	if (m->perch_time > 0.0f && (x != m->perch_at[0] || z != m->perch_at[2])) {
+		m->perch_time -= ticks;
+		if (m->perch_time <= 0.0f && block_at(m->perch_at[0], m->perch_at[1], m->perch_at[2]) == BLOCK_OAK_DOOR) device_set_open(m->perch_at[0], m->perch_at[1], m->perch_at[2], 0);
+	}
+	if (m->follow == MOB_GOAL_MATE) {
+		Mob *mate = m->prey ? &mobs[m->prey - 1] : NULL;
+		if (!mate || !mate->active || mate->dying || mate->kind != MOB_VILLAGER) return;
+		if (mob_rand() * 35.0f < ticks) spawn_heart(m->x + (mob_rand() * 2.0f - 1.0f) * 0.4f, m->y + 1.0f + mob_rand(), m->z + (mob_rand() * 2.0f - 1.0f) * 0.4f);
+		m->mate_time -= ticks;
+		if (m->mate_time <= 0.0f) {
+			f32 dx = mate->x - m->x, dz = mate->z - m->z;
+			if (dx * dx + dz * dz <= 2.25f && mate->grow_age == 0.0f) mob_villager_birth(m, mate);
+			m->follow = 0;
+			m->prey = 0;
+		}
+		return;
+	}
+	/* EntityAIVillagerMate: tried one time in five hundred every third tick */
+	if (m->grow_age != 0.0f || m->state == MOB_FLEE || mob_rand() * 1500.0f >= ticks) return;
+	{
+		Village *v = village_near(m->x, m->y, m->z, 0);
+		if (!v || !village_mating_allowed(v)) return;
+		for (i = 0; i < MOB_MAX; ++i) {
+			const Mob *o = &mobs[i];
+			if (o == m || !o->active || o->dying || o->kind != MOB_VILLAGER || o->grow_age != 0.0f || fabsf(o->x - m->x) > 8.0f || fabsf(o->y - m->y) > 3.0f || fabsf(o->z - m->z) > 8.0f) continue;
+			m->follow = MOB_GOAL_MATE;
+			m->prey = (u8)(i + 1);
+			m->mate_time = VILLAGER_MATE_TICKS;
+			m->think = 0.0f;
+			return;
+		}
+	}
+}
+
 /* Snow golems melt in warm biomes and leave a snow layer behind them where it is cold. */
 static void mob_golem_environment(Mob *m, f32 t)
 {
@@ -2187,7 +2362,10 @@ int mobs_try_build_golem(int x, int y, int z)
 			set_block(x, y - 3, z, BLOCK_AIR);
 			set_block(x + ax, y - 2, z + az, BLOCK_AIR);
 			set_block(x - ax, y - 2, z - az, BLOCK_AIR);
-			mob_spawn(MOB_IRON_GOLEM, x + 0.5f, (f32)(y - 3), z + 0.5f);
+			{
+				Mob *golem = mob_spawn(MOB_IRON_GOLEM, x + 0.5f, (f32)(y - 3), z + 0.5f);
+				if (golem) golem->tame = 1; /* built by the player: it never turns on them */
+			}
 			return 1;
 		}
 	}
@@ -2267,6 +2445,7 @@ static void mob_combat(Mob *m, const MobDef *d, f32 ticks, f32 dist_sq, int host
 		mob_iron_golem_combat(m, ticks);
 		return;
 	}
+	if (m->kind == MOB_VILLAGER) return; /* its prey is the mate it walks up to */
 	if (m->prey) {
 		mob_pet_fight(m, ticks);
 		return;
@@ -2713,7 +2892,8 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		else mob_dragon_tick(m, ticks, hostile_on);
 		return;
 	}
-	if (mob_breedable(m->kind) && !m->dying) {
+	if ((mob_breedable(m->kind) || m->kind == MOB_VILLAGER) && !m->dying) {
+		if (m->kind == MOB_VILLAGER) mob_villager_tick(m, ticks);
 		/* EntityAgeable: a baby counts up to adulthood, a parent counts its rest down. */
 		if (m->grow_age < 0.0f) {
 			m->grow_age += ticks;
@@ -2950,7 +3130,7 @@ static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z)
 		f32 far_sq = 20.0f * 20.0f;
 		for (i = 0; i < MOB_MAX; ++i) {
 			f32 dx = mobs[i].x - player_x, dz = mobs[i].z - player_z, d2 = dx * dx + dz * dz;
-			if (d2 > far_sq && !mobs[i].saddled && !mobs[i].tame && !mobs[i].name && !mobs[i].leash) {
+			if (d2 > far_sq && !mobs[i].saddled && !mobs[i].tame && !mobs[i].name && !mobs[i].leash && mobs[i].kind != MOB_VILLAGER && mobs[i].kind != MOB_IRON_GOLEM) {
 				far_sq = d2;
 				m = &mobs[i];
 			}
@@ -3052,6 +3232,14 @@ static int mob_horse_biome(int biome)
 static int mob_ocelot_biome(int biome)
 {
 	return biome == BIOME_JUNGLE || biome == BIOME_JUNGLE_HILLS || biome == BIOME_JUNGLE_EDGE;
+}
+
+/* A villager of a set profession, as a village's houses come with them. */
+int mobs_spawn_villager(f32 x, f32 y, f32 z, int profession)
+{
+	Mob *m = mob_spawn(MOB_VILLAGER, x, y, z);
+	if (m) m->variant = (u8)profession;
+	return m != NULL;
 }
 
 void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z)
@@ -3301,6 +3489,8 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 		kind = mob_pick_hostile();
 		if (kind == MOB_SLIME && !mob_slime_spawn_ok(x, gy, z)) return;
 		if (kind == MOB_ENDERMAN) pack = 1 + (int)(mob_rand() * 4.0f);
+		/* MapGenScatteredFeature.func_143030_a: a witch hut spawns nothing but witches */
+		if (structure_witch_hut(x, gy, z)) kind = MOB_WITCH;
 		if (kind == MOB_WITCH) pack = 1;
 		/* there is no Nether here, so blazes, which brewing needs, haunt the deepest caves */
 		if (gy <= MOB_BLAZE_DEPTH && mob_rand() < 0.08f) { kind = MOB_BLAZE; pack = 1; }
@@ -3764,12 +3954,23 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 		m->death_time = 0.0f;
 		m->health = 0.0f;
 		mob_drops(m);
+		if (m->kind == MOB_VILLAGER || (m->kind == MOB_IRON_GOLEM && !m->tame && by_player)) {
+			Village *v = village_near(m->x, m->y, m->z, 32);
+			if (v && m->kind == MOB_IRON_GOLEM) village_reputation(v, -5);
+			else if (v && by_player) village_reputation(v, -2);
+			else if (v && (knock || (fabsf(player_x - m->x) < 16.0f && fabsf(player_z - m->z) < 16.0f))) village_stop_mating(v);
+		}
 		if (m->by_player && mob_is_monster(m->kind)) achievement_unlock(ACH_KILL_ENEMY);
 		if (m->by_player) stat_killed(m->kind);
 		if (m->kind == MOB_WITHER && fabsf(player_x - m->x) < 50.0f && fabsf(player_y - m->y) < 100.0f && fabsf(player_z - m->z) < 50.0f) achievement_unlock(ACH_KILL_WITHER);
 		return 1;
 	}
 	mob_say(m, SOUND_MOB_HURT);
+	if (m->kind == MOB_VILLAGER && by_player) {
+		Village *v = village_near(m->x, m->y, m->z, 32);
+		if (v) village_reputation(v, m->grow_age < 0.0f ? -3 : -1);
+	}
+	if (m->kind == MOB_IRON_GOLEM && by_player && !m->tame) m->anger = 600.0f;
 	if (m->kind == MOB_BAT) m->hanging = 0;
 	if (m->kind == MOB_SILVERFISH && by_player && m->summon_time <= 0.0f) m->summon_time = 20.0f;
 	if (m->kind == MOB_ZOMBIE && by_player) {

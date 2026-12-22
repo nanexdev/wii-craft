@@ -1,4 +1,5 @@
 #include "trade.h"
+#include "village.h"
 #include "blockdata.h"
 #include "blocks.h"
 #include "enchant.h"
@@ -181,6 +182,11 @@ void trader_used(Trader *t, int offer)
 	for (i = 0; i < t->count; ++i)
 		if (t->offers[i].uses >= t->offers[i].limit && t->offers[i].limit < 200) t->offers[i].limit = (u8)(t->offers[i].limit + rand() % 6 + rand() % 6 + 2);
 	add_offer(t);
+	{
+		/* a trade that brings new offers raises the player's standing in the village */
+		Village *v = village_near(player_x, player_y, player_z, 32);
+		if (v) village_reputation(v, 1);
+	}
 }
 
 int trade_pack(Trader *out)
@@ -208,6 +214,8 @@ void spawner_register(int x, int y, int z)
 		if (spawners[i].used && spawners[i].x == x && spawners[i].z == z && spawners[i].y == y) return;
 		if (!spawners[i].used && spare < 0) spare = i;
 	}
+	for (i = 0; i < SPAWNER_MAX && spare < 0; ++i)
+		if (!find_loaded_chunk(chunk_coordinate(spawners[i].x), chunk_coordinate(spawners[i].z))) spare = i;
 	if (spare < 0) return;
 	spawners[spare].x = x; spawners[spare].z = z; spawners[spare].y = (u8)y;
 	spawners[spare].used = 1;
@@ -257,7 +265,7 @@ void spawner_update(f32 ticks)
 	if (tick_part > 4.0f) tick_part = 4.0f;
 	for (; tick_part >= 1.0f; tick_part -= 1.0f)
 		for (i = 0; i < SPAWNER_MAX; ++i) {
-			if (!spawners[i].used || !find_loaded_chunk(chunk_coordinate(spawners[i].x), chunk_coordinate(spawners[i].z))) continue;
+			if (!spawners[i].used || !find_chunk(chunk_coordinate(spawners[i].x), chunk_coordinate(spawners[i].z))) continue;
 			if (block_at(spawners[i].x, spawners[i].y, spawners[i].z) != BLOCK_MOB_SPAWNER) {
 				bdata_set(spawners[i].x, spawners[i].y, spawners[i].z, 0);
 				spawners[i].used = 0;

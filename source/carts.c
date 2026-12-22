@@ -92,6 +92,24 @@ static Cart *add_cart(int kind, f32 x, f32 y, f32 z)
 	return NULL;
 }
 
+/* A chest cart a structure left on its rail, filled. Returns 0 when there is no room for one more cart. */
+int carts_add_chest(f32 x, f32 y, f32 z, int shape, const ItemStack slots[27])
+{
+	Cart *c = add_cart(CART_CHEST, x, y, z);
+	if (!c) return 0;
+	c->yaw = c->old_yaw = shape == 1 ? PI * 0.5f : 0.0f;
+	if (slots) memcpy(c->tile.slots, slots, 27 * sizeof *slots);
+	return 1;
+}
+
+int carts_room(void)
+{
+	int i;
+	for (i = 0; i < CART_MAX; ++i)
+		if (!carts[i].active) return 1;
+	return 0;
+}
+
 static int slot_count(const Cart *c) { return c->kind == CART_CHEST ? 27 : c->kind == CART_HOPPER ? 5 : 0; }
 
 static int cell_has(const Cart *c, int x, int y, int z) { return c->active && floor_to_int(c->x) == x && floor_to_int(c->z) == z && (floor_to_int(c->y) == y || floor_to_int(c->y) == y + 1); }

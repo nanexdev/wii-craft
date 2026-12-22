@@ -885,6 +885,16 @@ int terrain_chunk_step(WorldChunk *chunk)
  * Approximate surface heights for the ring around the chunk (HEIGHT_RING blocks on each side).
  * Uses density only; surface rules are ignored, so steep slopes can read slightly high.
  */
+/* The height of the land at one column from the noise alone, so it is the same whichever chunk asks. */
+int terrain_height_at(int wx, int wz)
+{
+	int cx = wx >> 4, cz = wz >> 4;
+	ensure_noise();
+	fill_ring_density(cx, cz);
+	/* the ring starts four blocks before the chunk */
+	return ring_column_top(wx - cx * CHUNK_SIZE + 4, wz - cz * CHUNK_SIZE + 4);
+}
+
 void terrain_ring_heights(int chunk_x, int chunk_z, int heights[RING_SIDE][RING_SIDE])
 {
 	int rx;

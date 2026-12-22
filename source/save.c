@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include "village.h"
 #include "books.h"
 #include "progress.h"
 #include "trade.h"
@@ -317,6 +318,8 @@ static int pending_mobs_stride;
 static u8 *pending_packs;
 static Progress *pending_progress;
 static Trader *pending_traders;
+static VillageRecord pending_villages[VILLAGE_MAX];
+static int pending_village_count;
 static int pending_trader_count;
 static Hanging *pending_hangings;
 static MapData *pending_maps;
@@ -409,6 +412,7 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 	pending_maps = NULL;
 	pending_traders = NULL;
 	pending_hanging_count = pending_map_count = pending_trader_count = 0;
+	pending_village_count = 0;
 	pending_pig_count = 0;
 	while (fread(&header, sizeof(header), 1, file) == 1) {
 		if (header.id == SECTION_PLAYER && header.bytes == sizeof(*player)) {
@@ -477,6 +481,9 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			pending_mobs = read_blob(file, header.bytes);
 			pending_mobs_bytes = header.bytes;
 			if (!pending_mobs) return;
+		} else if (header.id == SECTION_VILLAGES && header.bytes && header.bytes <= sizeof pending_villages && header.bytes % sizeof(VillageRecord) == 0) {
+			if (fread(pending_villages, 1, header.bytes, file) != header.bytes) return;
+			pending_village_count = (int)(header.bytes / sizeof(VillageRecord));
 		} else if (header.id == SECTION_STATS && header.bytes == sizeof(Progress)) {
 			free(pending_progress);
 			pending_progress = (Progress *)read_blob(file, header.bytes);
@@ -601,6 +608,11 @@ int save_world(void)
 		if (count) ok = write_section(file, SECTION_BOATS, boats, (u32)count * sizeof boats[0]);
 	}
 	if (ok) ok = write_section(file, SECTION_STATS, &progress, sizeof progress);
+	if (ok) {
+		VillageRecord records[VILLAGE_MAX];
+		int count = villages_save(records, VILLAGE_MAX);
+		if (count) ok = write_section(file, SECTION_VILLAGES, records, (u32)count * sizeof records[0]);
+	}
 	if (ok) {
 		Trader *records = malloc(TRADER_MAX * sizeof *records);
 		ok = records != NULL;
@@ -757,6 +769,7 @@ int load_world(u32 seed)
 	hangings_unpack(pending_hangings, pending_hanging_count);
 	maps_unpack(pending_maps, pending_map_count);
 	trade_unpack(pending_traders, pending_trader_count);
+	villages_load(pending_villages, pending_village_count);
 	if (pending_progress) progress = *pending_progress;
 	spawner_rescan();
 	free(pending_hangings);

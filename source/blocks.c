@@ -467,6 +467,14 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		out[1].front_tile = out[0].front_tile;
 		return 2;
 	}
+	if (block == BLOCK_END_PORTAL_FRAME) {
+		out[0] = def->model[0];
+		if (!(links & 4u)) return 1;
+		out[1] = out[0];
+		set_box(&out[1], 4, 13, 4, 12, 16, 12);
+		out[1].tile[0] = out[1].tile[1] = out[1].tile[2] = ENDFRAME_EYE_TILE;
+		return 2;
+	}
 	if (block == BLOCK_CAKE) {
 		/* each slice eaten takes 2/16 off the west side, which shows the inside */
 		out[0] = def->model[0];
@@ -600,7 +608,7 @@ unsigned model_links(int block, int x, int y, int z)
 		/* bit 4 keeps the post under anything resting on the wall */
 		return (links ? links : 3u) | (block_at(x, y + 1, z) != BLOCK_AIR ? 16u : 0u);
 	}
-	if (block == BLOCK_CAKE || block == BLOCK_CAULDRON || block == BLOCK_FLOWER_POT || block == BLOCK_COCOA || block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST) return bdata_get(x, y, z);
+	if (block == BLOCK_CAKE || block == BLOCK_CAULDRON || block == BLOCK_FLOWER_POT || block == BLOCK_COCOA || block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST || block == BLOCK_END_PORTAL_FRAME) return bdata_get(x, y, z);
 	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST || block == BLOCK_TRAPPED_CHEST) return bdata_get(x, y, z);
 	if (block == BLOCK_FARMLAND) return bdata_get(x, y, z) > 0;
 	if (block == BLOCK_BED) return bdata_get(x, y, z);

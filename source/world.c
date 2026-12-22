@@ -248,6 +248,8 @@ void reset_block_edits(void)
 
 /* Stores a block change for this world cell, replacing any earlier change to the same cell. Returns 0 if the edit list is full or out of memory,
  * in which case the change must not be applied, so the saved world and the loaded world stay the same. */
+int block_edited(int x, int y, int z) { return find_block_edit(x, y, z) >= 0; }
+
 int record_block_edit(int x, int y, int z, BlockId block)
 {
 	BlockEdit *edit;

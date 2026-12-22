@@ -1,4 +1,5 @@
 #include "blockdata.h"
+#include "structures.h"
 #include "brewing.h"
 #include "blocks.h"
 #include "items.h"
@@ -129,6 +130,7 @@ TileEntity *tile_open(int x, int y, int z, int type)
 		if (tiles[i].used) continue;
 		memset(&tiles[i], 0, sizeof tiles[i]);
 		tiles[i].used = 1; tiles[i].type = (u8)type; tiles[i].x = x; tiles[i].z = z; tiles[i].y = (u8)y;
+		structure_loot_open(&tiles[i]);
 		return &tiles[i];
 	}
 	return NULL;
@@ -143,6 +145,8 @@ void tile_block_removed(int x, int y, int z)
 {
 	TileEntity *t = tile_find(x, y, z);
 	int i, slots;
+	/* a structure chest broken before anyone looked inside spills what it came with */
+	if (!t && structure_loot_waiting(x, y, z)) t = tile_open(x, y, z, TILE_CHEST);
 	if (!t) return;
 	slots = tile_slot_count(t->type);
 	for (i = 0; i < slots; ++i) {

@@ -64,9 +64,15 @@ static int farm_ticks(int block)
 void farm_register(int x, int y, int z)
 {
 	int i;
-	if (cell_count >= FARM_MAX) return;
 	for (i = 0; i < cell_count; ++i)
 		if (cells[i].x == x && cells[i].z == z && cells[i].y == y) return;
+	if (cell_count >= FARM_MAX) {
+		/* a generated crop far off gives up its place: it is registered again when its chunk is made again */
+		for (i = 0; i < cell_count; ++i)
+			if (!block_edited(cells[i].x, cells[i].y, cells[i].z) && !find_chunk(chunk_coordinate(cells[i].x), chunk_coordinate(cells[i].z))) break;
+		if (i == cell_count) return;
+		cells[i] = cells[--cell_count];
+	}
 	cells[cell_count].x = x; cells[cell_count].z = z; cells[cell_count].y = (u8)y;
 	++cell_count;
 }

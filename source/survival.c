@@ -3,6 +3,8 @@
 #include "trade.h"
 #include "relics.h"
 #include "carts.h"
+#include "structures.h"
+#include "village.h"
 #include "redstone.h"
 #include "lighting.h"
 #include <math.h>
@@ -135,6 +137,8 @@ void reset_survival_state(void)
 	arrows_reset();
 	boats_reset();
 	carts_reset();
+	structures_reset();
+	villages_reset();
 	relics_reset();
 	trade_reset();
 	progress_reset();

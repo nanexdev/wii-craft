@@ -13,7 +13,7 @@ void bdata_unpack(const u8 *data, u32 bytes);
 enum { TILE_CHEST = 1, TILE_FURNACE = 2, TILE_BREWING = 3, TILE_DISPENSER = 4, TILE_HOPPER = 5 };
 int tile_slot_count(int type);
 #define TILE_SLOTS 27
-#define TILE_MAX 128
+#define TILE_MAX 256
 typedef struct {
 	s32 x, z;
 	u8 y, type, used, spare;

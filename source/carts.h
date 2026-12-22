@@ -26,6 +26,8 @@ int carts_riding(void);
 void carts_dismount(void);
 void carts_leave(void);
 int carts_on(int x, int y, int z); /* whether a cart is in the cell */
+int carts_add_chest(f32 x, f32 y, f32 z, int shape, const ItemStack slots[27]);
+int carts_room(void);
 int carts_reading(int x, int y, int z); /* the comparator's reading of a container cart there */
 int carts_pack(CartRecord *out);
 void carts_unpack(const CartRecord *in, int count);

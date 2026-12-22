@@ -3,6 +3,7 @@
 #include "menu.h"
 #include "farming.h"
 #include "projectiles.h"
+#include "structures.h"
 #include "brewing.h"
 #include "effects.h"
 #include "survival.h"
@@ -199,6 +200,7 @@ static int proj_item(int kind)
 	case PROJ_PEARL: return ITEM_ENDER_PEARL;
 	case PROJ_XP_BOTTLE: return ITEM_EXPERIENCE_BOTTLE;
 	case PROJ_POTION: return ITEM_SPLASH_POTION;
+	case PROJ_EYE: return ITEM_ENDER_EYE;
 	default: return ITEM_FIRE_CHARGE;
 	}
 }
@@ -209,6 +211,25 @@ int projectile_use(int item)
 	int kind = item == ITEM_SNOWBALL ? PROJ_SNOWBALL : item == ITEM_EGG ? PROJ_EGG : item == ITEM_ENDER_PEARL ? PROJ_PEARL : item == ITEM_EXPERIENCE_BOTTLE ? PROJ_XP_BOTTLE : item == ITEM_SPLASH_POTION ? PROJ_POTION : -1;
 	f32 aim, x, y, z;
 	Projectile *p;
+	if (item == ITEM_ENDER_EYE) {
+		/* EntityEnderEye.moveTowards: up and twelve blocks on toward a stronghold that is farther than that */
+		f32 tx = 0.0f, ty = 0.0f, tz = 0.0f, dx, dz, dist;
+		p = projectile_throw(PROJECTILE_NO_SHOOTER, player_x, player_y - 0.12f, player_z, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+		if (!p) return 1;
+		structures_nearest_stronghold(player_x, player_z, &tx, &ty, &tz);
+		dx = tx - p->x;
+		dz = tz - p->z;
+		dist = sqrtf(dx * dx + dz * dz);
+		p->kind = PROJ_EYE;
+		p->ax = dist > 12.0f ? p->x + dx / dist * 12.0f : tx;
+		p->az = dist > 12.0f ? p->z + dz / dist * 12.0f : tz;
+		p->ay = dist > 12.0f ? p->y + 8.0f : ty;
+		p->potion = proj_rand() < 0.8f; /* four in five come down again */
+		sound_play_bow(0.4f / (proj_rand() * 0.4f + 0.8f));
+		hand_swing();
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
 	if (kind < 0 || (kind == PROJ_PEARL && !survival_active)) return 0;
 	aim = kind == PROJ_XP_BOTTLE || kind == PROJ_POTION ? pitch + PROJ_XP_LIFT : pitch;
 	x = player_x - cosf(yaw) * 0.16f;
@@ -684,6 +705,33 @@ static void proj_step(Projectile *p, f32 s)
 	p->z = b[2];
 }
 
+/* EntityEnderEye.onUpdate: it closes on the point, rising or sinking to its height, and after four seconds drops or shatters. */
+static void eye_step(Projectile *p, f32 s)
+{
+	f32 dx = p->ax - p->x, dz = p->az - p->z, dist = sqrtf(dx * dx + dz * dz), speed = sqrtf(p->vx * p->vx + p->vz * p->vz);
+	p->x += p->vx * s;
+	p->y += p->vy * s;
+	p->z += p->vz * s;
+	speed += (dist - speed) * 0.0025f * s;
+	if (dist < 1.0f) {
+		speed *= 0.8f;
+		p->vy *= 0.8f;
+	}
+	if (dist > 0.001f) {
+		p->vx = dx / dist * speed;
+		p->vz = dz / dist * speed;
+	}
+	p->vy += ((p->y < p->ay ? 1.0f : -1.0f) - p->vy) * 0.015f * s;
+	p->age += s;
+	/* the purple trail of the portal particle */
+	if (proj_rand() < s)
+		spawn_spark(p->x - p->vx * 0.25f + proj_rand() * 0.6f - 0.3f, p->y - p->vy * 0.25f - 0.5f, p->z - p->vz * 0.25f + proj_rand() * 0.6f - 0.3f, p->vx, p->vy, p->vz, 0x9020c0);
+	if (p->age <= 80.0f) return;
+	if (p->potion) spawn_entity_item(p->x, p->y, p->z, ITEM_ENDER_EYE, 1);
+	else proj_burst(p);
+	p->active = 0;
+}
+
 void projectiles_update(f32 ticks)
 {
 	int i;
@@ -695,6 +743,10 @@ void projectiles_update(f32 ticks)
 			f32 s = left < 1.0f ? left : 1.0f;
 			int wet = is_fluid(block_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)));
 			left -= s;
+			if (p->kind == PROJ_EYE) {
+				eye_step(p, s);
+				continue;
+			}
 			p->age += s;
 			proj_step(p, s);
 			if (!p->active) break;

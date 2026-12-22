@@ -288,6 +288,9 @@ def main():
 		tiles.append(load_tile(texture_dir, name))
 	# Tile 401: the dragon egg.
 	tiles.append(load_tile(texture_dir, "dragon_egg.png"))
+	# Tiles 402 and up: the end portal and its frame.
+	for name in ("endframe_top.png", "endframe_side.png", "endframe_eye.png", "end_portal.png"):
+		tiles.append(load_tile(texture_dir, name))
 	if len(tiles) > TILE_COLUMNS * TILE_ROWS:
 		raise SystemExit(f"{len(tiles)} tiles do not fit a {TILE_COLUMNS}x{TILE_ROWS} grid")
 

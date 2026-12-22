@@ -30,6 +30,7 @@ int chunk_tree_neighbourhood_ready(WorldChunk *chunk);
 void mark_seams_dirty(int chunk_x, int chunk_z);
 void mark_all_loaded_dirty(void);
 void mark_chunk_slices(WorldChunk *chunk, u32 slice_bits, int defer);
+int block_edited(int x, int y, int z); /* whether the player or a structure has set this cell */
 int record_block_edit(int x, int y, int z, BlockId block);
 void rebuild_block_edit_index(void);
 int first_chunk_edit(int chunk_x, int chunk_z);

@@ -1,3 +1,4 @@
+#include "structures.h"
 #include "books.h"
 #include "progress.h"
 #include "trade.h"
@@ -582,6 +583,13 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			if (carts_place(item)) return;
 			if (relics_use_item(pressed)) return;
 			if (books_use(pressed)) return;
+			if (item == ITEM_ENDER_EYE && target_valid && block_at(target_x, target_y, target_z) == BLOCK_END_PORTAL_FRAME) {
+				if ((pressed & IN_PLACE) && structures_place_eye(target_x, target_y, target_z)) {
+					hand_swing();
+					if (survival_active) consume_hand_item();
+				}
+				return;
+			}
 			if (projectile_use(item)) return;
 			if (item == ITEM_FISHING_ROD) {
 				fishing_use();
@@ -716,6 +724,11 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			/* a used anvil item carries its damage back into the world */
 			if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) { bdata_set(place_x, place_y, place_z, inventory[hotbar_selection].wear); mark_neighbourhood_dirty(place_x, place_z); }
 			if (block == BLOCK_FURNACE || block == BLOCK_CHEST) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
+			if (block == BLOCK_END_PORTAL_FRAME) {
+				/* it faces whoever set it down */
+				int face = facing_to_player();
+				bdata_set(place_x, place_y, place_z, (u8)(face == 2 ? 3 : face == 3 ? 2 : face == 4 ? 0 : 1));
+			}
 			if (farm_is_grower(block)) { bdata_set(place_x, place_y, place_z, 0); farm_register(place_x, place_y, place_z); }
 			if (is_leaf_block(block)) bdata_set(place_x, place_y, place_z, 1); /* leaves set down by hand never decay */
 			sound_play_place(block);

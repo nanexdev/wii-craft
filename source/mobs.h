@@ -167,7 +167,7 @@ typedef struct {
 extern Mob mobs[MOB_MAX];
 
 /* what owns the path of a mob (Mob.follow), past the food (1), parent (2) and mate (3) of the passive animals */
-enum { MOB_GOAL_OWNER = 4, MOB_GOAL_PREY, MOB_GOAL_FISH, MOB_GOAL_BUCK, MOB_GOAL_SHY, MOB_GOAL_BOLT, MOB_GOAL_LEAD };
+enum { MOB_GOAL_OWNER = 4, MOB_GOAL_PREY, MOB_GOAL_FISH, MOB_GOAL_BUCK, MOB_GOAL_SHY, MOB_GOAL_BOLT, MOB_GOAL_LEAD, MOB_GOAL_HOME, MOB_GOAL_MATE };
 
 int mobs_load_textures(void);
 void mobs_reset(void);
@@ -188,6 +188,7 @@ enum { HORSE_HORSE, HORSE_DONKEY, HORSE_MULE, HORSE_ZOMBIE, HORSE_SKELETON };
 #define PACK_MAX 32
 enum { LEASH_NONE, LEASH_PLAYER, LEASH_POST };
 void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z);
+int mobs_spawn_villager(f32 x, f32 y, f32 z, int profession); /* 0 when every mob slot is taken */
 /* A newborn of the kind, as a chick from a thrown egg. */
 void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z);
 f32 mobs_head_height(u8 kind);

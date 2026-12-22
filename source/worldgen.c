@@ -1,4 +1,5 @@
 #include "genlayer.h"
+#include "structures.h"
 #include "worldgen.h"
 #include "blocks.h"
 #include "caves.h"
@@ -1940,7 +1941,6 @@ static int cactus_side_free(const int heights[RING_SIDE][RING_SIDE], int rx, int
 }
 
 /* Vanilla heightmaps sit 15 above ours, so reed Y draws use the vanilla range and shift back by this offset. */
-#define VANILLA_Y_OFFSET 15
 
 /* Heightmap as 1.7.10 reports it: the column top plus one, or the water surface when the column is lower. */
 static int column_heightmap(int top)
@@ -2228,7 +2228,7 @@ static void place_plant_row(WorldChunk *chunk, const u8 biomes[CHUNK_SIZE][CHUNK
 }
 
 /*
- * Decorate steps: eight lake sub-steps (water then lava, one per source chunk in the 2x2) first, then one per ore spec, three water bed steps (sand, clay, gravel), nine ice sub-steps and nine tree sub-steps (one per source chunk in the 3x3, trees then big mushrooms), one reed step, one mushroom step, one plant row per local x, then block edits.
+ * Decorate steps: eight lake sub-steps (water then lava, one per source chunk in the 2x2) first, then one per ore spec, three water bed steps (sand, clay, gravel), nine ice sub-steps and nine tree sub-steps (one per source chunk in the 3x3, trees then big mushrooms), one reed step, one mushroom step, one plant row per local x, the structure steps, then block edits.
  * Ore and plant steps write only inside their own chunk. Tree steps write only the owner's cells, from trees and big mushrooms rooted in any source chunk.
  */
 #define DECORATE_LAKE_STEPS (2 * LAKE_SOURCE_COUNT)
@@ -2243,7 +2243,8 @@ static void place_plant_row(WorldChunk *chunk, const u8 biomes[CHUNK_SIZE][CHUNK
 #define DECORATE_REED_STEP (DECORATE_TREE_STEP + DECORATE_TREE_STEPS)
 #define DECORATE_MUSHROOM_STEP (DECORATE_REED_STEP + 1)
 #define DECORATE_PLANT_STEP (DECORATE_MUSHROOM_STEP + 1)
-#define DECORATE_EDIT_STEP (DECORATE_PLANT_STEP + CHUNK_SIZE)
+#define DECORATE_STRUCTURE_STEP (DECORATE_PLANT_STEP + CHUNK_SIZE)
+#define DECORATE_EDIT_STEP (DECORATE_STRUCTURE_STEP + STRUCTURE_STEPS)
 #define DECORATE_STEP_COUNT (DECORATE_EDIT_STEP + 1)
 
 /* Runs one decorate step. Returns 1 while steps remain. */
@@ -2267,8 +2268,10 @@ int decorate_chunk_step(WorldChunk *chunk)
 		place_reed_step(chunk);
 	} else if (step == DECORATE_MUSHROOM_STEP) {
 		place_mushroom_step(chunk);
-	} else if (step < DECORATE_EDIT_STEP) {
+	} else if (step < DECORATE_STRUCTURE_STEP) {
 		place_plant_row(chunk, chunk->biome, chunk->tops, chunk->heights, step - DECORATE_PLANT_STEP);
+	} else if (step < DECORATE_EDIT_STEP) {
+		structure_step(chunk, step - DECORATE_STRUCTURE_STEP);
 	} else {
 		apply_block_edits(chunk);
 	}
@@ -2282,7 +2285,7 @@ int decorate_chunk_step(WorldChunk *chunk)
  * chunk. Once more of the ring exists the nine tree sources run again. Tree shapes read only intents, and flush writes over air and
  * leaves only, so the replay adds what was missing and leaves the rest. Block edits go on top again. Light is not rebuilt.
  */
-#define RETREE_STEP_COUNT 10
+#define RETREE_STEP_COUNT 11
 
 /* Runs one replay step. Returns 1 while steps remain. */
 int retree_chunk_step(WorldChunk *chunk)
@@ -2295,6 +2298,7 @@ int retree_chunk_step(WorldChunk *chunk)
 		tree_changed_border = 0;
 	}
 	if (step < 9) place_tree_source(chunk, step);
+	else if (step == 9) structure_surface_replay(chunk);
 	else apply_block_edits(chunk);
 	chunk->retree_cursor = step + 1;
 	return step + 1 < RETREE_STEP_COUNT;

@@ -1,3 +1,5 @@
+#include "structures.h"
+#include "village.h"
 #include "progress.h"
 #include "player_view.h"
 #include "trade.h"
@@ -128,6 +130,8 @@ static void update_behind_death_screen(void)
 	player_view_update(simulation_ticks_per_frame);
 	progress_update(simulation_ticks_per_frame);
 	spawner_update(simulation_ticks_per_frame);
+	structures_update();
+	villages_update(simulation_ticks_per_frame);
 	effects_update(simulation_ticks_per_frame);
 	chest_lid_update(simulation_ticks_per_frame / 20.0f);
 	tile_update(simulation_ticks_per_frame);
@@ -259,6 +263,8 @@ int main(void)
 		player_view_update(simulation_ticks_per_frame);
 		progress_update(simulation_ticks_per_frame);
 		spawner_update(simulation_ticks_per_frame);
+		structures_update();
+		villages_update(simulation_ticks_per_frame);
 		update_view_fov();
 		update_sleep(simulation_ticks_per_frame);
 		update_survival(simulation_ticks_per_frame / 20.0f);
