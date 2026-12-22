@@ -993,7 +993,7 @@ typedef struct {
 } SectionHeader;
 
 /* Section ids. A chest or other block entity adds its own id here with its own payload. */
-enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5 };
+enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6 };
 
 /* Button edges and held bits, plus movement and look rates in -1..1. */
 typedef struct {

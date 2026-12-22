@@ -1,3 +1,4 @@
+#include "boats.h"
 #include "spawn.h"
 #include "fishing.h"
 #include "survival.h"
@@ -108,6 +109,7 @@ void reset_survival_state(void)
 	memset(entities, 0, sizeof(entities));
 	mobs_reset();
 	arrows_reset();
+	boats_reset();
 	projectiles_reset();
 	fishing_reset();
 	blast_reset();
@@ -127,6 +129,7 @@ static void kill_player(void)
 	inventory_open = 0;
 	effects_clear();
 	fishing_reset();
+	boats_leave();
 	bow_cancel();
 	health = 0.0f;
 	break_progress = 0.0f;

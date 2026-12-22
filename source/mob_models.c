@@ -1,4 +1,6 @@
 #include <math.h>
+#include "boats.h"
+#include "mob_models.h"
 #include "arrows.h"
 #include "flat_item.h"
 #include "items.h"
@@ -500,7 +502,7 @@ static const char *const mob_texture_files[MOB_TEXTURE_COUNT] = {
 static const int face_shade[6] = { 0, 1, 2, 2, 3, 3 };
 
 /* Vanilla ModelBox quad corners, corner index is x + 2y + 4z with the high bit at the max side. Faces: top (min y), bottom (max y), front (min z), back (max z), right (min x), left (max x). */
-static const u8 face_corners[6][4] = {
+const u8 model_box_corners[6][4] = {
 	{ 5, 4, 0, 1 }, { 3, 2, 6, 7 }, { 1, 0, 2, 3 }, { 4, 5, 7, 6 }, { 0, 4, 6, 2 }, { 5, 1, 3, 7 }
 };
 
@@ -522,7 +524,7 @@ int mobs_load_textures(void)
 		GX_InitTexObjFilterMode(&mob_tex[i], GX_NEAR, GX_NEAR);
 		GX_InitTexObjWrapMode(&mob_tex[i], GX_CLAMP, GX_CLAMP);
 	}
-	return arrows_load_textures();
+	return arrows_load_textures() && boats_load_textures();
 }
 
 /* Vertex format and TEV setup for lit, textured mob boxes. */
@@ -787,9 +789,8 @@ static void rotate_xyz(f32 v[3], const f32 rot[3])
 }
 
 /* UV per face vertex, same rectangles and vertex order as the vanilla ModelBox and TexturedQuad. */
-static void part_face_uv(const MobPart *p, int face, f32 tex_w, f32 tex_h, f32 uv[4][2])
+void model_box_uv(f32 u, f32 v, f32 w, f32 h, f32 d, int face, f32 tex_w, f32 tex_h, f32 uv[4][2])
 {
-	f32 u = p->uv[0], v = p->uv[1], w = p->size[0], h = p->size[1], d = p->size[2];
 	f32 u1, v1, u2, v2;
 	switch (face) {
 	case 0: u1 = u + d; v1 = v; u2 = u + d + w; v2 = v + d; break;
@@ -803,6 +804,11 @@ static void part_face_uv(const MobPart *p, int face, f32 tex_w, f32 tex_h, f32 u
 	uv[1][0] = u1 / tex_w; uv[1][1] = v1 / tex_h;
 	uv[2][0] = u1 / tex_w; uv[2][1] = v2 / tex_h;
 	uv[3][0] = u2 / tex_w; uv[3][1] = v2 / tex_h;
+}
+
+static void part_face_uv(const MobPart *p, int face, f32 tex_w, f32 tex_h, f32 uv[4][2])
+{
+	model_box_uv(p->uv[0], p->uv[1], p->size[0], p->size[1], p->size[2], face, tex_w, tex_h, uv);
 }
 
 /* Emits the six faces of one box, rotated and placed in the world. */
@@ -897,7 +903,7 @@ static void emit_part(const Mob *m, const MobModel *model, const MobPart *p, f32
 		f32 uv[4][2];
 		part_face_uv(p, face, model->tex_w ? (f32)model->tex_w : 64.0f, (f32)model->tex_h, uv);
 		for (i = 0; i < 4; ++i) {
-			int corner = face_corners[face][i];
+			int corner = model_box_corners[face][i];
 			GX_Position3f32(world[corner][0], world[corner][1], world[corner][2]);
 			GX_Color4u8(colours[face].r, colours[face].g, colours[face].b, colours[face].a);
 			GX_TexCoord2f32(uv[i][0], uv[i][1]);

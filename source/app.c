@@ -1,3 +1,4 @@
+#include "boats.h"
 #include "spawn.h"
 #include "container.h"
 #include "app.h"
@@ -125,6 +126,7 @@ void draw_world_view(void)
 	if (option_on[OPT_BREAK_OVERLAY]) draw_break_overlay();
 	draw_entities();
 	arrows_draw();
+	boats_draw();
 	projectiles_draw();
 	fishing_draw();
 	draw_particles();
@@ -187,6 +189,7 @@ int main(void)
 		}
 		update_player(&input);
 		spawn_settle();
+		boats_update(input.forward, input.strafe, simulation_ticks_per_frame);
 		update_view_fov();
 		update_survival(simulation_ticks_per_frame / 20.0f);
 		effects_update(simulation_ticks_per_frame);
@@ -209,7 +212,16 @@ int main(void)
 				hand_swing();
 			}
 			interact_with_target(input.pressed & ~IN_DESTROY, input.held & ~IN_DESTROY, simulation_ticks_per_frame / 20.0f);
+		} else if (!inventory_open && ((input.pressed | input.held) & IN_DESTROY) && boats_in_view()) {
+			if (input.pressed & IN_DESTROY) {
+				boats_attack_view();
+				hand_swing();
+			}
+			interact_with_target(input.pressed & ~IN_DESTROY, input.held & ~IN_DESTROY, simulation_ticks_per_frame / 20.0f);
 		} else if (!inventory_open && (input.pressed & IN_PLACE) && mobs_use_view()) {
+			hand_swing();
+			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
+		} else if (!inventory_open && (input.pressed & IN_PLACE) && boats_use_view()) {
 			hand_swing();
 			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else {

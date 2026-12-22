@@ -1,4 +1,5 @@
 #include "arrows.h"
+#include "boats.h"
 #include "spawn.h"
 #include "fishing.h"
 #include "projectiles.h"
@@ -433,6 +434,10 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			return;
 		}
 		if (!(target_valid && is_usable(block_at(target_x, target_y, target_z)))) {
+			if (item == ITEM_BOAT) {
+				boats_place();
+				return;
+			}
 			if (projectile_use(item)) return;
 			if (item == ITEM_FISHING_ROD) {
 				fishing_use();
@@ -688,6 +693,7 @@ int bed_set, bed_x, bed_y, bed_z;
 /* Puts the player at a feet position, as an ender pearl does: the fall so far is forgotten. */
 void player_teleport(f32 x, f32 feet, f32 z)
 {
+	boats_leave();
 	player_x = x;
 	player_y = feet + PLAYER_EYE_HEIGHT;
 	player_z = z;
@@ -785,6 +791,7 @@ void player_push(f32 vx, f32 vy, f32 vz)
 /* A player put down somewhere new carries nothing over: no motion, no fire, no fall. */
 void player_reset_motion(void)
 {
+	boats_leave();
 	h_vel_x = h_vel_z = 0.0f;
 	kick_x = kick_z = 0.0f;
 	velocity_y = 0.0f;
@@ -964,6 +971,21 @@ void update_player(const InputState *in)
 			if (player_burn_ticks < 0.0f) player_burn_ticks = 0.0f;
 			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) hurt_player_raw(1.0f);
 		}
+	}
+	/* Aboard a boat the body does not move itself: boats_update carries it. Sneaking steps out. */
+	if (boats_riding()) {
+		if (in->pressed & IN_CLIMB_DOWN) boats_dismount();
+		if (in->pressed & IN_CYCLE) {
+			hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
+			selected_block = hand_block();
+		}
+		velocity_y = 0.0f;
+		h_vel_x = h_vel_z = kick_x = kick_z = 0.0f;
+		on_ground = 1;
+		fall_peak = player_y;
+		sprinting = 0;
+		update_view_bob(0.0f);
+		return;
 	}
 	/* Track the highest point since leaving the ground for fall damage. Water and lava reset it, so swimming never hurts. */
 	if (on_ground || velocity_y > 0.0f || player_flying || swimming) fall_peak = player_y;

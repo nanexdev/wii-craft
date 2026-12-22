@@ -1,3 +1,4 @@
+#include "boats.h"
 #include "save.h"
 #include "spawn.h"
 #include "blockdata.h"
@@ -194,6 +195,8 @@ static ItemStack pending_armor[4];
 static int pending_has_armor;
 static s32 pending_bed[4];
 static int pending_has_bed;
+static f32 pending_boats[BOAT_MAX][4];
+static int pending_boat_count;
 
 static u8 *read_blob(FILE *file, u32 bytes)
 {
@@ -209,6 +212,7 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 	pending_bdata = pending_tiles = NULL;
 	pending_has_armor = 0;
 	pending_has_bed = 0;
+	pending_boat_count = 0;
 	while (fread(&header, sizeof(header), 1, file) == 1) {
 		if (header.id == SECTION_PLAYER && header.bytes == sizeof(*player)) {
 			if (fread(player, sizeof(*player), 1, file) != 1) return;
@@ -224,6 +228,9 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 		} else if (header.id == SECTION_BED && header.bytes == sizeof pending_bed) {
 			if (fread(pending_bed, sizeof pending_bed, 1, file) != 1) return;
 			pending_has_bed = 1;
+		} else if (header.id == SECTION_BOATS && header.bytes <= sizeof pending_boats && header.bytes % sizeof pending_boats[0] == 0) {
+			if (fread(pending_boats, 1, header.bytes, file) != header.bytes) return;
+			pending_boat_count = (int)(header.bytes / sizeof pending_boats[0]);
 		} else if (header.id == SECTION_ARMOR && header.bytes == sizeof pending_armor) {
 			if (fread(pending_armor, sizeof pending_armor, 1, file) != 1) return;
 			pending_has_armor = 1;
@@ -265,6 +272,11 @@ int save_world(void)
 	if (ok) {
 		s32 bed[4] = { bed_set, bed_x, bed_y, bed_z };
 		ok = write_section(file, SECTION_BED, bed, sizeof bed);
+	}
+	if (ok) {
+		f32 boats[BOAT_MAX][4];
+		int count = boats_pack(boats);
+		if (count) ok = write_section(file, SECTION_BOATS, boats, (u32)count * sizeof boats[0]);
 	}
 	if (ok) {
 		u32 bytes = 0;
@@ -331,6 +343,7 @@ int load_world(u32 seed)
 	}
 	bed_set = pending_has_bed ? pending_bed[0] : 0;
 	bed_x = pending_bed[1]; bed_y = pending_bed[2]; bed_z = pending_bed[3];
+	boats_unpack((const f32 (*)[4])pending_boats, pending_boat_count);
 	if (pending_bdata) bdata_unpack(pending_bdata, pending_bdata_bytes);
 	if (pending_tiles) {
 		tile_unpack(pending_tiles, pending_tiles_bytes);
