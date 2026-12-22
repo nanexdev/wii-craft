@@ -301,7 +301,7 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 								}
 								if (block != BLOCK_TNT) {
 									/* Explosion.doExplosionB: each lost block drops with a chance of one in the power */
-									if (survival_active && proj_rand() * power < 1.0f && !farm_is_crop(block)) {
+									if (survival_active && proj_rand() * power < 1.0f && !farm_is_crop(block) && block != BLOCK_SNOW_LAYER) {
 										int count, drop = block_natural_drop(block, &count);
 										if (drop != BLOCK_AIR && count > 0) spawn_entity_item(bx + 0.5f, by + 0.3f, bz + 0.5f, drop, count);
 									}

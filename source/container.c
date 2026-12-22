@@ -360,7 +360,8 @@ static void slot_click(int index, int button)
 			achievement_smelted(st->item);
 			furnace_xp(n, st->count);
 		}
-		if (container_kind == UI_BREWING && st->item == ITEM_POTION) achievement_unlock(ACH_POTION);
+		/* a brewed bottle out of the stand; a plain water bottle does not count */
+		if (container_kind == UI_BREWING && s->area == A_STORE && st->item == ITEM_POTION && st->wear) achievement_unlock(ACH_POTION);
 		st->count = (u8)(st->count - n);
 		if (!st->count) clear_stack(st);
 	} else if (accepts(s, held_stack.item)) {
@@ -462,10 +463,10 @@ static void quick_move(int index)
 			(container_kind == UI_ENCHANT && ench_table_level(st->item, 2, 0)))) move_stack(st, 1u << A_STORE);
 		if (st->count) move_stack(st, s->area == A_MAIN ? 1u << A_HOTBAR : 1u << A_MAIN);
 	} else {
-		int before = st->count, taken = st->item;
+		int before = st->count, taken = st->item, brewed = st->wear;
 		move_stack(st, inv);
 		if (s->type == UT_OUT_FURNACE && st->count != before) achievement_smelted(taken);
-		if (container_kind == UI_BREWING && taken == ITEM_POTION) achievement_unlock(ACH_POTION);
+		if (container_kind == UI_BREWING && s->area == A_STORE && taken == ITEM_POTION && brewed) achievement_unlock(ACH_POTION);
 		if (s->type == UT_OUT_FURNACE) furnace_xp(before - st->count, before);
 		if (s->type == UT_GRID) craft_refresh();
 	}

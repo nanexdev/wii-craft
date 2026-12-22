@@ -702,7 +702,7 @@ int block_natural_drop(int block, int *count)
 	case BLOCK_BED: return ITEM_BED;
 	case BLOCK_GRAVEL: return r < 0.1f ? ITEM_FLINT : BLOCK_GRAVEL;
 	case BLOCK_TALL_GRASS: case BLOCK_FERN: return r < 0.125f ? ITEM_WHEAT_SEEDS : BLOCK_AIR;
-	case BLOCK_DEAD_BUSH: *count = (int)(r * 3.0f); return *count ? ITEM_STICK : BLOCK_AIR;
+	case BLOCK_DEAD_BUSH: return BLOCK_AIR; /* sticks came after 1.7.10 */
 	case BLOCK_ICE: case BLOCK_PACKED_ICE: case BLOCK_MOB_SPAWNER: return BLOCK_AIR;
 	/* oak and dark oak leaves also give an apple one time in two hundred */
 	case BLOCK_LEAVES: return r < 0.05f ? BLOCK_OAK_SAPLING : r < 0.055f ? ITEM_APPLE : BLOCK_AIR;
@@ -964,6 +964,18 @@ static void set_entity_drag(f32 dt)
 	entity_drag.air = powf(0.98f, dt);
 }
 
+/* A cactus destroys a dropped item that touches it; its box stops a pixel short of the cell, so touching is standing against it. */
+static int entity_on_cactus(const Entity *e, f32 hw, f32 h)
+{
+	f32 reach = hw + 0.02f - 0.0625f;
+	int x, y, z;
+	for (x = floor_to_int(e->x - reach); x <= floor_to_int(e->x + reach); ++x)
+		for (y = floor_to_int(e->y - 0.02f); y <= floor_to_int(e->y + h); ++y)
+			for (z = floor_to_int(e->z - reach); z <= floor_to_int(e->z + reach); ++z)
+				if (block_at(x, y, z) == BLOCK_CACTUS) return 1;
+	return 0;
+}
+
 /* One tick of EntityItem.onUpdate or EntityXPOrb.onUpdate, dt ticks long: gravity, a pull toward the player for orbs, movement against solid blocks, then drag. Lava throws the entity up and burns it. */
 static void step_entity(Entity *e, f32 dt, f32 target_y)
 {
@@ -982,6 +994,10 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 		spawn_smoke(e->x, e->y + 0.1f, e->z, 0.0f, 0.0f, 0.0f, 1.0f);
 		sound_play_fizz();
 		e->active = 0; /* fire deals 1 a tick to a 5 health item: gone in a quarter second, which is not worth a burning state here */
+		return;
+	}
+	if (!is_xp && entity_on_cactus(e, hw, h)) {
+		e->active = 0;
 		return;
 	}
 	if (entity_blocked(e->x, e->y, e->z, hw, h)) e->y += 0.1f * dt; /* EntityXPOrb and EntityItem push themselves out of a block they are inside */

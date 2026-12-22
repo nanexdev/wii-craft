@@ -104,6 +104,17 @@ static void cell_add(DecayCell *list, int *count, int max, int x, int y, int z)
 	++*count;
 }
 
+/* A leaf waiting for its check carries data 2, so no list search is needed. */
+static void queue_leaf(int x, int y, int z)
+{
+	if (y < 0 || y >= CHUNK_HEIGHT || leaf_count >= DECAY_MAX || !is_leaf_block(block_at(x, y, z)) || bdata_get(x, y, z)) return;
+	bdata_set(x, y, z, 2);
+	leaves[leaf_count].x = x;
+	leaves[leaf_count].z = z;
+	leaves[leaf_count].y = (u8)y;
+	++leaf_count;
+}
+
 /* BlockLog.breakBlock: the leaves within four blocks of a log that went are checked on their next random ticks. Leaves the player put down (data 1) stay. */
 static void check_leaves_around(int x, int y, int z)
 {
@@ -111,14 +122,7 @@ static void check_leaves_around(int x, int y, int z)
 	for (dx = -4; dx <= 4; ++dx)
 		for (dy = -4; dy <= 4; ++dy)
 			for (dz = -4; dz <= 4; ++dz)
-				/* data 2 marks a leaf already waiting, so no list search is needed */
-				if (leaf_count < DECAY_MAX && is_leaf_block(block_at(x + dx, y + dy, z + dz)) && !bdata_get(x + dx, y + dy, z + dz)) {
-					bdata_set(x + dx, y + dy, z + dz, 2);
-					leaves[leaf_count].x = x + dx;
-					leaves[leaf_count].z = z + dz;
-					leaves[leaf_count].y = (u8)(y + dy);
-					++leaf_count;
-				}
+				queue_leaf(x + dx, y + dy, z + dz);
 }
 
 void blockticks_changed(int x, int y, int z, int old, int block)
@@ -126,7 +130,16 @@ void blockticks_changed(int x, int y, int z, int old, int block)
 	fall_later(x, y, z);
 	fall_later(x, y + 1, z);
 	if (is_log_block(old) && !is_log_block(block)) check_leaves_around(x, y, z);
-	if (is_leaf_block(old) && !is_leaf_block(block)) bdata_set(x, y, z, 0);
+	if (is_leaf_block(old) && !is_leaf_block(block)) {
+		/* BlockLeaves.breakBlock: a leaf that goes has its neighbours checked too */
+		int dx, dy, dz;
+		bdata_set(x, y, z, 0);
+		for (dx = -1; dx <= 1; ++dx)
+			for (dy = -1; dy <= 1; ++dy)
+				for (dz = -1; dz <= 1; ++dz) queue_leaf(x + dx, y + dy, z + dz);
+	}
+	/* grass with a solid block put on it turns to dirt on its next tick */
+	if (is_opaque(block) && block_at(x, y - 1, z) == BLOCK_GRASS) cell_add(grass, &grass_count, GRASS_MAX, x, y - 1, z);
 	if (block == BLOCK_DIRT) cell_add(grass, &grass_count, GRASS_MAX, x, y, z);
 	else if (!is_opaque(block) && block_at(x, y - 1, z) == BLOCK_DIRT) cell_add(grass, &grass_count, GRASS_MAX, x, y - 1, z);
 }
@@ -174,16 +187,22 @@ static void land(FallingBlock *f, int y)
 	if (anvil && drop > 1.0f) {
 		/* EntityFallingBlock.fall: two damage for each block past the first, up to 40, and the anvil may lose a stage */
 		f32 damage = fminf(ceilf(drop - 1.0f) * 2.0f, 40.0f), feet = player_y - PLAYER_EYE_HEIGHT;
-		if (fabsf(player_x - (f->x + 0.5f)) < 0.8f && fabsf(player_z - (f->z + 0.5f)) < 0.8f && feet < y + 1.0f && feet + PLAYER_HEIGHT > y - 1.0f) hurt_player(damage);
+		if (fabsf(player_x - (f->x + 0.5f)) < 0.8f && fabsf(player_z - (f->z + 0.5f)) < 0.8f && feet < y + 1.0f && feet + PLAYER_HEIGHT > y - 1.0f) {
+			/* a helmet takes a quarter of a falling anvil and wears for it */
+			f32 mine = damage;
+			if (survival_active && armor[0].count) {
+				armor_damage(0, (int)(damage * 4.0f) + rnd_int((int)(damage * 2.0f) + 1));
+				mine *= 0.75f;
+			}
+			hurt_player(mine);
+		}
 		mobs_hurt_cell(f->x, y, f->z, damage);
-		if ((f32)rnd_int(100) < 5.0f + drop * 5.0f) ++data;
+		/* 5 in 100, and 5 more for each block past the first */
+		if ((f32)rnd_int(100) < 5.0f + ceilf(drop - 1.0f) * 5.0f) ++data;
 	}
-	if (data > 2 && anvil) {
-		sound_play_item_break();
-		return;
-	}
-	/* anything short of a full block under it (a slab, farmland) leaves no room: it drops */
-	if (y >= CHUNK_HEIGHT || !can_replace(here) || (is_model(below) && block_def(below)->height < 1.0f)) {
+	if (data > 2 && anvil) return; /* worn through on landing: gone, with no sound or item */
+	/* a torch, a flower or anything short of a full block under it (a slab, farmland) leaves no room: it drops */
+	if (y >= CHUNK_HEIGHT || !can_replace(here) || !(block_def(below)->flags & BF_SOLID) || (is_model(below) && block_def(below)->height < 1.0f)) {
 		if (survival_active) spawn_entity_item(f->x + 0.5f, y + 0.3f, f->z + 0.5f, anvil ? BLOCK_ANVIL : f->block, 1);
 		return;
 	}
@@ -296,8 +315,14 @@ void blockticks_update(f32 ticks)
 		int i = rnd_int(grass_count), x = grass[i].x, y = grass[i].y, z = grass[i].z;
 		grass_owed -= 1.0f;
 		if (!loaded(x, z)) continue;
-		if (block_at(x, y, z) != BLOCK_DIRT || is_opaque(block_at(x, y + 1, z))) grass[i] = grass[--grass_count];
-		else grass_tick(x, y, z);
+		{
+			int here = block_at(x, y, z), above = block_at(x, y + 1, z);
+			if (here == BLOCK_DIRT && !is_opaque(above) && !is_fluid(above)) grass_tick(x, y, z);
+			else {
+				grass[i] = grass[--grass_count];
+				if (here == BLOCK_GRASS && is_opaque(above)) set_block(x, y, z, BLOCK_DIRT);
+			}
+		}
 	}
 }
 

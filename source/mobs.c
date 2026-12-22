@@ -2930,7 +2930,7 @@ int mobs_monster_near(int x, int y, int z)
 	int i;
 	for (i = 0; i < MOB_MAX; ++i) {
 		const Mob *m = &mobs[i];
-		if (m->active && !m->dying && mob_is_monster(m->kind) && fabsf(m->x - (x + 0.5f)) <= 8.0f && fabsf(m->y - (f32)y) <= 5.0f && fabsf(m->z - (z + 0.5f)) <= 8.0f) return 1;
+		if (m->active && !m->dying && mob_is_monster(m->kind) && m->kind != MOB_SLIME && m->kind != MOB_MAGMA_CUBE && fabsf(m->x - (x + 0.5f)) <= 8.0f && fabsf(m->y - (f32)y) <= 5.0f && fabsf(m->z - (z + 0.5f)) <= 8.0f) return 1;
 	}
 	return 0;
 }

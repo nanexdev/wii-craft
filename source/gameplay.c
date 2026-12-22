@@ -287,7 +287,7 @@ static void use_bed(int x, int y, int z)
 		show_status("You can only sleep at night");
 		return;
 	}
-	if (survival_active && mobs_monster_near(x, y, z)) {
+	if (mobs_monster_near(x, y, z)) {
 		show_status("You may not rest now, there are monsters nearby");
 		return;
 	}
@@ -807,15 +807,18 @@ int hurt_player_raw(f32 amount)
 	amount = ench_protect(amount, kind);
 	if (amount <= 0.0f) return 0;
 	full = amount;
-	if (absorption > 0.0f && hurt_invuln <= 10.0f) {
+	if (hurt_invuln > 10.0f) {
+		if (amount <= hurt_last) return 0;
+		amount -= hurt_last;
+		hurt_last = full;
+	}
+	if (absorption > 0.0f) {
 		f32 taken = fminf(absorption, amount);
 		absorption -= taken;
 		amount -= taken;
 	}
 	if (hurt_invuln > 10.0f) {
-		if (amount <= hurt_last) return 0;
-		health -= amount - hurt_last;
-		hurt_last = amount;
+		health -= amount;
 		sound_play_player_hurt();
 	} else {
 		hurt_last = full;
@@ -946,7 +949,6 @@ f32 difficulty_scaled_damage(f32 amount)
 }
 
 static u32 last_jump_frame, last_forward_tap_frame;
-static int sneaking;
 
 int player_sneaking(void)
 {
@@ -1089,7 +1091,7 @@ void update_player(const InputState *in)
 	climbing = !player_flying && against_wall(floor_to_int(player_x), floor_to_int(feet + 0.9f), floor_to_int(player_z));
 	if (climbing) {
 		if ((in->held & IN_JUMP) || forward > 0.3f) climb = CLIMB_SPEED;
-		else if (forward < -0.3f) climb = -CLIMB_SPEED;
+		else if (forward < -0.3f) climb = -CLIMB_IDLE_SPEED; /* 1.7.10 slides down a ladder at 0.15 */
 		else climb = (in->held & IN_CLIMB_DOWN) ? 0.0f : -CLIMB_IDLE_SPEED; /* sneaking hangs on */
 	}
 	/* Water and lava slow the body, let it swim, and block the ground jump, as in Minecraft. Flying does not swim. */
@@ -1327,6 +1329,7 @@ void update_player(const InputState *in)
 		f32 fall_cost = ceilf(fall - 0.01f - FALL_SAFE_DISTANCE - (effect_amp(FX_JUMP) >= 0 ? (f32)(effects[FX_JUMP].amp + 1) : 0.0f));
 		if (fall_cost > 0.0f) {
 			sound_play_fall((int)ceilf(fall_cost) > 4, -1, 0.0f, 0.0f, 0.0f);
+			sound_play_step(block_underfoot()); /* and the ground it was taken on */
 			damage_kind = DMG_FALL;
 			hurt_player_raw(fall_cost);
 		}

@@ -163,9 +163,9 @@
 
 #define DOUBLE_TAP_FRAMES 20 /* a second tap within this many frames toggles flight or starts sprint */
 
-#define CLIMB_SPEED 0.08f /* blocks per game tick while on a ladder or vine */
+#define CLIMB_SPEED 0.1176f /* blocks per game tick while on a ladder or vine */
 
-#define CLIMB_IDLE_SPEED 0.02f /* blocks per game tick sliding down while holding still on a ladder or vine */
+#define CLIMB_IDLE_SPEED 0.15f /* blocks per game tick sliding down while holding still on a ladder or vine */
 
 #define WORLD_JOB_BUDGET_US 3000 /* minimum world-job time per frame */
 #define WORLD_JOB_BUDGET_MAX_US 6000

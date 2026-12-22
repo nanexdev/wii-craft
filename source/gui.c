@@ -1376,7 +1376,7 @@ static void draw_held_name(f32 gui_width, f32 top)
 	if (item < 0 || until <= tick) return;
 	if (until - tick < 10) white.a = (u8)((until - tick) * 255 / 10);
 	stack_display_name(held, name, sizeof name);
-	gui_text_centered(name, gui_width * 0.5f, top - (survival_active ? 40.0f : 14.0f), white);
+	gui_text_centered(name, gui_width * 0.5f, top - (survival_active ? 37.0f : 23.0f), white); /* GuiIngame: 59 up from the bottom, 45 with no bars */
 }
 
 void draw_hud(void)

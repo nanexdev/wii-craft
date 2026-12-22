@@ -1092,6 +1092,8 @@ static void draw_shadows(void)
 static void draw_falling_blocks(void)
 {
 	static const ModelBox cube;
+	/* RenderBlocks.renderBlockSandFalling: top, bottom, the z sides, the x sides */
+	static const f32 shade[6] = { 1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f };
 	int i, b, face, c, k, ready = 0;
 	for (i = 0; i < FALL_MAX; ++i) {
 		const FallingBlock *f = &falling_blocks[i];
@@ -1118,7 +1120,7 @@ static void draw_falling_blocks(void)
 					s = (st[0] + box_face_tc[face][c][0] * (st[1] - st[0])) / 16.0f;
 					t = (st[2] + box_face_tc[face][c][1] * (st[3] - st[2])) / 16.0f;
 					GX_Position3f32((f32)f->x + o[0], f->y + o[1], (f32)f->z + o[2]);
-					GX_Color4u8(light.r, light.g, light.b, light.a);
+					GX_Color4u8((u8)(light.r * shade[face]), (u8)(light.g * shade[face]), (u8)(light.b * shade[face]), light.a);
 					GX_TexCoord2f32(atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
 				}
 			}
