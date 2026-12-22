@@ -1,4 +1,5 @@
 #include "save.h"
+#include "spawn.h"
 #include "blockdata.h"
 #include "chest.h"
 #include "farming.h"
@@ -14,30 +15,6 @@
 #include "terrain.h"
 #include "world.h"
 #include "worldgen.h"
-
-/* Nearest chunk centre that rises above the sea, so the player does not start underwater. Searches outward in rings of chunks and stops
- * after the first ring with land, since each chunk costs a full terrain pass. */
-void choose_spawn(void)
-{
-	int radius, cx, cz, best_distance = -1;
-	int heights[RING_SIDE][RING_SIDE];
-	for (radius = 0; radius <= 16 && best_distance < 0; radius += 2)
-		for (cx = -radius; cx <= radius; cx += 2)
-			for (cz = -radius; cz <= radius; cz += 2) {
-				int x, z, distance;
-				if (abs(cx) != radius && abs(cz) != radius) continue;
-				x = cx * CHUNK_SIZE + CHUNK_SIZE / 2;
-				z = cz * CHUNK_SIZE + CHUNK_SIZE / 2;
-				distance = x * x + z * z;
-				terrain_ring_heights(cx, cz, heights);
-				if (heights[HEIGHT_RING + CHUNK_SIZE / 2][HEIGHT_RING + CHUNK_SIZE / 2] <= SEA_LEVEL + 2) continue;
-				if (best_distance < 0 || distance < best_distance) {
-					best_distance = distance;
-					spawn_x = (f32)x + 0.5f;
-					spawn_z = (f32)z + 0.5f;
-				}
-			}
-}
 
 /* Reads the settings file. A missing or short file keeps the defaults. The brightness byte follows the toggles. */
 void load_options(void)

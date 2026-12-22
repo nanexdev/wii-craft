@@ -372,12 +372,13 @@ void spawn_entity_flung(f32 x, f32 y, f32 z, const ItemStack *stack, f32 vx, f32
 	e->vz = vz;
 }
 
-/* The item whose picture stands for this one right now: a compass needle points to the world spawn (TextureCompass) and a clock turns with the day (TextureClock). */
+/* The item whose picture stands for this one right now: a compass needle points to the world spawn (TextureCompass), or to the bed once one is slept in, and a clock turns with the day (TextureClock). */
 int item_icon(int item)
 {
 	int k;
 	if (item == ITEM_COMPASS) {
-		f32 angle = yaw + PI * 0.5f + atan2f(spawn_z - player_z, spawn_x - player_x);
+		f32 tx = bed_set ? bed_x + 0.5f : spawn_x, tz = bed_set ? bed_z + 0.5f : spawn_z;
+		f32 angle = yaw + PI * 0.5f + atan2f(tz - player_z, tx - player_x);
 		k = (int)floorf(angle / (2.0f * PI) * 16.0f + 0.5f) & 15;
 		return k ? ITEM_COMPASS_1 + k - 1 : item;
 	}
@@ -446,7 +447,12 @@ void drop_all_items(void)
 	spill_stack(&held_stack);
 	held_stack.item = BLOCK_AIR; held_stack.wear = 0;
 	held_stack.count = 0;
-	spawn_entity_xp(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, (int)(experience < 65535u ? experience : 65535u));
+	/* EntityPlayer.getExperiencePoints: seven a level and no more than 100 are left behind */
+	{
+		int left = level_of(experience) * 7;
+		if (left > 100) left = 100;
+		if (left) spawn_entity_xp(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, left);
+	}
 	experience = 0;
 }
 
@@ -784,6 +790,7 @@ static void merge_entities(f32 dt)
 /* Whether the player can take the entity now: XP always, a stack when the inventory has room for its block. */
 static int can_collect(const Entity *e)
 {
+	if (survival_active && health <= 0.0f) return 0; /* the dead pick nothing up */
 	switch (entity_def(e->kind)->carry) {
 	case CARRY_XP: return 1;
 	case CARRY_ITEM: return inventory_has_room(e->item);

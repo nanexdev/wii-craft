@@ -406,7 +406,7 @@ static void proj_hit(Projectile *p, int mob, int player)
 		/* Potion.applyInstantEffects: harming scales by 1 - distance / 4, the distance taken to the target's middle. */
 		f32 dx = player_x - p->x, dy = player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT * 0.5f - p->y, dz = player_z - p->z;
 		f32 reach = 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / PROJ_POTION_RADIUS;
-		if (reach > 0.0f && !spectator_mode && hurt_player(floorf(reach * PROJ_POTION_DAMAGE + 0.5f))) player_knockback(p->x, p->z);
+		if (reach > 0.0f && !spectator_mode && hurt_player_raw(floorf(reach * PROJ_POTION_DAMAGE + 0.5f))) player_knockback(p->x, p->z);
 	} else {
 		/* a thrown item only knocks what it hits, but snow hurts a blaze */
 		if (mob >= 0) mobs_arrow_damage(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);

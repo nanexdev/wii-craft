@@ -43,6 +43,7 @@ void arrows_draw(void);
 void bow_update(u32 pressed, u32 held, f32 ticks);
 /* Charge of the drawn bow in ticks, 0 when it is not being drawn. */
 f32 bow_charge(void);
+void bow_cancel(void); /* lets go without a shot */
 
 /* Skeleton shot at the player, as EntityArrow(world, shooter, target, speed, inaccuracy). */
 void arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f32 tx, f32 ty, f32 tz, f32 target_height, f32 power);

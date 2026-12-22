@@ -6,5 +6,6 @@ extern const ButtonMap wpad_map[13] ;
 extern const ButtonMap pad_map[12] ;
 void reset_survival_state(void);
 void update_survival(f32 dt);
+void player_revive(void);
 extern f32 player_air;
 #define PLAYER_AIR_MAX 300.0f

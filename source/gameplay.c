@@ -1,3 +1,5 @@
+#include "arrows.h"
+#include "spawn.h"
 #include "fishing.h"
 #include "projectiles.h"
 #include "gameplay.h"
@@ -398,6 +400,23 @@ static int is_usable(int block)
 	return is_door(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST;
 }
 
+/* ItemSword: holding place with a sword raises it. A block that answers a press takes the press first. */
+static int blocking;
+
+int player_blocking(void)
+{
+	return blocking;
+}
+
+void update_blocking(u32 held)
+{
+	const ItemStack *stack = &inventory[hotbar_selection];
+	int sword = stack->count && !is_block_item(stack->item) && item_def(stack->item)->tool == TOOL_SWORD;
+	int usable = target_valid && is_usable(block_at(target_x, target_y, target_z));
+	if (!sword || !(held & IN_PLACE) || inventory_open || spectator_mode) blocking = 0;
+	else if (!usable) blocking = 1;
+}
+
 /* Survival mines over time and places the hotbar item. Creative breaks repeat while held. Placing repeats while held. A door is opened or closed by a press instead of placing. */
 void interact_with_target(u32 pressed, u32 held, f32 seconds)
 {
@@ -666,28 +685,6 @@ static int against_wall(int x, int y, int z)
 /* Moves the player to the spawn column once its chunks are loaded. */
 int bed_set, bed_x, bed_y, bed_z;
 
-void respawn_player(void)
-{
-	int at_bed = 0;
-	player_x = bed_set ? bed_x + 0.5f : spawn_x;
-	player_z = bed_set ? bed_z + 0.5f : spawn_z;
-	load_chunk_window();
-	load_world_near(SPAWN_LOAD_DISTANCE_SQ);
-	if (bed_set && block_at(bed_x, bed_y, bed_z) == BLOCK_BED) at_bed = 1;
-	else {
-		/* the bed is gone: back to the world spawn, as vanilla does */
-		bed_set = 0;
-		player_x = spawn_x;
-		player_z = spawn_z;
-		load_chunk_window();
-		load_world_near(SPAWN_LOAD_DISTANCE_SQ);
-	}
-	player_y = at_bed ? bed_y + 0.5625f + PLAYER_EYE_HEIGHT : surface_height_at((int)player_x, (int)player_z) + PLAYER_EYE_HEIGHT;
-	velocity_y = 0.0f;
-	on_ground = 1;
-	fall_peak = player_y;
-}
-
 /* Puts the player at a feet position, as an ender pearl does: the fall so far is forgotten. */
 void player_teleport(f32 x, f32 feet, f32 z)
 {
@@ -729,6 +726,8 @@ int hurt_player_raw(f32 amount)
 int hurt_player(f32 amount)
 {
 	if (!survival_active || amount <= 0.0f) return 0;
+	/* EntityPlayer.damageEntity: a raised sword takes (1 + damage) / 2 of anything armor could also stop */
+	if (blocking) amount = (1.0f + amount) * 0.5f;
 	if (effect_amp(FX_RESIST) >= 0) amount *= (f32)(25 - 5 * (effects[FX_RESIST].amp + 1)) / 25.0f;
 	return hurt_player_raw(armor_absorb(amount));
 }
@@ -781,6 +780,18 @@ void player_push(f32 vx, f32 vy, f32 vz)
 	kick_z += vz;
 	velocity_y += vy;
 	if (vy > 0.0f) on_ground = 0;
+}
+
+/* A player put down somewhere new carries nothing over: no motion, no fire, no fall. */
+void player_reset_motion(void)
+{
+	h_vel_x = h_vel_z = 0.0f;
+	kick_x = kick_z = 0.0f;
+	velocity_y = 0.0f;
+	on_ground = 1;
+	fall_peak = player_y;
+	sprinting = 0;
+	player_burn_ticks = 0.0f;
 }
 
 int player_sprinting(void)
@@ -951,7 +962,7 @@ void update_player(const InputState *in)
 		if (player_burn_ticks > 0.0f) {
 			player_burn_ticks -= simulation_ticks_per_frame;
 			if (player_burn_ticks < 0.0f) player_burn_ticks = 0.0f;
-			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) hurt_player(1.0f);
+			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) hurt_player_raw(1.0f);
 		}
 	}
 	/* Track the highest point since leaving the ground for fall damage. Water and lava reset it, so swimming never hurts. */
@@ -979,6 +990,11 @@ void update_player(const InputState *in)
 		hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
 		selected_block = hand_block();
 	}
+	/* EntityPlayerSP.onLivingUpdate: while an item is in use (blocking, eating, drawing the bow) movement is a fifth */
+	if (blocking || eating_ticks() > 0.0f || bow_charge() > 0.0f) {
+		sprinting = 0;
+		last_forward_tap_frame = 0;
+	}
 	/* Double-tapping forward starts a sprint that lasts while forward is held. */
 	if (forward > 0.5f && !forward_was_held) {
 		if (video_frames - last_forward_tap_frame <= DOUBLE_TAP_FRAMES) sprinting = 1;
@@ -989,6 +1005,7 @@ void update_player(const InputState *in)
 	if (player_flying) speed_scale = FLY_MULTIPLIER * (sprinting ? FLY_SPRINT_MULTIPLIER : 1.0f);
 	else if (sprinting) speed_scale = SPRINT_MULTIPLIER;
 	speed_scale *= effect_speed_scale();
+	if (blocking || eating_ticks() > 0.0f || bow_charge() > 0.0f) speed_scale *= 0.2f;
 	ground_walk = grounded && !swimming && !climbing && !player_flying;
 	if (player_flying || (grounded && !swimming) || climbing) {
 		dx = (sinf(yaw) * forward + cosf(yaw) * strafe) * MOVE_SPEED * speed_scale;
@@ -1102,7 +1119,11 @@ void update_player(const InputState *in)
 		}
 	}
 	if (on_ground && !was_ground) spawn_landing_particles(fall_peak - player_y);
-	if (player_y < -8.0f) respawn_player();
+	/* Falling out of the world kills; a creative player is just put back. */
+	if (player_y < -8.0f) {
+		if (survival_active) health = 0.0f;
+		else respawn_player();
+	}
 }
 
 /* Lifts the player out of any block it entered while spectating. */

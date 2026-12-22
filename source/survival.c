@@ -1,3 +1,4 @@
+#include "spawn.h"
 #include "fishing.h"
 #include "survival.h"
 #include "chest.h"
@@ -118,25 +119,34 @@ void reset_survival_state(void)
 	selected_block = hand_block();
 }
 
-/* Drops the inventory and experience where the player died, then respawns with full vitals. */
+/* Drops the inventory and experience where the player died and puts up the death screen. */
 static void kill_player(void)
 {
+	u32 score = experience;
 	drop_all_items();
 	inventory_open = 0;
 	effects_clear();
+	fishing_reset();
+	bow_cancel();
+	health = 0.0f;
+	break_progress = 0.0f;
+	break_total = 0.0f;
+	show_death_screen(score);
+}
+
+/* Respawn: full vitals, at the bed or about the world spawn. */
+void player_revive(void)
+{
 	player_air = PLAYER_AIR_MAX;
 	saturation = 5.0f;
-	player_burn_ticks = 0.0f;
 	respawn_player();
+	hotbar_selection = 0;
 	health = HEALTH_MAX;
 	food = FOOD_MAX;
 	exhaustion = 0.0f;
 	heal_timer = 0.0f;
 	starve_timer = 0.0f;
-	break_progress = 0.0f;
-	break_total = 0.0f;
 	selected_block = hand_block();
-	show_status("You died");
 }
 
 /* Regeneration, hunger drain, starvation and death. Runs once per simulation tick in survival. */

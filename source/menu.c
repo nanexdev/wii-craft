@@ -1,3 +1,4 @@
+#include "spawn.h"
 #include "menu.h"
 #include "app.h"
 #include "hand.h"
@@ -190,7 +191,7 @@ void show_loading_screen(const char *text, int with_progress)
 }
 
 /* Keeps the loading screen up until the chunks near the player have meshes, or the time limit passes. */
-static void wait_for_world_chunks(const char *text)
+void wait_for_world_chunks(const char *text)
 {
 	u64 started = gettime();
 	while (world_load_urgent() && ticks_to_millisecs(diff_ticks(started, gettime())) < WORLD_LOAD_TIMEOUT_MS) {
@@ -212,8 +213,8 @@ static void start_world(u32 seed, WorldSettings settings)
 	pitch = -0.32f;
 	selected_block = BLOCK_GRASS;
 	choose_spawn();
-	place_player(spawn_x, spawn_z);
 	world_active = 1;
+	spawn_at_world("Creating world...");
 	wait_for_world_chunks("Creating world...");
 	set_screen(UI_GAME);
 }
@@ -228,7 +229,9 @@ static void play_saved_world(int index)
 	if (!load_world(saved_worlds[index].seed)) show_status("Could not load world");
 	else {
 		wait_for_world_chunks("Loading world...");
-		set_screen(UI_GAME);
+		/* a world left from the death screen opens on it again */
+		if (survival_active && health <= 0.0f) show_death_screen(0);
+		else set_screen(UI_GAME);
 	}
 }
 
@@ -254,6 +257,7 @@ static void select_biome_preset(int step)
 static void start_biome_preset(void)
 {
 	create_seed = biome_presets[biome_preset_index].seed;
+	world_settings.reserved[0] = 1; /* start in the biome, not by the spawn rules */
 	create_world_now();
 }
 
@@ -329,6 +333,18 @@ static void open_create_world(void)
 	world_settings.reserved[0] = 0;
 	world_settings.reserved[1] = 0;
 	set_screen(UI_CREATE_WORLD);
+}
+
+#define DEATH_BUTTON_DELAY_MS 1000 /* GuiGameOver enables its buttons after 20 ticks */
+static u64 death_since;
+static u32 death_score;
+
+/* The screen that holds the game after a death, until the player chooses to come back or to leave. */
+void show_death_screen(u32 score)
+{
+	death_score = score;
+	death_since = gettime();
+	set_screen(UI_DEATH);
 }
 
 /* Index of the first slot in row order that is closest to from_x on the given row. */
@@ -447,6 +463,9 @@ static void menu_back(void)
 	case UI_SOUND_OPTIONS:
 		close_sound_options();
 		break;
+	case UI_DEATH_QUIT:
+		set_screen(UI_DEATH);
+		break;
 	default:
 		break;
 	}
@@ -539,6 +558,7 @@ static void menu_activate(const MenuSlot *slot, int direction)
 		world_settings.difficulty = (u8)((world_settings.difficulty + direction + DIFFICULTY_COUNT) % DIFFICULTY_COUNT);
 		break;
 	case ACT_CREATE_NOW:
+		world_settings.reserved[0] = 0;
 		create_world_now();
 		break;
 	case ACT_RESUME:
@@ -548,7 +568,16 @@ static void menu_activate(const MenuSlot *slot, int direction)
 		save_from_game();
 		break;
 	case ACT_SAVE_QUIT:
+	case ACT_DEATH_QUIT:
 		leave_world();
+		break;
+	case ACT_RESPAWN:
+		player_revive();
+		set_screen(UI_GAME);
+		break;
+	case ACT_DEATH_TITLE:
+		death_since = gettime();
+		set_screen(UI_DEATH_QUIT);
 		break;
 	default:
 		break;
@@ -585,7 +614,7 @@ static void menu_handle_input(const InputState *in)
 			menu_move(0, dc);
 	}
 	index = menu_current_index();
-	if (pressed & IN_SELECT) {
+	if ((pressed & IN_SELECT) && menu_slots[index].kind != SLOT_DISABLED) {
 		if (menu_slots[index].action == ACT_BIOME_PRESET) {
 			sound_play_click();
 			start_biome_preset();
@@ -657,6 +686,23 @@ static void build_pause_slots(void)
 	add_slot(cx - 100.0f, 136.0f, 200.0f, 20.0f, 3, 0, SLOT_BUTTON, ACT_SAVE_QUIT, 0, "Save and Quit to Title");
 }
 
+/* GuiGameOver, and the question it asks before going to the title. */
+static void build_death_slots(void)
+{
+	f32 cx = menu_width * 0.5f, y;
+	int ready = ticks_to_millisecs(diff_ticks(death_since, gettime())) >= DEATH_BUTTON_DELAY_MS;
+	int kind = ready ? SLOT_BUTTON : SLOT_DISABLED;
+	if (ui_screen == UI_DEATH) {
+		y = floorf(menu_height / 4.0f);
+		add_slot(cx - 100.0f, y + 72.0f, 200.0f, 20.0f, 0, 0, kind, ACT_RESPAWN, 0, "Respawn");
+		add_slot(cx - 100.0f, y + 96.0f, 200.0f, 20.0f, 1, 0, kind, ACT_DEATH_TITLE, 0, "Title screen");
+	} else {
+		y = floorf(menu_height / 6.0f) + 96.0f;
+		add_slot(cx - 155.0f, y, 150.0f, 20.0f, 0, 0, kind, ACT_DEATH_QUIT, 0, "Title screen");
+		add_slot(cx + 5.0f, y, 150.0f, 20.0f, 0, 1, kind, ACT_RESPAWN, 0, "Respawn");
+	}
+}
+
 static void build_controls_slots(void)
 {
 	f32 cx = menu_width * 0.5f;
@@ -714,6 +760,7 @@ static void build_menu_slots(void)
 	else if (ui_screen == UI_CONTROLS) build_controls_slots();
 	else if (ui_screen == UI_OPTIONS) build_options_slots();
 	else if (ui_screen == UI_SOUND_OPTIONS) build_sound_options_slots();
+	else if (ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT) build_death_slots();
 }
 
 /* Title timing readout, shown with the Debug Overlay option. Interval is wall time between menu frames. */
@@ -763,12 +810,15 @@ static void draw_menu_screen(void)
 	if (!menu_assets_loaded) return;
 	/* the pause menu and the screens opened from it sit over the world, the rest over the panorama or dirt */
 	int over_world = world_active && (ui_screen == UI_PAUSE || ui_screen == UI_CONTROLS || ui_screen == UI_OPTIONS || ui_screen == UI_SOUND_OPTIONS);
-	if (over_world) {
+	int dead = ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT;
+	if (over_world || dead) {
 		draw_world_view();
-		if (!spectator_mode) draw_first_person_hand();
+		if (!spectator_mode && !dead) draw_first_person_hand();
 	}
 	begin_gui();
-	if (over_world) {
+	if (ui_screen == UI_DEATH) {
+		draw_death_screen_text(death_score);
+	} else if (over_world || dead) {
 		draw_world_dim();
 	} else if (ui_screen == UI_TITLE) {
 		draw_panorama();
@@ -807,6 +857,9 @@ static void draw_menu_screen(void)
 		break;
 	case UI_SOUND_OPTIONS:
 		gui_text_centered("Sound Settings", cx, 6.0f, MENU_WHITE);
+		break;
+	case UI_DEATH_QUIT:
+		gui_text_centered("Are you sure you want to quit?", cx, 70.0f, MENU_WHITE);
 		break;
 	default:
 		break;

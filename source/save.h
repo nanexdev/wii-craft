@@ -1,7 +1,6 @@
 #pragma once
 #include "common.h"
 
-void choose_spawn(void);
 extern const char *const game_mode_names[GAME_MODE_COUNT] ;
 extern const char *const difficulty_names[DIFFICULTY_COUNT] ;
 u32 make_world_seed(void);

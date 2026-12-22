@@ -18,6 +18,7 @@ f32 panorama_ticks(void);
 void draw_panorama(void);
 void draw_dirt_background(void);
 void draw_world_dim(void);
+void draw_death_screen_text(u32 score);
 void draw_logo(void);
 void draw_splash(void);
 void draw_controls_panel(void);

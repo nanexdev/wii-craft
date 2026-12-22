@@ -148,6 +148,12 @@ static void arrow_shoot_player(f32 power, int creative_pickup)
 	sound_play_bow(1.0f / (arrow_rand() * 0.4f + 1.2f) + power * 0.5f);
 }
 
+void bow_cancel(void)
+{
+	bow_drawing = 0;
+	bow_ticks = 0.0f;
+}
+
 f32 bow_charge(void)
 {
 	return bow_drawing ? bow_ticks : 0.0f;

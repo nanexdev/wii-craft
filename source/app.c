@@ -1,3 +1,4 @@
+#include "spawn.h"
 #include "container.h"
 #include "app.h"
 #include "effects.h"
@@ -185,6 +186,7 @@ int main(void)
 			input.pitch_rate = 0.0f;
 		}
 		update_player(&input);
+		spawn_settle();
 		update_view_fov();
 		update_survival(simulation_ticks_per_frame / 20.0f);
 		effects_update(simulation_ticks_per_frame);
@@ -194,6 +196,12 @@ int main(void)
 		player_hurt_tick(simulation_ticks_per_frame);
 		load_chunk_window();
 		update_target();
+		update_blocking(input.held);
+		/* while the sword is up, the attack button does nothing */
+		if (player_blocking()) {
+			input.pressed &= ~IN_DESTROY;
+			input.held &= ~IN_DESTROY;
+		}
 		if (!inventory_open && ((input.pressed | input.held) & IN_DESTROY) && mobs_in_view()) {
 			/* A mob in front owns the dig button, so holding it never starts on the block behind. */
 			if (input.pressed & IN_DESTROY) {

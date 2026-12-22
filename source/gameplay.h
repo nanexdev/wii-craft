@@ -5,7 +5,6 @@ void update_target(void);
 void interact_with_target(u32 pressed, u32 held, f32 seconds);
 int solid_at(int x, int y, int z);
 const char *placeable_block_name(int block);
-void respawn_player(void);
 void player_teleport(f32 x, f32 feet, f32 z);
 int hurt_player(f32 amount); /* 1 when the hit counted: armour and resistance apply */
 extern int bed_set, bed_x, bed_y, bed_z; /* respawn point set by sleeping */
@@ -29,6 +28,9 @@ f32 difficulty_scaled_damage(f32 amount);
 extern f32 player_burn_ticks;
 void update_player(const InputState *in);
 void unstick_player(void);
+int player_blocking(void);
+void update_blocking(u32 held); /* raises or lowers a sword, once the target is known */
+void player_reset_motion(void);
 void set_spectator_mode(int on);
 void update_view_fov(void);
 void place_player(f32 x, f32 z);

@@ -21,7 +21,9 @@ extern int controls_tab;
 void set_screen(int screen);
 void save_from_game(void);
 void open_pause_menu(void);
+void show_death_screen(u32 score);
 void show_loading_screen(const char *text, int with_progress);
+void wait_for_world_chunks(const char *text); /* the loading screen, until the chunks about the player are ready */
 void run_menu_frame(const InputState *in);
 void present_init(void);
 void present_submit(void);

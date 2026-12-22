@@ -713,6 +713,22 @@ void draw_world_dim(void)
 	draw_gui_gradient(menu_width, menu_height, top, bottom);
 }
 
+/* GuiGameOver: the red shade, "You died!" at twice size and the score. */
+void draw_death_screen_text(u32 score)
+{
+	GXColor top = { 80, 0, 0, 96 }, bottom = { 128, 48, 48, 160 }, yellow = { 255, 255, 85, 255 };
+	char number[12];
+	f32 cx = menu_width * 0.5f, x;
+	draw_gui_gradient(menu_width, menu_height, top, bottom);
+	gui_set_transform(cx, 60.0f, 0.0f, 2.0f);
+	gui_text_centered("You died!", 0.0f, 0.0f, MENU_WHITE);
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	snprintf(number, sizeof number, "%u", (unsigned)score);
+	x = floorf(cx - (f32)(font_text_width("Score: ") + font_text_width(number)) * 0.5f);
+	gui_text("Score: ", x, 100.0f, MENU_WHITE);
+	gui_text(number, x + (f32)font_text_width("Score: "), 100.0f, yellow);
+}
+
 /* Ticks since the first call; a float from boot time loses precision and steps the yaw. */
 f32 panorama_ticks(void)
 {
