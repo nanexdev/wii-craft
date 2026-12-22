@@ -9,6 +9,7 @@ int farm_use_hoe(int x, int y, int z);
 int farm_plant(int item, int x, int y, int z); /* x, y, z is the air cell above the farmland */
 int farm_bonemeal(int x, int y, int z);
 int farm_is_crop(int block);
+int farm_is_grower(int block); /* saplings, sugar cane, cactus */
 int crop_tile(int block, int age); /* atlas tile of a crop at an age */
 void farm_harvest(int block, int x, int y, int z); /* the drops of a broken crop */
 void farm_trample(int x, int y, int z, f32 fall); /* a landing on farmland */

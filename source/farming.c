@@ -7,6 +7,7 @@
 #include "state.h"
 #include "world.h"
 #include "world_edit.h"
+#include "worldgen.h"
 
 #define FARM_MAX 1024
 
@@ -37,6 +38,23 @@ int farm_is_crop(int block)
 	return block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES;
 }
 
+static int farm_is_sapling(int block)
+{
+	return block >= BLOCK_OAK_SAPLING && block <= BLOCK_DARK_OAK_SAPLING;
+}
+
+/* Plants that grow by themselves and are not crops: saplings, sugar cane and cactus. */
+int farm_is_grower(int block)
+{
+	return farm_is_sapling(block) || block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS;
+}
+
+/* Blocks a registered cell is kept for. */
+static int farm_ticks(int block)
+{
+	return block == BLOCK_FARMLAND || farm_is_crop(block) || farm_is_grower(block);
+}
+
 void farm_register(int x, int y, int z)
 {
 	int i;
@@ -53,7 +71,7 @@ void farm_rescan(void)
 	cell_count = 0;
 	for (i = 0; i < block_edit_count; ++i) {
 		int b = block_edits[i].block;
-		if (b == BLOCK_FARMLAND || farm_is_crop(b)) farm_register(block_edits[i].x, block_edits[i].y, block_edits[i].z);
+		if (farm_ticks(b)) farm_register(block_edits[i].x, block_edits[i].y, block_edits[i].z);
 	}
 }
 
@@ -128,6 +146,12 @@ static int water_near(int x, int y, int z)
 	return 0;
 }
 
+static void sapling_advance(int x, int y, int z)
+{
+	if (!bdata_get(x, y, z)) bdata_set(x, y, z, 1);
+	else grow_sapling(x, y, z);
+}
+
 static void tick_cell(const FarmCell *c)
 {
 	int block = block_at(c->x, c->y, c->z);
@@ -147,6 +171,24 @@ static void tick_cell(const FarmCell *c)
 			f32 rate = growth_rate(block, c->x, c->y, c->z);
 			if (rnd_int((int)(25.0f / rate) + 1) == 0) set_age(c->x, c->y, c->z, age + 1);
 		}
+	} else if (farm_is_sapling(block)) {
+		/* BlockSapling.updateTick: with light 9 above, one tick in seven advances it; the first marks it, the next grows the tree */
+		if (crop_light(c->x, c->y + 1, c->z) >= 9 && rnd_int(7) == 0) sapling_advance(c->x, c->y, c->z);
+	} else if (block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS) {
+		/* BlockReed and BlockCactus.updateTick: the top of a column under three high counts to 15, then puts another on it */
+		int height = 1, age;
+		if (block_at(c->x, c->y + 1, c->z) != BLOCK_AIR) return;
+		while (height < 3 && block_at(c->x, c->y - height, c->z) == block) ++height;
+		if (height >= 3) return;
+		age = bdata_get(c->x, c->y, c->z);
+		if (age < 15) {
+			bdata_set(c->x, c->y, c->z, (u8)(age + 1));
+			return;
+		}
+		bdata_set(c->x, c->y, c->z, 0);
+		set_block(c->x, c->y + 1, c->z, (u8)block);
+		bdata_set(c->x, c->y + 1, c->z, 0);
+		farm_register(c->x, c->y + 1, c->z);
 	}
 }
 
@@ -161,7 +203,7 @@ void farm_update(f32 ticks)
 		owed -= 1.0f;
 		i = rnd_int(cell_count);
 		if (!cell_loaded(cells[i].x, cells[i].z)) continue; /* an unloaded chunk reads as air: keep the cell for when it is back */
-		if (!(block_at(cells[i].x, cells[i].y, cells[i].z) == BLOCK_FARMLAND || farm_is_crop(block_at(cells[i].x, cells[i].y, cells[i].z)))) {
+		if (!farm_ticks(block_at(cells[i].x, cells[i].y, cells[i].z))) {
 			cells[i] = cells[--cell_count];
 			continue;
 		}
@@ -203,6 +245,12 @@ int farm_plant(int item, int x, int y, int z)
 int farm_bonemeal(int x, int y, int z)
 {
 	int block = block_at(x, y, z), age;
+	if (farm_is_sapling(block)) {
+		/* BlockSapling.func_149852_a: the bone meal is used up either way, and takes 45 times in 100 */
+		if (rnd_int(100) < 45) sapling_advance(x, y, z);
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
 	if (!farm_is_crop(block)) return 0;
 	age = bdata_get(x, y, z);
 	if (age >= max_age(block)) return 0;

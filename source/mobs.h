@@ -117,6 +117,8 @@ int mobs_in_view(void);
 /* Egg kinds past MOB_COUNT are variants: the wither skeleton is a skeleton of type 1. */
 #define MOBS_EGG_WITHER_SKELETON MOB_COUNT
 void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z);
+/* A newborn of the kind, as a chick from a thrown egg. */
+void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z);
 f32 mobs_head_height(u8 kind);
 /* True for a baby: it is half the size and its sounds are higher. */
 int mobs_is_baby(const Mob *m);

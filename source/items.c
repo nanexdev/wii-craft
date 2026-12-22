@@ -642,6 +642,8 @@ void break_target_block(void)
 {
 	int block = block_at(target_x, target_y, target_z);
 	int drop, count = 1;
+	/* what is left of a cut cane or cactus starts growing again, also one the world made */
+	if ((block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS) && block_at(target_x, target_y - 1, target_z) == block) farm_register(target_x, target_y - 1, target_z);
 	if (survival_active && farm_is_crop(block)) {
 		farm_harvest(block, target_x, target_y, target_z);
 		drop = BLOCK_AIR;

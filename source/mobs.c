@@ -1965,6 +1965,12 @@ void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z)
 	mob_spawn(kind, x, y, z);
 }
 
+void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z)
+{
+	Mob *m = mob_spawn(kind, x, y, z);
+	if (m) m->grow_age = -MOB_GROW_TICKS;
+}
+
 /* Mobs that count as monsters for spawn caps and golem targets: the hostile ones, plus pigmen and endermen, which fight only when angered. */
 static int mob_is_monster(int kind)
 {

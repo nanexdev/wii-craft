@@ -150,6 +150,8 @@ static void break_unsupported_blocks(int x, int y, int z)
 		int plant = is_plant(block) || block == BLOCK_CACTUS;
 		int door = is_door(block);
 		if (!(is_torch(block) || is_wall_sprite(block) || plant || door) || block_supported(block, tx, ty, tz)) continue;
+		/* cane and cactus left without their base fall as items */
+		if (survival_active && (block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS)) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block, 1);
 		write_block(tx, ty, tz, BLOCK_AIR);
 		if (plant || door) break_unsupported_blocks(tx, ty, tz);
 	}

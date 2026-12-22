@@ -856,10 +856,22 @@ static int tree_column_top(const WorldChunk *owner, int x, int z)
 	return c && c->terrain_ready ? c->tops[lx][lz] : -1;
 }
 
+/* Set while a sapling grows in a world already in play: the checks then read live blocks, not the generation snapshot. */
+static int tree_growing;
+
+static int tree_is_sapling(int block) { return block >= BLOCK_OAK_SAPLING && block <= BLOCK_DARK_OAK_SAPLING; }
+
+static int tree_live(const WorldChunk *owner, int x, int y, int z);
+
 /* Clear space for a trunk, leaf or clearance check: above the pre-carve surface, and not in the sea (water fills below SEA_LEVEL). */
 static int tree_space_free(const WorldChunk *owner, int x, int y, int z)
 {
-	int top = tree_column_top(owner, x, z);
+	int top, block;
+	if (tree_growing) {
+		block = tree_live(owner, x, y, z);
+		return tree_is_air_or_leaf(block) || tree_is_plant(block) || tree_is_sapling(block) || is_vine(block);
+	}
+	top = tree_column_top(owner, x, z);
 	return top >= 0 && y > top && y >= SEA_LEVEL;
 }
 
@@ -874,7 +886,9 @@ static int tree_space_free_swamp(const WorldChunk *owner, int x, int y, int z)
 static int tree_root_ground(const WorldChunk *owner, int x, int z)
 {
 	int lx, lz;
-	const WorldChunk *c = tree_column(owner, x, z, &lx, &lz);
+	const WorldChunk *c;
+	if (tree_growing) return tree_is_ground(tree_live(owner, x, tree_root_y - 1, z));
+	c = tree_column(owner, x, z, &lx, &lz);
 	return c && c->carve_ready && tree_is_ground(c->root_block[lx][lz]);
 }
 
@@ -1602,6 +1616,64 @@ static void place_tree_attempt(WorldChunk *owner, WorldChunk *source, int local_
 	tree_begin(root_x, base + 1, root_z);
 	place_tree_kind(owner, &rng, kind, root_x, base + 1, root_z);
 	tree_flush(owner);
+}
+
+/* BlockSapling.func_149878_d: builds the sapling's tree where it stands. Dark oak needs four saplings in a square. Returns 0 when there is no room for it. */
+int grow_sapling(int x, int y, int z)
+{
+	int sapling = block_at(x, y, z), kind, i, grown = 0, root_x, root_z;
+	WorldChunk *owner;
+	JavaRandom rng;
+	static u32 grown_count;
+	switch (sapling) {
+	case BLOCK_OAK_SAPLING: kind = TREE_OAK; break;
+	case BLOCK_SPRUCE_SAPLING: kind = TREE_TAIGA_TALL; break;
+	case BLOCK_BIRCH_SAPLING: kind = TREE_BIRCH; break;
+	case BLOCK_JUNGLE_SAPLING: kind = TREE_JUNGLE; break;
+	case BLOCK_DARK_OAK_SAPLING: {
+		int dx, dz, found = 0;
+		kind = TREE_DARK_OAK;
+		for (dx = -1; dx <= 0 && !found; ++dx)
+			for (dz = -1; dz <= 0 && !found; ++dz)
+				if (block_at(x + dx, y, z + dz) == sapling && block_at(x + dx + 1, y, z + dz) == sapling && block_at(x + dx, y, z + dz + 1) == sapling && block_at(x + dx + 1, y, z + dz + 1) == sapling) {
+					x += dx;
+					z += dz;
+					found = 1;
+				}
+		if (!found) return 0;
+		break;
+	}
+	default: return 0;
+	}
+	owner = find_loaded_chunk(chunk_coordinate(x), chunk_coordinate(z));
+	if (!owner || !owner->terrain_ready) return 0;
+	root_x = x - owner->chunk_x * CHUNK_SIZE;
+	root_z = z - owner->chunk_z * CHUNK_SIZE;
+	jrand_set_seed(&rng, ((u64)hash3(x, y, z, 231) << 32) | ++grown_count);
+	if (kind == TREE_OAK && jrand_next_int(&rng, 10) == 0) kind = TREE_BIG_OAK;
+	tree_growing = 1;
+	tree_begin(root_x, y, root_z);
+	if (tree_root_ground(owner, root_x, root_z)) {
+		/* a sapling's jungle tree is the plain small one, without the vines of a wild one */
+		if (kind == TREE_JUNGLE) tree_generic(owner, &rng, root_x, y, root_z, 4 + jrand_next_int(&rng, 7), BLOCK_JUNGLE_LOG, BLOCK_JUNGLE_LEAVES, 0);
+		else place_tree_kind(owner, &rng, kind, root_x, y, root_z);
+	}
+	tree_growing = 0;
+	for (i = 0; i < tree_touch_count; ++i) {
+		int index = (int)tree_touch[i], mode = tree_cells[index].mode, block = tree_cells[index].block, live;
+		int cy = index % TREE_Y_SPAN + tree_root_y - TREE_Y_LOW;
+		int cz = (index / TREE_Y_SPAN) % TREE_WINDOW + tree_root_z - TREE_REACH + owner->chunk_z * CHUNK_SIZE;
+		int cx = index / (TREE_Y_SPAN * TREE_WINDOW) + tree_root_x - TREE_REACH + owner->chunk_x * CHUNK_SIZE;
+		if (cy < 0 || cy >= CHUNK_HEIGHT) continue;
+		live = block_at(cx, cy, cz);
+		if (mode == TREE_MODE_TRY && !tree_is_air_or_leaf(live) && !tree_is_plant(live) && !tree_is_sapling(live)) continue;
+		if (mode == TREE_MODE_AIR && live != BLOCK_AIR) continue;
+		if (live != block) {
+			set_block(cx, cy, cz, (u8)block);
+			if (block != BLOCK_DIRT) grown = 1;
+		}
+	}
+	return grown;
 }
 
 /* Ground under an owner-local column for a big mushroom root: dirt, grass or mycelium, read from the carve snapshot. */

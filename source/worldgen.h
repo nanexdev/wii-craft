@@ -2,6 +2,8 @@
 #include "common.h"
 
 u32 noise_hash(int x, int z);
+/* Grows the tree of the sapling at a world cell. Returns 0 when there is no room. */
+int grow_sapling(int x, int y, int z);
 void apply_block_edits(WorldChunk *chunk);
 const BiomeDef *biome_def(int biome);
 int carve_chunk_step(WorldChunk *chunk);

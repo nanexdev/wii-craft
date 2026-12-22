@@ -1,3 +1,4 @@
+#include "projectiles.h"
 #include "gameplay.h"
 #include "ambience.h"
 #include "effects.h"
@@ -388,6 +389,12 @@ static int use_item_on_target(void)
 	return 0;
 }
 
+/* Blocks that take the use press themselves, so what is held is not used on them. */
+static int is_usable(int block)
+{
+	return is_door(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST;
+}
+
 /* Survival mines over time and places the hotbar item. Creative breaks repeat while held. Placing repeats while held. A door is opened or closed by a press instead of placing. */
 void interact_with_target(u32 pressed, u32 held, f32 seconds)
 {
@@ -403,6 +410,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			use_bucket();
 			return;
 		}
+		if (!(target_valid && is_usable(block_at(target_x, target_y, target_z))) && projectile_use(item)) return;
 	}
 	if (!target_valid) {
 		break_progress = 0.0f;
@@ -494,6 +502,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			!block_overlaps_player(place_x, place_y, place_z)) {
 			set_block(place_x, place_y, place_z, (u8)block);
 			if (block == BLOCK_FURNACE || block == BLOCK_CHEST) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
+			if (farm_is_grower(block)) { bdata_set(place_x, place_y, place_z, 0); farm_register(place_x, place_y, place_z); }
 			sound_play_place(block);
 			if (is_door(block)) set_block(place_x, place_y + 1, place_z, (u8)(block + 1));
 			if (block == BLOCK_PUMPKIN) mobs_try_build_golem(place_x, place_y, place_z);
@@ -668,6 +677,17 @@ void respawn_player(void)
 	velocity_y = 0.0f;
 	on_ground = 1;
 	fall_peak = player_y;
+}
+
+/* Puts the player at a feet position, as an ender pearl does: the fall so far is forgotten. */
+void player_teleport(f32 x, f32 feet, f32 z)
+{
+	player_x = x;
+	player_y = feet + PLAYER_EYE_HEIGHT;
+	player_z = z;
+	velocity_y = 0.0f;
+	fall_peak = player_y;
+	unstick_player();
 }
 
 static f32 hurt_invuln, hurt_last; /* hurtResistantTime and lastDamage of the player */

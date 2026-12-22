@@ -5,6 +5,7 @@
 #include "blocks.h"
 #include "flat_item.h"
 #include "gameplay.h"
+#include "hand.h"
 #include "items.h"
 #include "lighting.h"
 #include "mesh.h"
@@ -31,6 +32,11 @@
 #define PROJ_POTION_RADIUS 4.0f /* splash reach, blocks */
 #define PROJ_POTION_DAMAGE 6.0f /* instant damage at the point of impact */
 #define PROJ_DEG 57.295776f
+#define PROJ_THROW_SPEED 1.5f /* EntityThrowable.func_70182_d */
+#define PROJ_XP_SPEED 0.7f
+#define PROJ_XP_GRAVITY 0.07f
+#define PROJ_XP_LIFT 0.3490659f /* EntityExpBottle aims 20 degrees above the look */
+#define PROJ_PEARL_DAMAGE 5.0f
 
 Projectile projectiles[PROJECTILE_MAX];
 static u32 proj_seed = 0x2545F491u;
@@ -94,11 +100,11 @@ void projectile_fireball(int kind, int shooter, f32 x, f32 y, f32 z, f32 dx, f32
 	p->az = dz / len * PROJ_FIREBALL_PUSH;
 }
 
-void projectile_throw(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 speed, f32 inaccuracy)
+Projectile *projectile_throw(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 speed, f32 inaccuracy)
 {
 	Projectile *p = proj_alloc();
 	f32 len = sqrtf(dx * dx + dy * dy + dz * dz);
-	if (!p) return;
+	if (!p) return NULL;
 	if (len < 1.0e-4f) len = 1.0e-4f;
 	dx = dx / len + proj_gauss() * 0.0075f * inaccuracy;
 	dy = dy / len + proj_gauss() * 0.0075f * inaccuracy;
@@ -111,6 +117,7 @@ void projectile_throw(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, 
 	p->vx = dx * speed;
 	p->vy = dy * speed;
 	p->vz = dz * speed;
+	return p;
 }
 
 void projectile_potion(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
@@ -130,6 +137,52 @@ void projectile_potion(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
 	p->vx = dx * 0.75f;
 	p->vy = dy * 0.75f;
 	p->vz = dz * 0.75f;
+}
+
+/* Snowballs, eggs, pearls and bottles all fly as EntityThrowable does. */
+static int proj_thrown(int kind)
+{
+	return kind == PROJ_SNOWBALL || kind == PROJ_EGG || kind == PROJ_PEARL || kind == PROJ_XP_BOTTLE;
+}
+
+static int proj_item(int kind)
+{
+	switch (kind) {
+	case PROJ_SNOWBALL: return ITEM_SNOWBALL;
+	case PROJ_EGG: return ITEM_EGG;
+	case PROJ_PEARL: return ITEM_ENDER_PEARL;
+	case PROJ_XP_BOTTLE: return ITEM_EXPERIENCE_BOTTLE;
+	case PROJ_POTION: return ITEM_SPLASH_POTION;
+	default: return ITEM_FIRE_CHARGE;
+	}
+}
+
+/* ItemSnowball, ItemEgg, ItemEnderPearl and ItemExpBottle onItemRightClick: the throw leaves beside the right hand, a little below the eye, with a bow twang. */
+int projectile_use(int item)
+{
+	int kind = item == ITEM_SNOWBALL ? PROJ_SNOWBALL : item == ITEM_EGG ? PROJ_EGG : item == ITEM_ENDER_PEARL ? PROJ_PEARL : item == ITEM_EXPERIENCE_BOTTLE ? PROJ_XP_BOTTLE : -1;
+	f32 aim, x, y, z;
+	Projectile *p;
+	if (kind < 0 || (kind == PROJ_PEARL && !survival_active)) return 0;
+	aim = kind == PROJ_XP_BOTTLE ? pitch + PROJ_XP_LIFT : pitch;
+	x = player_x - cosf(yaw) * 0.16f;
+	y = player_y - 0.1f;
+	z = player_z + sinf(yaw) * 0.16f;
+	p = projectile_throw(PROJECTILE_NO_SHOOTER, x, y, z, sinf(yaw) * cosf(pitch), sinf(aim), cosf(yaw) * cosf(pitch), kind == PROJ_XP_BOTTLE ? PROJ_XP_SPEED : PROJ_THROW_SPEED, 1.0f);
+	if (!p) return 1;
+	p->kind = (u8)kind;
+	sound_play_bow(0.4f / (proj_rand() * 0.4f + 0.8f));
+	hand_swing();
+	if (survival_active) consume_hand_item();
+	return 1;
+}
+
+/* Crumbs of the thrown item where it breaks. */
+static void proj_burst(const Projectile *p)
+{
+	int i;
+	for (i = 0; i < 8; ++i)
+		spawn_item_crack(proj_item(p->kind), p->x, p->y, p->z, (proj_rand() - 0.5f) * 0.15f, proj_rand() * 0.15f, (proj_rand() - 0.5f) * 0.15f);
 }
 
 /* Resistance of a block to an explosion. Vanilla values run about five times the hardness, and fluids hold at 100. */
@@ -354,8 +407,21 @@ static void proj_hit(Projectile *p, int mob, int player)
 		f32 dx = player_x - p->x, dy = player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT * 0.5f - p->y, dz = player_z - p->z;
 		f32 reach = 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / PROJ_POTION_RADIUS;
 		if (reach > 0.0f && !spectator_mode && hurt_player(floorf(reach * PROJ_POTION_DAMAGE + 0.5f))) player_knockback(p->x, p->z);
-	} else if (mob >= 0) {
-		mobs_arrow_damage(mob, mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);
+	} else {
+		/* a thrown item only knocks what it hits, but snow hurts a blaze */
+		if (mob >= 0) mobs_arrow_damage(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);
+		proj_burst(p);
+		if (p->kind == PROJ_EGG && (proj_next() >> 8) % 8 == 0) {
+			/* EntityEgg.onImpact: one in eight hatches, and one in 32 of those gives four chicks */
+			int i, chicks = (proj_next() >> 8) % 32 == 0 ? 4 : 1;
+			for (i = 0; i < chicks; ++i) mobs_spawn_baby(MOB_CHICKEN, p->x, p->y, p->z);
+		} else if (p->kind == PROJ_PEARL) {
+			/* EntityEnderPearl.onImpact: the thrower goes where it broke and takes fall damage */
+			player_teleport(p->x, p->y, p->z);
+			hurt_player_raw(PROJ_PEARL_DAMAGE);
+		} else if (p->kind == PROJ_XP_BOTTLE) {
+			spawn_entity_xp(p->x, p->y, p->z, 3 + (int)((proj_next() >> 8) % 5) + (int)((proj_next() >> 8) % 5));
+		}
 	}
 }
 
@@ -391,14 +457,14 @@ static void proj_step(Projectile *p, f32 s)
 	}
 	{
 		f32 t = 2.0f;
-		int ignore = p->age < PROJ_IGNORE_SHOOTER || p->kind == PROJ_SNOWBALL || p->kind == PROJ_POTION ? p->shooter : PROJECTILE_NO_SHOOTER;
+		int ignore = p->age < PROJ_IGNORE_SHOOTER || proj_thrown(p->kind) || p->kind == PROJ_POTION ? p->shooter : PROJECTILE_NO_SHOOTER;
 		int found = mobs_segment_hit(a, b, half, ignore, &t);
 		if (found >= 0) {
 			hit_mob = found;
 			best = t;
 		}
 	}
-	if (p->shooter != PROJECTILE_NO_SHOOTER && p->kind != PROJ_SNOWBALL && !spectator_mode) {
+	if (p->shooter != PROJECTILE_NO_SHOOTER && !proj_thrown(p->kind) && !spectator_mode) {
 		f32 lo[3] = { player_x - PLAYER_RADIUS - half, player_y - PLAYER_EYE_HEIGHT - half, player_z - PLAYER_RADIUS - half };
 		f32 hi[3] = { player_x + PLAYER_RADIUS + half, player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT + half, player_z + PLAYER_RADIUS + half };
 		f32 t = proj_box_hit(a, b, lo, hi);
@@ -434,8 +500,8 @@ void projectiles_update(f32 ticks)
 			p->age += s;
 			proj_step(p, s);
 			if (!p->active) break;
-			if (p->kind == PROJ_SNOWBALL || p->kind == PROJ_POTION) {
-				p->vy -= (p->kind == PROJ_POTION ? PROJ_POTION_GRAVITY : PROJ_GRAVITY) * s;
+			if (proj_thrown(p->kind) || p->kind == PROJ_POTION) {
+				p->vy -= (p->kind == PROJ_POTION ? PROJ_POTION_GRAVITY : p->kind == PROJ_XP_BOTTLE ? PROJ_XP_GRAVITY : PROJ_GRAVITY) * s;
 				{
 					f32 drag = powf(wet ? PROJ_WATER_DRAG : PROJ_AIR_DRAG, s);
 					p->vx *= drag;
@@ -472,8 +538,8 @@ void projectiles_draw(void)
 			pipeline = 1;
 		}
 		size = p->kind == PROJ_LARGE_FIREBALL ? 2.0f : 0.5f;
-		light = p->kind == PROJ_SNOWBALL || p->kind == PROJ_POTION ? light_color_at((int)floorf(p->x), (int)floorf(p->y), (int)floorf(p->z)) : (GXColor){ 255, 255, 255, 255 };
-		flat_item_source(&src, p->kind == PROJ_SNOWBALL ? ITEM_SNOWBALL : (p->kind == PROJ_POTION ? ITEM_SPLASH_POTION : ITEM_FIRE_CHARGE), light);
+		light = proj_thrown(p->kind) || p->kind == PROJ_POTION ? light_color_at((int)floorf(p->x), (int)floorf(p->y), (int)floorf(p->z)) : (GXColor){ 255, 255, 255, 255 };
+		flat_item_source(&src, proj_item(p->kind), light);
 		u0 = atlas_u(src.tile, 0.0f, src.grid);
 		u1 = atlas_u(src.tile, 1.0f, src.grid);
 		v0 = atlas_v(src.tile, 0.0f, src.grid);
