@@ -196,7 +196,8 @@ def main():
 	args = parser.parse_args()
 
 	out = os.path.abspath(args.out)
-	if os.path.commonpath([REPO, out]) == REPO:
+	release = os.path.join(REPO, "handoff", "release") # git-ignored: the folder make builds the SD card into
+	if os.path.commonpath([REPO, out]) == REPO and os.path.commonpath([release, out]) != release:
 		sys.exit("Refusing to write Mojang audio inside the repository. Choose an --out folder outside it.")
 	if not shutil.which("ffmpeg"):
 		sys.exit("ffmpeg not found on PATH.")

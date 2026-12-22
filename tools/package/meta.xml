@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+	<name>Wii Blocks</name>
+	<coder>wii-craft</coder>
+	<version>dev</version>
+	<short_description>Minecraft 1.7.10 for Wii</short_description>
+	<long_description>Native Wii homebrew voxel game. Assets are read from sd:/wii-blocks/.</long_description>
+</app>

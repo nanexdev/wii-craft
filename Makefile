@@ -16,8 +16,12 @@ LDFLAGS := -g $(MACHDEP) -Wl,-Map,$(TARGET).map
 LIBS := -lfat -lwiiuse -lbte -lasnd -logc -lm
 LIBPATHS := -L$(LIBOGC_LIB)
 
-.PHONY: all clean run assets
-all: $(TARGET).dol assets
+.PHONY: all clean run assets release
+all: release
+
+# every build ends in the one distribution folder, handoff/release (see tools/package/release.sh)
+release: $(TARGET).dol assets
+	@sh tools/package/release.sh
 
 $(BUILD):
 	@mkdir -p $@
