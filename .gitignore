@@ -13,5 +13,6 @@ font_widths.h
 # the ready-to-copy SD card tree: rebuilt from the jar by tools/prepare_sounds.py and the Makefile
 /dist/
 __pycache__/
+*.core
 *.pyc
 /handoff/release/

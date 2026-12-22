@@ -1,3 +1,5 @@
+#include "achievements.h"
+#include "blockticks.h"
 #include "weather.h"
 #include "boats.h"
 #include "signs.h"
@@ -98,7 +100,7 @@ static void update_view_matrix(void)
 	cam_up.y = uy * cr;
 	cam_up.z = uz * cr + rz * sr;
 	camera.x = player_x - view_bob_side * cam_right.x - view_bob_dip * cam_up.x;
-	camera.y = player_y - view_bob_side * cam_right.y - view_bob_dip * cam_up.y;
+	camera.y = player_y - view_sneak_dip - view_bob_side * cam_right.y - view_bob_dip * cam_up.y;
 	camera.z = player_z - view_bob_side * cam_right.z - view_bob_dip * cam_up.z;
 	target.x = camera.x + dir.x;
 	target.y = camera.y + dir.y;
@@ -118,6 +120,8 @@ static void update_behind_death_screen(void)
 	chest_lid_update(simulation_ticks_per_frame / 20.0f);
 	tile_update(simulation_ticks_per_frame);
 	farm_update(simulation_ticks_per_frame);
+	blockticks_update(simulation_ticks_per_frame);
+	achievements_update(simulation_ticks_per_frame);
 	device_update(simulation_ticks_per_frame);
 	weather_update(simulation_ticks_per_frame);
 	player_hurt_tick(simulation_ticks_per_frame);
@@ -231,6 +235,8 @@ int main(void)
 		chest_lid_update(simulation_ticks_per_frame / 20.0f);
 		tile_update(simulation_ticks_per_frame);
 		farm_update(simulation_ticks_per_frame);
+		blockticks_update(simulation_ticks_per_frame);
+		achievements_update(simulation_ticks_per_frame);
 		device_update(simulation_ticks_per_frame);
 		weather_update(simulation_ticks_per_frame);
 		player_hurt_tick(simulation_ticks_per_frame);
@@ -289,6 +295,7 @@ int main(void)
 		if (inventory_open) draw_inventory_screen();
 		else draw_hud();
 		if (!spectator_mode) draw_status_message();
+		draw_achievement_toast();
 		end_gui();
 		mark_gpu_pass(GPU_PASS_GUI);
 		wait_start = gettime();

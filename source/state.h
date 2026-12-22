@@ -85,3 +85,6 @@ extern const int fluid_slope_search[FLUID_COUNT] ;
 extern f32 spawn_x , spawn_z ;
 extern u32 world_seed;
 extern char world_name[WORLD_NAME_CHARS + 1];
+extern TPLFile achievement_texture_tpl;
+extern GXTexObj achievement_texture;
+extern f32 view_sneak_dip;

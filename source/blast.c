@@ -27,6 +27,11 @@ typedef struct {
 } BlastEmitter;
 
 static BlastEmitter emitters[BLAST_EMITTER_MAX];
+
+/* TNT lit while every primed slot is taken. It goes off from blast_update, never from inside the explosion that lit it: that recursed without end when the blast reached the same block again. */
+#define TNT_WAITING_MAX 512
+static struct { f32 x, y, z; } tnt_waiting[TNT_WAITING_MAX];
+static int tnt_waiting_count;
 static u32 blast_seed = 0x2545F491u;
 
 static f32 blast_rand(void)
@@ -40,6 +45,7 @@ static f32 blast_rand(void)
 void blast_reset(void)
 {
 	int i;
+	tnt_waiting_count = 0;
 	for (i = 0; i < TNT_MAX; ++i) primed_tnts[i].active = 0;
 	for (i = 0; i < BLAST_SPRITE_MAX; ++i) blast_sprites[i].active = 0;
 	for (i = 0; i < BLAST_EMITTER_MAX; ++i) emitters[i].active = 0;
@@ -65,7 +71,12 @@ void tnt_prime(f32 x, f32 y, f32 z, int fuse_ticks)
 		sound_play_fuse();
 		return;
 	}
-	explosion(x, y + 0.06f, z, TNT_POWER); /* no room for another: it goes off at once */
+	/* no room for another: it goes off on the next update */
+	if (tnt_waiting_count == TNT_WAITING_MAX) return;
+	tnt_waiting[tnt_waiting_count].x = x;
+	tnt_waiting[tnt_waiting_count].y = y;
+	tnt_waiting[tnt_waiting_count].z = z;
+	++tnt_waiting_count;
 }
 
 void tnt_prime_chained(f32 x, f32 y, f32 z)
@@ -75,7 +86,7 @@ void tnt_prime_chained(f32 x, f32 y, f32 z)
 
 static int tnt_blocked(f32 x, f32 y, f32 z)
 {
-	int bx = (int)floorf(x), by = (int)floorf(y), bz = (int)floorf(z);
+	int bx = floor_to_int(x), by = floor_to_int(y), bz = floor_to_int(z);
 	return is_solid(block_at(bx, by, bz)) || block_model_hits(bx, by, bz, x, y, z, 0.01f, 0.01f);
 }
 
@@ -150,6 +161,11 @@ void blast_effect(f32 x, f32 y, f32 z, f32 power)
 void blast_update(f32 ticks)
 {
 	int i, n;
+	/* one per update, so a large charge never puts every blast in one frame */
+	if (tnt_waiting_count) {
+		--tnt_waiting_count;
+		explosion(tnt_waiting[tnt_waiting_count].x, tnt_waiting[tnt_waiting_count].y + 0.06f, tnt_waiting[tnt_waiting_count].z, TNT_POWER);
+	}
 	for (i = 0; i < TNT_MAX; ++i) {
 		PrimedTnt *t = &primed_tnts[i];
 		f32 left = ticks;

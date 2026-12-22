@@ -1,4 +1,5 @@
 #include <string.h>
+#include "achievements.h"
 #include "input.h"
 #include "gui.h"
 #include "brewing.h"
@@ -188,7 +189,7 @@ void draw_debug_overlay(void)
 	Mtx identity;
 	f32 gui_width = (f32)viewport_width / GUI_SCALE;
 	f32 feet_y = player_y - PLAYER_EYE_HEIGHT;
-	int block_x = (int)floorf(player_x), block_y = (int)floorf(feet_y), block_z = (int)floorf(player_z);
+	int block_x = floor_to_int(player_x), block_y = floor_to_int(feet_y), block_z = floor_to_int(player_z);
 	int chunk_x = chunk_coordinate(block_x), chunk_z = chunk_coordinate(block_z);
 	const WorldChunk *column = find_chunk(chunk_x, chunk_z);
 	int sky = light_level_at(LIGHT_SKY, block_x, block_y, block_z);
@@ -982,6 +983,16 @@ static void draw_health_row(f32 x, f32 y, f32 value)
 	}
 }
 
+/* The yellow hearts of absorption sit in their own row over the health. */
+static void draw_absorption_row(f32 x, f32 y, int points)
+{
+	int i;
+	for (i = 0; i * 2 < points && i < HUD_ICON_COUNT; ++i) {
+		draw_hud_icon(x + i * HUD_ICON_STEP, y, 16.0f, HUD_HEART_V);
+		draw_hud_icon(x + i * HUD_ICON_STEP, y, i * 2 + 1 < points ? 160.0f : 169.0f, HUD_HEART_V);
+	}
+}
+
 /* Food from the right: drumsticks shake once the saturation is gone, as often as the bar is short, and go green and dark with hunger. */
 static void draw_food_row(f32 right, f32 y, f32 value)
 {
@@ -1313,7 +1324,7 @@ static void draw_fire_overlay(f32 gui_width, f32 gui_height)
 static void draw_underwater_overlay(f32 gui_width, f32 gui_height)
 {
 	GXColor tint;
-	GXColor light = light_color_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
+	GXColor light = light_color_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
 	f32 lit = (f32)(light.r * (int)frame_daylight_color.r / 255);
 	f32 u = -yaw / 6.2831853f * 4.0f * 0.5f, v = pitch / 6.2831853f * 4.0f * 0.5f;
 	if ((f32)light.a > lit) lit = (f32)light.a;
@@ -1322,6 +1333,50 @@ static void draw_underwater_overlay(f32 gui_width, f32 gui_height)
 	gui_bind(&underwater_texture);
 	gui_quad(0.0f, 0.0f, gui_width, gui_height, u, v, u + 4.0f, v + 4.0f * gui_height / gui_width, tint);
 	gui_bind(&hud_icons_texture);
+}
+
+/* GuiAchievement: the panel drops in at the top right, stays, and goes back up over three seconds. */
+void draw_achievement_toast(void)
+{
+	const char *name;
+	int icon;
+	f32 progress, e, x, y;
+	GXColor yellow = { 255, 255, 0, 255 };
+	if (!achievement_toast(&name, &icon, &progress)) return;
+	e = progress * 2.0f;
+	if (e > 1.0f) e = 2.0f - e;
+	e = 1.0f - e * 4.0f;
+	if (e < 0.0f) e = 0.0f;
+	e *= e;
+	e *= e;
+	x = (f32)viewport_width / GUI_SCALE - 160.0f;
+	y = floorf(-e * 36.0f);
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	gui_bind(&achievement_texture);
+	gui_sprite(x, y, 160.0f, 32.0f, 96.0f, 202.0f, 160.0f, 32.0f, 256.0f, 256.0f, MENU_WHITE);
+	gui_text("Achievement get!", x + 30.0f, y + 7.0f, yellow);
+	gui_text(name, x + 30.0f, y + 18.0f, MENU_WHITE);
+	draw_hud_item(icon, x + 8.0f, y + 8.0f);
+}
+
+/* GuiIngame's item highlight: the held item's name over the hotbar for two seconds after it changes, fading at the end. */
+static void draw_held_name(f32 gui_width, f32 top)
+{
+	static int slot = -1, item = -1;
+	static u32 until;
+	const ItemStack *held = &inventory[hotbar_selection];
+	u32 tick = hud_tick();
+	char name[64];
+	GXColor white = MENU_WHITE;
+	if (slot != hotbar_selection || item != (held->count ? held->item : -1)) {
+		slot = hotbar_selection;
+		item = held->count ? held->item : -1;
+		until = tick + 40;
+	}
+	if (item < 0 || until <= tick) return;
+	if (until - tick < 10) white.a = (u8)((until - tick) * 255 / 10);
+	stack_display_name(held, name, sizeof name);
+	gui_text_centered(name, gui_width * 0.5f, top - (survival_active ? 40.0f : 14.0f), white);
 }
 
 void draw_hud(void)
@@ -1333,12 +1388,23 @@ void draw_hud(void)
 	if (spectator_mode) return; /* a spectator sees no hotbar, bars or crosshair */
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	if (frame_underwater) draw_underwater_overlay(gui_width, gui_height);
+	if (player_in_block()) {
+		/* ItemRenderer.renderInsideOfBlock: the block's texture, nearly black, over the view */
+		int block = block_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
+		int tile = layer_tile(block, 2, LAYER_OPAQUE);
+		GXColor dark = { 28, 28, 28, 255 };
+		gui_bind(&block_atlas_texture);
+		gui_quad(0.0f, 0.0f, gui_width, gui_height, atlas_u(tile, 0.0f, &block_grid), atlas_v(tile, 0.0f, &block_grid), atlas_u(tile, 1.0f, &block_grid), atlas_v(tile, 1.0f, &block_grid), dark);
+	}
 	draw_hotbar_row(left, top, survival_active);
+	draw_held_name(gui_width, top);
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	if (survival_active) {
 		gui_bind(&hud_icons_texture);
 		draw_health_row(left, top - 17.0f, health);
 		draw_food_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 17.0f, food);
-		if (armor_points() > 0) draw_armor_row(left, top - 27.0f, armor_points());
+		if (absorption > 0.0f) draw_absorption_row(left, top - 27.0f, (int)ceilf(absorption));
+		if (armor_points() > 0) draw_armor_row(left, top - (absorption > 0.0f ? 37.0f : 27.0f), armor_points());
 		if (player_air < PLAYER_AIR_MAX) draw_air_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 27.0f);
 		draw_xp_bar(left, top - HUD_XP_GAP, gui_width);
 		if (sleep_fade() > 0.0f) {
@@ -1679,7 +1745,7 @@ static int effect_count(void)
 static void draw_effect_panels(f32 x, f32 y)
 {
 	static const char *const names[FX_COUNT] = { "", "Speed", "Slowness", "Haste", "Mining Fatigue", "Strength", "Instant Health", "Instant Damage", "Jump Boost", "Nausea",
-		"Regeneration", "Resistance", "Fire Resistance", "Water Breathing", "Invisibility", "Blindness", "Night Vision", "Hunger", "Weakness", "Poison", "Wither" };
+		"Regeneration", "Resistance", "Fire Resistance", "Water Breathing", "Invisibility", "Blindness", "Night Vision", "Hunger", "Weakness", "Poison", "Wither", "Health Boost", "Absorption" };
 	static const char *const levels[4] = { "", " II", " III", " IV" };
 	GXColor grey = { 127, 127, 127, 255 };
 	int count = effect_count(), step = count > 5 ? 132 / (count - 1) : 33, id;

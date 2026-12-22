@@ -1,5 +1,6 @@
 #include "worldgen.h"
 #include "blocks.h"
+#include "caves.h"
 #include "state.h"
 #include "world.h"
 #include "world_edit.h"
@@ -18,9 +19,9 @@ u32 noise_hash(int x, int z)
 
 void apply_block_edits(WorldChunk *chunk)
 {
-	u32 i;
+	int i;
 	int min_x = chunk->chunk_x * CHUNK_SIZE, min_z = chunk->chunk_z * CHUNK_SIZE;
-	for (i = 0; i < block_edit_count; ++i) {
+	for (i = first_chunk_edit(chunk->chunk_x, chunk->chunk_z); i >= 0; i = next_chunk_edit(i)) {
 		const BlockEdit *edit = &block_edits[i];
 		int local_x = edit->x - min_x, local_z = edit->z - min_z;
 		if (local_x < 0 || local_x >= CHUNK_SIZE || local_z < 0 || local_z >= CHUNK_SIZE) continue;
@@ -2227,6 +2228,7 @@ void retree_chunk_finish(WorldChunk *chunk)
 {
 	chunk->retree_cursor = 0;
 	if (!tree_changed_slices) return;
+	cave_mark_dirty(chunk);
 	mark_chunk_slices(chunk, tree_changed_slices, 0);
 	if (tree_changed_border) mark_seams_dirty(chunk->chunk_x, chunk->chunk_z);
 }

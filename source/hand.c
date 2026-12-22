@@ -497,7 +497,7 @@ void hand_rod_tip(f32 out[3])
 /* Draws the arm when the hand is empty, otherwise the held item in its place, as vanilla renderItemInFirstPerson. */
 void draw_first_person_hand(void)
 {
-	GXColor light = light_color_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
+	GXColor light = light_color_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
 	int item = equip_item;
 	HandFrame frame;
 	/* EntityPlayer.getItemIcon: the bow frame follows the ticks drawn, 1 to 13, 14 to 17, then 18 on. */

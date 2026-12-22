@@ -287,11 +287,19 @@ static void start_biome_preset(void)
 	create_world_now();
 }
 
-/* Saves the current world, unloads it, and returns to the title menu. */
+/* Saves the current world, unloads it, and returns to the title menu. A save that fails keeps the world, so the player can free some space and try again. Choosing it a second time leaves without saving. */
 static void leave_world(void)
 {
+	static u32 warned_seed;
+	static int warned;
 	if (!sd_ready) show_status("No SD card: world not saved");
-	else if (!save_world()) show_status("Could not save world");
+	else if (!save_world() && !(warned && warned_seed == world_seed)) {
+		warned = 1;
+		warned_seed = world_seed;
+		show_status("Could not save! Quit again to lose changes");
+		return;
+	}
+	warned = 0;
 	reset_world_state();
 	world_active = 0;
 	set_screen(UI_TITLE);
@@ -957,12 +965,15 @@ static u16 last_token;
 static u16 token_serial;
 static volatile u16 gpu_token_done;
 static int fence_callbacks_ok = 1;
+static volatile int fence_misses; /* waits in a row that ran out of time */
 
 #define FENCE_TIMEOUT_US 100000
+#define FENCE_MISS_LIMIT 3
 
 static void fence_reached(u16 token)
 {
 	gpu_token_done = token;
+	fence_misses = 0;
 }
 
 void present_init(void)
@@ -981,7 +992,8 @@ static void wait_token(u16 token)
 	}
 	while ((s16)(gpu_token_done - token) < 0) {
 		if (ticks_to_microsecs(diff_ticks(start, gettime())) > FENCE_TIMEOUT_US) {
-			fence_callbacks_ok = 0;
+			/* One slow frame is no proof that the callbacks are dead, and giving them up makes the CPU wait for the GPU in every frame after. */
+			if (++fence_misses >= FENCE_MISS_LIMIT) fence_callbacks_ok = 0;
 			GX_DrawDone();
 			gpu_token_done = token;
 		}

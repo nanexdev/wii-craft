@@ -104,7 +104,7 @@ int device_place(int block)
 		if (side >= 0) {
 			block = BLOCK_SIGN_WALL;
 			data = side;
-		} else data = (int)floorf((yaw + 3.14159265f) * (16.0f / 6.28318531f) + 0.5f) & 15;
+		} else data = floor_to_int((yaw + 3.14159265f) * (16.0f / 6.28318531f) + 0.5f) & 15;
 		put(place_x, place_y, place_z, block, data);
 		placed(block);
 		sign_placed(place_x, place_y, place_z);

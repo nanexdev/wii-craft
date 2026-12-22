@@ -149,7 +149,7 @@ void update_daylight(void)
 /* The eye inside water or lava switches the whole frame to short fog. */
 void update_eye_fluid(void)
 {
-	int eye = block_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
+	int eye = block_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
 	frame_underwater = is_fluid(eye) && fluid_kind(eye) == FLUID_WATER;
 	frame_in_lava = is_fluid(eye) && fluid_kind(eye) == FLUID_LAVA;
 }
@@ -345,6 +345,24 @@ static int light_feeds_neighbour(WorldChunk *chunk, WorldChunk *const edges[4], 
 	return 0;
 }
 
+/* light_feeds_neighbour for a cell with all six neighbours in its chunk, for both channels at once. Bit 0: sky light, bit 1: block light. */
+static u32 light_feeds_inside(const u8 *light, const u8 *block)
+{
+	/* neighbour_offsets order */
+	static const s16 stride[6] = { CHUNK_SIZE, -CHUNK_SIZE, 1, -1, -CHUNK_HEIGHT * CHUNK_SIZE, CHUNK_HEIGHT * CHUNK_SIZE };
+	const int sky = *light >> 4, lamp = *light & 15;
+	u32 feeds = 0;
+	int dir;
+	for (dir = 0; dir < 6; ++dir) {
+		const int target = block[stride[dir]], there = light[stride[dir]];
+		if (sky - 1 <= there >> 4 && lamp - 1 <= (there & 15) && !(dir == 1 && sky == 15)) continue; /* already as bright, passable or not */
+		if (!light_passable(target)) continue;
+		if (sky > 1 && light_spread(LIGHT_SKY, sky, dir, target) > there >> 4) feeds |= 1u;
+		if (lamp > 1 && lamp - 1 > (there & 15)) feeds |= 2u;
+	}
+	return feeds;
+}
+
 static void light_resolve_edges(const WorldChunk *chunk, WorldChunk *edges[4])
 {
 	edges[0] = find_chunk(chunk->chunk_x - 1, chunk->chunk_z);
@@ -397,7 +415,7 @@ static void light_seed_columns(WorldChunk *chunk)
 static void light_feed_slab(WorldChunk *chunk, int y0, int y1)
 {
 	int base_x = chunk->chunk_x * CHUNK_SIZE, base_z = chunk->chunk_z * CHUNK_SIZE;
-	int local_x, local_z, y, channel;
+	int local_x, local_z, y, channel, interior;
 	WorldChunk *edges[4];
 	light_resolve_edges(chunk, edges);
 	for (local_x = 0; local_x < CHUNK_SIZE; ++local_x)
@@ -411,7 +429,17 @@ static void light_feed_slab(WorldChunk *chunk, int y0, int y1)
 				if (chunk->sky_open[local_x][local_z - 1] > sky_from) sky_from = chunk->sky_open[local_x][local_z - 1];
 				if (chunk->sky_open[local_x][local_z + 1] > sky_from) sky_from = chunk->sky_open[local_x][local_z + 1];
 			}
-			for (y = y0; y < y1; ++y)
+			interior = local_x > 0 && local_x < CHUNK_SIZE - 1 && local_z > 0 && local_z < CHUNK_SIZE - 1;
+			for (y = y0; y < y1; ++y) {
+				const u8 *light = &chunk->light[local_x][y][local_z];
+				if (!(*light & 0xEEu)) continue; /* both levels at most 1: nothing to pass on */
+				if (interior && y > 0 && y < CHUNK_HEIGHT - 1) {
+					/* every neighbour lies in this chunk, so both channels are answered in one look around */
+					u32 feeds = light_feeds_inside(light, &chunk->blocks[local_x][y][local_z]);
+					if ((feeds & 1u) && y < sky_from) light_push(&light_add_queue, LIGHT_SKY, base_x + local_x, y, base_z + local_z, *light >> 4);
+					if (feeds & 2u) light_push(&light_add_queue, LIGHT_BLOCK, base_x + local_x, y, base_z + local_z, *light & 15);
+					continue;
+				}
 				for (channel = 0; channel < LIGHT_CHANNEL_COUNT; ++channel) {
 					int level;
 					if (channel == LIGHT_SKY && y >= sky_from) continue;
@@ -419,6 +447,7 @@ static void light_feed_slab(WorldChunk *chunk, int y0, int y1)
 					if (level > 1 && light_feeds_neighbour(chunk, edges, channel, local_x, y, local_z, level))
 						light_push(&light_add_queue, channel, base_x + local_x, y, base_z + local_z, level);
 				}
+			}
 		}
 }
 

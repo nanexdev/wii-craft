@@ -1,5 +1,6 @@
 #include "chunks.h"
 #include "blocks.h"
+#include "caves.h"
 #include "mem2.h"
 #include "mesh.h"
 #include "state.h"
@@ -40,8 +41,7 @@ void generate_chunk_decorate(WorldChunk *chunk)
 	}
 	if (decorate_chunk_step(chunk)) return;
 	chunk->data_ready = 1;
-	chunk->cave_dirty = 1;
-	chunk->cave_band = 0;
+	cave_mark_dirty(chunk);
 	chunk->slice_dirty = 0xFFFFu;
 	defer_boundary_water(chunk->chunk_x, chunk->chunk_z);
 }
@@ -111,8 +111,8 @@ static void rebuild_chunk_grid(void)
 
 void load_chunk_window(void)
 {
-	int center_x = chunk_coordinate((int)floorf(player_x));
-	int center_z = chunk_coordinate((int)floorf(player_z));
+	int center_x = chunk_coordinate(floor_to_int(player_x));
+	int center_z = chunk_coordinate(floor_to_int(player_z));
 	int slot, x, z;
 	if (world_chunks_initialized && center_x == loaded_center_x && center_z == loaded_center_z) return;
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {

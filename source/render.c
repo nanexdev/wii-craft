@@ -1,3 +1,4 @@
+#include "blockticks.h"
 #include "mobs.h"
 #include "render.h"
 #include "blast.h"
@@ -15,6 +16,7 @@
 #include "state.h"
 #include "world.h"
 
+static void draw_falling_blocks(void);
 /* view * translate(chunk origin), written out so no paired-single matrix routine is involved */
 static void load_chunk_matrix(const WorldChunk *chunk)
 {
@@ -38,28 +40,50 @@ static int draw_count;
 static f32 slot_distance[CHUNK_SLOT_COUNT];
 static u16 slice_visible[CHUNK_SLOT_COUNT]; /* bit per x slice, set when the slice box is in view */
 static u8 slice_bands[CHUNK_SLOT_COUNT][CHUNK_SIZE]; /* per slice, bit per cave band that is also in view */
-/* Per visible slice, bit per MeshGroup whose faces can face the camera. Set once per frame in render_world. */
-static u8 slice_groups[CHUNK_SLOT_COUNT][CHUNK_SIZE];
+/* Per drawable slot and MeshGroup, bit per slice that has bands to draw and whose faces of that group can face the camera. Set once per frame in render_world. */
+static u16 group_slices[CHUNK_SLOT_COUNT][MESH_GROUP_COUNT];
+/* Bands of a group whose faces can face the camera. A band holds cells of one 16-high range, so its faces lie inside that range: canopies and rock tops above the eye drop out here. */
+static u8 group_bands[MESH_GROUP_COUNT];
 
 /* Back faces are culled after the GPU has transformed them, so a direction group that faces away is not submitted. The pad covers camera bob. */
 #define GROUP_CULL_PAD 1.0f
+
+static void compute_group_bands(void)
+{
+	int group, band;
+	for (group = 0; group < MESH_GROUP_COUNT; ++group) group_bands[group] = 0xFFu;
+	for (band = 0; band < CAVE_BANDS; ++band) {
+		const int floor_y = band * CAVE_BAND_HEIGHT, ceil_y = floor_y + CAVE_BAND_HEIGHT - 1;
+		if (!(player_y > (f32)floor_y - GROUP_CULL_PAD)) group_bands[MESH_GROUP_UP] &= (u8)~(1u << band);
+		if (!(player_y < (f32)ceil_y + GROUP_CULL_PAD)) group_bands[MESH_GROUP_DOWN] &= (u8)~(1u << band);
+	}
+}
 
 static void compute_slice_groups(int slot)
 {
 	const WorldChunk *chunk = &world_chunks[slot];
 	f32 base_x = (f32)(chunk->chunk_x * CHUNK_SIZE), base_z = (f32)(chunk->chunk_z * CHUNK_SIZE);
-	/* +z faces lie at z0+1 to z0+16 and -z faces at z0 to z0+15; a face is seen from the side its normal points to */
-	u8 groups = (u8)((1u << MESH_GROUP_OTHER) | (1u << MESH_GROUP_UP) | (1u << MESH_GROUP_DOWN)); /* UP and DOWN are also checked per draw, see group_faces_eye */
+	u32 drawn = 0, up = 0, down = 0, east = 0, west = 0;
 	int slice;
-	if (player_z > base_z + 1.0f - GROUP_CULL_PAD) groups |= (u8)(1u << MESH_GROUP_ZP);
-	if (player_z < base_z + (CHUNK_SIZE - 1) + GROUP_CULL_PAD) groups |= (u8)(1u << MESH_GROUP_ZN);
 	for (slice = 0; slice < CHUNK_SIZE; ++slice) {
 		f32 plane = base_x + (f32)slice; /* -x faces lie here, +x faces one block on */
-		u8 side = groups;
-		if (player_x > plane + 1.0f - GROUP_CULL_PAD) side |= (u8)(1u << MESH_GROUP_XP);
-		if (player_x < plane + GROUP_CULL_PAD) side |= (u8)(1u << MESH_GROUP_XN);
-		slice_groups[slot][slice] = side;
+		u32 bit = 1u << slice;
+		if (!slice_bands[slot][slice]) continue;
+		drawn |= bit;
+		if (player_x > plane + 1.0f - GROUP_CULL_PAD) east |= bit;
+		if (player_x < plane + GROUP_CULL_PAD) west |= bit;
+		/* Up faces lie at or above the lowest geometry of the slice and bottom faces at or below its highest. The bounds come from the same build as the lists. */
+		if (player_y > (f32)chunk->slice_y_lo[slice] - GROUP_CULL_PAD) up |= bit;
+		if (player_y < (f32)chunk->slice_y_hi[slice] + GROUP_CULL_PAD) down |= bit;
 	}
+	group_slices[slot][MESH_GROUP_OTHER] = (u16)drawn;
+	group_slices[slot][MESH_GROUP_UP] = (u16)up;
+	group_slices[slot][MESH_GROUP_DOWN] = (u16)down;
+	group_slices[slot][MESH_GROUP_XP] = (u16)east;
+	group_slices[slot][MESH_GROUP_XN] = (u16)west;
+	/* +z faces lie at z0+1 to z0+16 and -z faces at z0 to z0+15; a face is seen from the side its normal points to */
+	group_slices[slot][MESH_GROUP_ZP] = (u16)(player_z > base_z + 1.0f - GROUP_CULL_PAD ? drawn : 0);
+	group_slices[slot][MESH_GROUP_ZN] = (u16)(player_z < base_z + (CHUNK_SIZE - 1) + GROUP_CULL_PAD ? drawn : 0);
 }
 
 static void sort_drawable_chunks(void)
@@ -113,63 +137,34 @@ static void add_piece(const WorldChunk *chunk, int layer, DrawRun *run, u8 *piec
 	run->size = size;
 }
 
-/*
- * Up faces lie at or above the lowest geometry of the slice and bottom faces at or below its highest. Past those
- * limits the group faces away from the eye, so its list is skipped. The bounds come from the same build as the lists.
- */
-static int group_faces_eye(const WorldChunk *chunk, int slice, int group)
-{
-	if (group == MESH_GROUP_UP) return player_y > (f32)chunk->slice_y_lo[slice] - GROUP_CULL_PAD;
-	if (group == MESH_GROUP_DOWN) return player_y < (f32)chunk->slice_y_hi[slice] + GROUP_CULL_PAD;
-	return 1;
-}
-
-/* Band version of group_faces_eye: a band holds cells of one 16-high range, so its faces lie inside that range. Canopies and rock tops above the eye drop out here. */
-static int group_band_faces_eye(const WorldChunk *chunk, int slice, int band, int group)
-{
-	int floor_y = band * CAVE_BAND_HEIGHT, ceil_y = floor_y + CAVE_BAND_HEIGHT - 1, lo, hi;
-	if (group == MESH_GROUP_UP) {
-		lo = chunk->slice_y_lo[slice] > floor_y ? chunk->slice_y_lo[slice] : floor_y;
-		return player_y > (f32)lo - GROUP_CULL_PAD;
-	}
-	if (group == MESH_GROUP_DOWN) {
-		hi = chunk->slice_y_hi[slice] < ceil_y ? chunk->slice_y_hi[slice] : ceil_y;
-		return player_y < (f32)hi + GROUP_CULL_PAD;
-	}
-	return 1;
-}
-
 /* reverse walks farthest first, which blended water needs. Slices run from the side nearer the camera. */
 static void draw_world_pass(int layer, int reverse)
 {
-	int n, step, group;
+	int n, group;
 	const int cube = mesh_is_cube_layer(layer);
-	const int groups = cube ? MESH_GROUP_COUNT : 1;
+	const int groups = cube ? MESH_GROUP_COUNT : 1, first_list = mesh_list(layer, 0);
 	for (n = 0; n < draw_count; ++n) {
-		int slot = draw_order[reverse ? draw_count - 1 - n : n];
-		WorldChunk *chunk = &world_chunks[slot];
-		int matrix_loaded = 0;
-		int descending = chunk_slices_descend(chunk) != (reverse != 0);
-		if (!slice_visible[slot]) continue;
+		const int slot = draw_order[reverse ? draw_count - 1 - n : n];
+		const u16 *slices = &mesh_list_slices[slot][first_list];
+		const WorldChunk *chunk = &world_chunks[slot];
+		int matrix_loaded = 0, descending = -1;
 		/* Cube arenas are laid out in chunk_slices_descend order, so this walk joins them into one call. Otherwise it draws slice by slice. */
 		for (group = 0; group < groups; ++group) {
+			/* Cube layers draw only the bands the cave search reached and the frustum admits. Other layers have one band, always drawn. */
+			u32 left = slices[group] & (cube ? group_slices[slot][group] : slice_visible[slot]);
 			DrawRun run = { NULL, 0 };
-			for (step = 0; step < CHUNK_SIZE; ++step) {
-				int slice = descending ? CHUNK_SIZE - 1 - step : step;
-				int band;
-				u8 band_mask;
-				const SliceMesh *mesh;
-				if (!(slice_visible[slot] & (1u << slice))) continue;
-				/* Cube layers draw only the bands the cave search reached and the frustum admits. Other layers have one band, always drawn. */
-				band_mask = cube ? slice_bands[slot][slice] : 1;
-				if (!band_mask) continue;
-				if (!(slice_groups[slot][slice] & (1u << group))) continue;
-				if (!group_faces_eye(chunk, slice, group)) continue;
-				mesh = &chunk->slice_mesh[mesh_list(layer, group)][slice];
-				if (!mesh->list) continue;
-				for (band = 0; band < CAVE_BANDS; ++band)
-					if ((band_mask & (1u << band)) && mesh->band_size[band] && group_band_faces_eye(chunk, slice, band, group))
-						add_piece(chunk, layer, &run, (u8 *)mesh->list + mesh->band_start[band], mesh->band_size[band], &matrix_loaded);
+			if (!left) continue;
+			if (descending < 0) descending = chunk_slices_descend(chunk) != (reverse != 0);
+			while (left) {
+				const int slice = descending ? 31 - __builtin_clz(left) : __builtin_ctz(left);
+				const SliceMesh *mesh = &chunk->slice_mesh[first_list + group][slice];
+				u32 bands = mesh->bands & (cube ? slice_bands[slot][slice] & group_bands[group] : 1u);
+				left &= ~(1u << slice);
+				while (bands) {
+					const int band = __builtin_ctz(bands);
+					bands &= bands - 1;
+					add_piece(chunk, layer, &run, mesh->list + mesh->band_at[band] * MESH_UNIT, (u32)(mesh->band_at[band + 1] - mesh->band_at[band]) * MESH_UNIT, &matrix_loaded);
+				}
 			}
 			flush_run(chunk, layer, &run, &matrix_loaded);
 		}
@@ -269,7 +264,7 @@ static int inside_wall(const WallOccluder *o, f32 u, f32 v)
 /* Collects the outer walls facing the eye, from chunks whose cave search is current so the wall data is final. */
 static void build_wall_occluders(const ViewFrustum *frustum)
 {
-	int slot, face, c;
+	int slot, face;
 	wall_occluder_count = 0;
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
 		const WorldChunk *chunk = &world_chunks[slot];
@@ -277,10 +272,8 @@ static void build_wall_occluders(const ViewFrustum *frustum)
 		if (!chunk->valid || !chunk->cave_ready || chunk->cave_dirty) continue;
 		for (face = 0; face < 4; ++face) {
 			WallOccluder o;
-			int top = CHUNK_HEIGHT;
+			const int top = chunk->wall_min[face];
 			f32 along0, along1, cross, eye;
-			for (c = 0; c < CHUNK_SIZE; ++c)
-				if (chunk->wall_top[face][c] < top) top = chunk->wall_top[face][c];
 			if (top == 0) continue;
 			o.axis = (u8)(face < 2 ? 0 : 1);
 			o.positive = (u8)(face == 0 || face == 2);
@@ -318,14 +311,9 @@ static void cull_chunks_behind_walls(const ViewFrustum *frustum)
 		const WorldChunk *chunk = &world_chunks[slot];
 		f32 u[8] = { 0.0f }, v[8] = { 0.0f };
 		f32 x0, x1, z0, z1, y0, y1;
-		int lo = CHUNK_HEIGHT, hi = -1, s, corner, projected = 0, behind = 0;
+		int lo = chunk->mesh_y_lo, hi = chunk->mesh_y_hi, corner, projected = 0, behind = 0;
 		if (!chunk_drawable[slot]) continue;
-		for (s = 0; s < CHUNK_SIZE; ++s) {
-			if (chunk->slice_y_lo[s] > chunk->slice_y_hi[s]) continue;
-			if (chunk->slice_y_lo[s] < lo) lo = chunk->slice_y_lo[s];
-			if (chunk->slice_y_hi[s] > hi) hi = chunk->slice_y_hi[s];
-		}
-		if (hi < 0) continue;
+		if (hi < lo) continue;
 		x0 = (f32)(chunk->chunk_x * CHUNK_SIZE);
 		x1 = x0 + CHUNK_SIZE;
 		z0 = (f32)(chunk->chunk_z * CHUNK_SIZE);
@@ -398,27 +386,46 @@ static void build_sheet_occluders(const ViewFrustum *frustum)
  */
 static void cover_chunk_bands(const ViewFrustum *frustum)
 {
-	int slot, band, s, corner;
+	const f32 *fwd = frustum->fwd, *right = frustum->right, *up = frustum->up;
+	f32 highest = 0.0f;
+	int slot, band, s, corner, level;
+	memset(band_covered, 0, sizeof(band_covered));
+	for (s = 0; s < sheet_occluder_count; ++s) if (sheet_occluders[s].top > highest) highest = sheet_occluders[s].top;
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
 		const WorldChunk *chunk = &world_chunks[slot];
-		f32 x0 = (f32)(chunk->chunk_x * CHUNK_SIZE), z0 = (f32)(chunk->chunk_z * CHUNK_SIZE);
-		f32 x1 = x0 + CHUNK_SIZE, z1 = z0 + CHUNK_SIZE;
-		band_covered[slot] = 0;
+		f32 u[CAVE_BANDS + 1][4], v[CAVE_BANDS + 1][4];
+		u8 front[CAVE_BANDS + 1]; /* 1: every corner at this level is in front of the eye, so u and v are set */
+		int next_level = 0;
+		u32 bands;
 		if (!chunk_drawable[slot] || !sheet_occluder_count) continue;
+		bands = cave_visible_bands(slot); /* the others are not drawn anyway */
 		for (band = 0; band < CAVE_BANDS; ++band) {
-			f32 y0 = (f32)(band * CAVE_BAND_HEIGHT), y1 = y0 + CAVE_BAND_HEIGHT;
-			f32 u[8], v[8];
-			int ok = 1;
-			for (corner = 0; corner < 8 && ok; ++corner) {
-				f32 x = (corner & 1) ? x1 : x0, y = (corner & 2) ? y1 : y0, z = (corner & 4) ? z1 : z0;
-				if (!project_point(frustum, x, y, z, &u[corner], &v[corner])) ok = 0;
+			f32 y1 = (f32)((band + 1) * CAVE_BAND_HEIGHT);
+			if (y1 >= highest) break;
+			if (!(bands & (1u << band))) continue;
+			if (next_level < band) next_level = band;
+			/* the corners between two bands belong to both */
+			for (level = next_level; level <= band + 1; ++level) {
+				f32 dy = (f32)(level * CAVE_BAND_HEIGHT) - player_y;
+				front[level] = 1;
+				for (corner = 0; corner < 4; ++corner) {
+					f32 dx = (f32)((chunk->chunk_x + (corner & 1)) * CHUNK_SIZE) - player_x, dz = (f32)((chunk->chunk_z + (corner >> 1)) * CHUNK_SIZE) - player_z;
+					f32 depth = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+					if (depth <= 0.0f) {
+						front[level] = 0;
+						break;
+					}
+					u[level][corner] = (dx * right[0] + dy * right[1] + dz * right[2]) / depth;
+					v[level][corner] = (dx * up[0] + dy * up[1] + dz * up[2]) / depth;
+				}
 			}
-			if (!ok) continue;
+			next_level = band + 2;
+			if (!front[band] || !front[band + 1]) continue;
 			for (s = 0; s < sheet_occluder_count; ++s) {
 				const SheetOccluder *sheet = &sheet_occluders[s];
 				int inside = y1 < sheet->top;
 				for (corner = 0; corner < 8 && inside; ++corner)
-					inside = inside_quad(sheet->u, sheet->v, sheet->sign, u[corner], v[corner]);
+					inside = inside_quad(sheet->u, sheet->v, sheet->sign, u[band + (corner >> 2)][corner & 3], v[band + (corner >> 2)][corner & 3]);
 				if (inside) {
 					band_covered[slot] |= (u8)(1u << band);
 					break;
@@ -430,12 +437,9 @@ static void cover_chunk_bands(const ViewFrustum *frustum)
 
 static u32 band_count(u8 bands)
 {
-	u32 n = 0;
-	while (bands) {
-		n += bands & 1u;
-		bands >>= 1;
-	}
-	return n;
+	u32 n = bands - ((bands >> 1) & 0x55u);
+	n = (n & 0x33u) + ((n >> 2) & 0x33u);
+	return (n + (n >> 4)) & 0x0Fu;
 }
 
 static void setup_block_cube_pipeline(void);
@@ -557,6 +561,7 @@ void render_world(void)
 	u32 lava_frame = ping_pong_frame(video_frames / LAVA_FRAME_TICKS, LAVA_FRAME_COUNT);
 	ViewFrustum frustum;
 	build_view_frustum(&frustum);
+	compute_group_bands();
 	cave_update_visibility(player_x, player_y, player_z);
 	debug_dl_calls = 0;
 	debug_dl_kb = 0;
@@ -569,26 +574,20 @@ void render_world(void)
 		pass_mark = gettime();
 	}
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot)
-		chunk_drawable[slot] = world_chunks[slot].valid && world_chunks[slot].mesh_ready && chunk_in_frustum(&frustum, &world_chunks[slot]);
+		chunk_drawable[slot] = (u8)(world_chunks[slot].valid && world_chunks[slot].mesh_ready ? chunk_in_frustum(&frustum, &world_chunks[slot]) : 0);
 	cull_chunks_behind_walls(&frustum);
 	build_sheet_occluders(&frustum);
 	cover_chunk_bands(&frustum);
 	debug_sheet_chunks = (u32)sheet_occluder_count;
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
 		int slice;
-		u8 cave = cave_visible_bands(slot);
 		slice_visible[slot] = 0;
 		if (!chunk_drawable[slot]) continue;
+		slice_visible[slot] = (u16)chunk_slices_in_frustum(&frustum, &world_chunks[slot], chunk_drawable[slot], cave_visible_bands(slot), slice_bands[slot]);
 		for (slice = 0; slice < CHUNK_SIZE; ++slice) {
-			u8 bands = 0;
-			int band;
-			slice_bands[slot][slice] = 0;
-			if (!slice_in_frustum(&frustum, &world_chunks[slot], slice)) continue;
-			slice_visible[slot] |= (u16)(1u << slice);
-			for (band = 0; band < CAVE_BANDS; ++band)
-				if ((cave & (1u << band)) && slice_band_in_frustum(&frustum, &world_chunks[slot], slice, band)) bands |= (u8)(1u << band);
-			debug_bands_before += band_count(bands);
-			slice_bands[slot][slice] = (u8)(bands & (u8)~band_covered[slot]);
+			if (!slice_bands[slot][slice]) continue;
+			debug_bands_before += band_count(slice_bands[slot][slice]);
+			slice_bands[slot][slice] &= (u8)~band_covered[slot];
 			debug_bands_after += band_count(slice_bands[slot][slice]);
 		}
 		compute_slice_groups(slot);
@@ -631,6 +630,7 @@ void render_world(void)
 	draw_fires();
 	draw_mob_flames();
 	draw_chest_lids();
+	draw_falling_blocks();
 	draw_blast(0);
 	set_world_fog(1);
 	setup_fluid_pipeline(&water_texture, 1);
@@ -991,8 +991,8 @@ static int shadow_quad_count;
 static void shadow_add(f32 cx, f32 feet, f32 cz, f32 size, f32 opaque)
 {
 	f32 dx = cx - player_x, dz = cz - player_z, dy = feet - player_y, dist_sq = dx * dx + dy * dy + dz * dz, opacity = (1.0f - dist_sq / 256.0f) * opaque;
-	int x_lo = (int)floorf(cx - size), x_hi = (int)floorf(cx + size), z_lo = (int)floorf(cz - size), z_hi = (int)floorf(cz + size);
-	int x, z, y_top = (int)floorf(feet), y_bottom = (int)floorf(feet - size);
+	int x_lo = floor_to_int(cx - size), x_hi = floor_to_int(cx + size), z_lo = floor_to_int(cz - size), z_hi = floor_to_int(cz + size);
+	int x, z, y_top = floor_to_int(feet), y_bottom = floor_to_int(feet - size);
 	if (opacity <= 0.0f) return;
 	for (x = x_lo; x <= x_hi; ++x)
 		for (z = z_lo; z <= z_hi; ++z) {
@@ -1088,6 +1088,45 @@ static void draw_shadows(void)
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 }
 
+/* Sand, gravel and anvils on the way down, drawn as the block they are (RenderFallingBlock). */
+static void draw_falling_blocks(void)
+{
+	static const ModelBox cube;
+	int i, b, face, c, k, ready = 0;
+	for (i = 0; i < FALL_MAX; ++i) {
+		const FallingBlock *f = &falling_blocks[i];
+		ModelBox boxes[FENCE_MAX_BOXES];
+		int count, model;
+		GXColor light;
+		if (!f->active) continue;
+		if (!ready) { setup_block_cube_pipeline(); ready = 1; }
+		model = is_model(f->block);
+		count = model ? model_boxes(f->block, 0, boxes) : 1;
+		if (!model) boxes[0] = cube;
+		light = light_color_at(f->x, floor_to_int(f->y + 0.5f), f->z);
+		GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(24 * count));
+		for (b = 0; b < count; ++b) {
+			f32 lo[3] = { 0.0f, 0.0f, 0.0f }, hi[3] = { 1.0f, 1.0f, 1.0f };
+			if (model) model_bounds(f->block, &boxes[b], lo, hi);
+			for (face = 0; face < 6; ++face) {
+				int tile = model ? model_face_tile(&boxes[b], face) : layer_tile(f->block, face, LAYER_OPAQUE);
+				f32 st[4] = { 0.0f, 16.0f, 0.0f, 16.0f };
+				if (model) model_face_texels(lo, hi, face, boxes[b].flip, st);
+				for (c = 0; c < 4; ++c) {
+					f32 o[3], s, t;
+					for (k = 0; k < 3; ++k) o[k] = box_face_corners[face][c][k] ? hi[k] : lo[k];
+					s = (st[0] + box_face_tc[face][c][0] * (st[1] - st[0])) / 16.0f;
+					t = (st[2] + box_face_tc[face][c][1] * (st[3] - st[2])) / 16.0f;
+					GX_Position3f32((f32)f->x + o[0], f->y + o[1], (f32)f->z + o[2]);
+					GX_Color4u8(light.r, light.g, light.b, light.a);
+					GX_TexCoord2f32(atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
+				}
+			}
+		}
+		GX_End();
+	}
+}
+
 /* Primed TNT and the explosion sprites. TNT is a textured block that swells over its last ten ticks and flashes white every other five, as RenderTntPrimed does. The blast is the 4 by 4 sheet of explosion.png, billboards that run through their 16 frames. */
 static void draw_blast(int sprites)
 {
@@ -1101,7 +1140,7 @@ static void draw_blast(int sprites)
 			f32 f = t->fuse + 1.0f, scale = 1.0f;
 			GXColor light;
 			if (!t->active) continue;
-			light = light_color_at((int)floorf(t->x), (int)floorf(t->y), (int)floorf(t->z));
+			light = light_color_at(floor_to_int(t->x), floor_to_int(t->y), floor_to_int(t->z));
 			if (f < 10.0f) {
 				f32 g = 1.0f - f / 10.0f;
 				if (g < 0.0f) g = 0.0f;
@@ -1196,7 +1235,7 @@ static void draw_chest_drop(const Entity *e, const EntityDef *def)
 	int count = model_boxes(BLOCK_CHEST, 0, boxes), i, face, c, k;
 	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED, sin_a = sinf(angle), cos_a = cosf(angle);
 	f32 cy = entity_draw_y(e, def->size);
-	GXColor light = light_color_at((int)floorf(e->x), (int)floorf(e->y + 0.5f), (int)floorf(e->z));
+	GXColor light = light_color_at(floor_to_int(e->x), floor_to_int(e->y + 0.5f), floor_to_int(e->z));
 	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(24 * count));
 	for (i = 0; i < count; ++i) {
 		f32 lo[3], hi[3];
@@ -1226,7 +1265,7 @@ static void draw_block_cube(const Entity *e, const EntityDef *def)
 	f32 sin_a = sinf(angle);
 	f32 cos_a = cosf(angle);
 	f32 cy = entity_draw_y(e, def->size);
-	GXColor light = light_color_at((int)floorf(e->x), (int)floorf(e->y + 0.5f), (int)floorf(e->z));
+	GXColor light = light_color_at(floor_to_int(e->x), floor_to_int(e->y + 0.5f), floor_to_int(e->z));
 	if (e->item == BLOCK_CHEST) {
 		draw_chest_drop(e, def);
 		return;
@@ -1274,7 +1313,7 @@ static void draw_flat_entity(const Entity *e, const EntityDef *def)
 	FlatItem src;
 	EntityFlatXf xf;
 	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED;
-	GXColor light = light_color_at((int)floorf(e->x), (int)floorf(e->y + 0.5f), (int)floorf(e->z));
+	GXColor light = light_color_at(floor_to_int(e->x), floor_to_int(e->y + 0.5f), floor_to_int(e->z));
 	flat_item_source(&src, e->item, light);
 	xf.cx = e->x;
 	xf.cy = entity_draw_y(e, def->size);
@@ -1330,7 +1369,7 @@ static void draw_xp_orbs(void)
 		r = (u8)((sinf(phase) + 1.0f) * 0.5f * 255.0f);
 		g = 255;
 		b = (u8)((sinf(phase + 4.1887903f) + 1.0f) * 0.1f * 255.0f);
-		light = light_color_at((int)floorf(cx), (int)floorf(cy), (int)floorf(cz));
+		light = light_color_at(floor_to_int(cx), floor_to_int(cy), floor_to_int(cz));
 		lit = (f32)(light.r * (int)frame_daylight_color.r / 255);
 		{
 			/* EntityXPOrb.getBrightnessForRender lifts the block light by half a scale, so an orb never goes fully dark */
@@ -1391,11 +1430,11 @@ static void draw_particle_chips(const f32 *right, const f32 *up, int tinted)
 {
 	const AtlasGrid *grid = tinted ? &tint_grid : &block_grid;
 	int i, k, count = 0;
-	for (i = 0; i < PARTICLE_MAX; ++i) if (particles[i].active && particles[i].type == PT_CHIP && particles[i].tinted == tinted) ++count;
+	for (i = 0; i < particle_end; ++i) if (particles[i].active && particles[i].type == PT_CHIP && particles[i].tinted == tinted) ++count;
 	if (!count) return;
 	GX_LoadTexObj(tinted ? &tint_texture : &block_atlas_texture, GX_TEXMAP0);
 	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(count * 4));
-	for (i = 0; i < PARTICLE_MAX; ++i) {
+	for (i = 0; i < particle_end; ++i) {
 		const Particle *p = &particles[i];
 		if (!p->active || p->type != PT_CHIP || p->tinted != tinted) continue;
 		for (k = 0; k < 4; ++k) {
@@ -1413,11 +1452,11 @@ static void draw_particle_chips(const f32 *right, const f32 *up, int tinted)
 static void draw_particle_items(const f32 *right, const f32 *up)
 {
 	int i, k, count = 0;
-	for (i = 0; i < PARTICLE_MAX; ++i) if (particles[i].active && particles[i].type == PT_ITEM) ++count;
+	for (i = 0; i < particle_end; ++i) if (particles[i].active && particles[i].type == PT_ITEM) ++count;
 	if (!count) return;
 	GX_LoadTexObj(&item_atlas_texture, GX_TEXMAP0);
 	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(count * 4));
-	for (i = 0; i < PARTICLE_MAX; ++i) {
+	for (i = 0; i < particle_end; ++i) {
 		const Particle *p = &particles[i];
 		if (!p->active || p->type != PT_ITEM) continue;
 		for (k = 0; k < 4; ++k) {
@@ -1435,11 +1474,11 @@ static void draw_particle_items(const f32 *right, const f32 *up)
 static void draw_particle_sprites(const f32 *right, const f32 *up)
 {
 	int i, k, count = 0;
-	for (i = 0; i < PARTICLE_MAX; ++i) if (particles[i].active && particles[i].type != PT_CHIP && particles[i].type != PT_ITEM) ++count;
+	for (i = 0; i < particle_end; ++i) if (particles[i].active && particles[i].type != PT_CHIP && particles[i].type != PT_ITEM) ++count;
 	if (!count) return;
 	GX_LoadTexObj(&particle_texture, GX_TEXMAP0);
 	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(count * 4));
-	for (i = 0; i < PARTICLE_MAX; ++i) {
+	for (i = 0; i < particle_end; ++i) {
 		const Particle *p = &particles[i];
 		f32 u0, v0;
 		if (!p->active || p->type == PT_CHIP || p->type == PT_ITEM) continue;

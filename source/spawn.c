@@ -139,8 +139,8 @@ void spawn_at_world(const char *loading_text)
 		jrand_set_seed(&rand, gettime());
 		seeded = 1;
 	}
-	x = (int)floorf(spawn_x) + jrand_next_int(&rand, SCATTER * 2) - SCATTER;
-	z = (int)floorf(spawn_z) + jrand_next_int(&rand, SCATTER * 2) - SCATTER;
+	x = floor_to_int(spawn_x) + jrand_next_int(&rand, SCATTER * 2) - SCATTER;
+	z = floor_to_int(spawn_z) + jrand_next_int(&rand, SCATTER * 2) - SCATTER;
 	load_around(x + 0.5f, z + 0.5f, loading_text);
 	stand_at((f32)top_of_ground(x, z));
 }

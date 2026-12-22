@@ -1,8 +1,11 @@
+#include "farming.h"
+#include "blockticks.h"
 #include "world_edit.h"
 #include "devices.h"
 #include "signs.h"
 #include "blocks.h"
 #include "blockdata.h"
+#include "caves.h"
 #include "gameplay.h"
 #include "items.h"
 #include "lighting.h"
@@ -31,6 +34,7 @@ static void write_block(int world_x, int y, int world_z, u8 block)
 	if (!record_block_edit(world_x, y, world_z, block)) return;
 	if (!chunk) return;
 	chunk_set_block(chunk, local_x, y, local_z, block);
+	if (is_opaque(old) || is_opaque(block)) cave_mark_dirty(chunk); /* anything else leaves the air and the occluding walls as they were */
 	/* a block that keeps data loses it when it becomes another kind; chests and furnaces spill their contents */
 	if (old == BLOCK_JUKEBOX && block != BLOCK_JUKEBOX) jukebox_removed(world_x, y, world_z, bdata_get(world_x, y, world_z));
 	if (old == BLOCK_BED && block != BLOCK_BED) {
@@ -149,6 +153,12 @@ static void break_unsupported_blocks(int x, int y, int z)
 		if (survival_active && (block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS)) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block, 1);
 		/* what hung on a block that went falls as its item; a door drops from its lower half only */
 		if (survival_active && device && !(door && (bdata_get(tx, ty, tz) & 1))) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block == BLOCK_OAK_DOOR ? ITEM_WOODEN_DOOR : block == BLOCK_IRON_DOOR ? ITEM_IRON_DOOR : (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) ? ITEM_SIGN : block, 1);
+		if (survival_active && farm_is_crop(block)) farm_harvest(block, tx, ty, tz);
+		else if (survival_active && !device && block != BLOCK_SUGAR_CANE && block != BLOCK_CACTUS && block != BLOCK_TALL_GRASS && block != BLOCK_FERN && block != BLOCK_DEAD_BUSH) {
+			/* torches, ladders and flowers come away as items */
+			int drop = block_def(block)->drop ? block_def(block)->drop : block;
+			spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, drop, 1);
+		}
 		write_block(tx, ty, tz, BLOCK_AIR);
 		if (plant || door) break_unsupported_blocks(tx, ty, tz);
 	}
@@ -170,12 +180,13 @@ static void grass_under_change(int x, int y, int z, int block)
 
 void set_block(int world_x, int y, int world_z, u8 block)
 {
-	int kind;
+	int kind, old = block_at(world_x, y, world_z);
 	write_block(world_x, y, world_z, block);
 	grass_under_change(world_x, y, world_z, block);
 	break_unsupported_blocks(world_x, y, world_z);
 	for (kind = 0; kind < FLUID_COUNT; ++kind) queue_fluid_neighbors(kind, world_x, y, world_z);
 	if (is_fluid(block)) fluid_mix(fluid_kind(block), world_x, y, world_z);
+	blockticks_changed(world_x, y, world_z, old, block);
 }
 
 /* Amount of one fluid kind in a block. Air, solids and the other fluid give 0. */
@@ -324,6 +335,7 @@ static void fluid_mix(int kind, int x, int y, int z)
 		if (other_kind == FLUID_LAVA) target = source ? BLOCK_OBSIDIAN : BLOCK_COBBLESTONE;
 		else target = source ? BLOCK_STONE : BLOCK_COBBLESTONE;
 		write_block(nx, ny, nz, (u8)target);
+		if (block_at(nx, ny, nz) == other) continue; /* the edit list is full */
 		for (k = 0; k < FLUID_COUNT; ++k) queue_fluid_neighbors(k, nx, ny, nz);
 		begin_fluid_view(x, y, z);
 	}
@@ -343,6 +355,7 @@ static void update_fluid_cell(int kind, int x, int y, int z)
 	if (is_fluid(desired) && fluid_kind(desired) == kind) fluid_mix(kind, x, y, z);
 	if (desired == block || (desired == BLOCK_AIR && (is_plant(block) || block == BLOCK_FIRE || is_model(block) || is_flat(block)))) return; /* only fluid puts a fire out or washes away a button or a lily pad, an empty fluid cell does not erase them */
 	write_block(x, y, z, (u8)desired);
+	if (block_at(x, y, z) == block) return; /* the edit list is full: queueing the neighbours would repeat this forever. Not fluid_block, whose view still holds the old block. */
 	break_unsupported_blocks(x, y, z);
 	queue_fluid_neighbors(kind, x, y, z);
 }

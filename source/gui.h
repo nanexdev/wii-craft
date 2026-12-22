@@ -33,5 +33,6 @@ void gui_world_text_begin(void);
 void gui_world_text(const char *text, const f32 origin[3], const f32 right[3], const f32 down[3]);
 void gui_world_text_end(void);
 void draw_hud(void);
+void draw_achievement_toast(void);
 void draw_inventory_screen(void);
 void draw_status_message(void);

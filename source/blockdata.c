@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BDATA_CAP 4096 /* power of two */
+#define BDATA_CAP 16384 /* power of two. A full table drops new values. */
 
 typedef struct {
 	s32 x, z;
@@ -48,7 +48,13 @@ void bdata_set(int x, int y, int z, u8 value)
 	u32 i, n;
 	if (e) {
 		if (value) e->value = value;
-		else e->state = 2;
+		else {
+			/* A search stops at the first empty entry, so a freed entry may only be emptied when an empty one follows. Freed ones that pile up would make every miss walk the table. */
+			i = (u32)(e - bdata);
+			if (bdata[(i + 1) & (BDATA_CAP - 1)].state != 0) { e->state = 2; return; }
+			e->state = 0;
+			for (i = (i - 1) & (BDATA_CAP - 1); bdata[i].state == 2; i = (i - 1) & (BDATA_CAP - 1)) bdata[i].state = 0;
+		}
 		return;
 	}
 	if (!value) return;

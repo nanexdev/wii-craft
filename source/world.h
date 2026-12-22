@@ -26,6 +26,8 @@ void mark_all_loaded_dirty(void);
 void mark_chunk_slices(WorldChunk *chunk, u32 slice_bits, int defer);
 int record_block_edit(int x, int y, int z, u8 block);
 void rebuild_block_edit_index(void);
+int first_chunk_edit(int chunk_x, int chunk_z);
+int next_chunk_edit(int entry);
 void reset_block_edits(void);
 u8 block_at(int world_x, int y, int world_z);
 extern GXColor frame_daylight_color;

@@ -95,6 +95,7 @@ typedef struct {
 	f32 grow_age; /* growingAge: negative while a baby, counting up to 0; positive is the breeding cooldown counting down */
 	f32 love; /* inLove: ticks left looking for a mate */
 	f32 mate_time; /* ticks spent next to the mate */
+	f32 egg_time; /* chicken: ticks to the next egg, 0 before the first is set */
 	f32 swish; /* horse: ticks into a tail swish, 0 when still */
 	u8 color; /* sheep fleece colour 0 to 15 */
 	u8 sheared; /* sheep without its wool */
@@ -152,6 +153,12 @@ f32 mobs_half_width(int index);
 /* Adds motion to a mob, as an explosion does. */
 void mobs_ignite(int index, f32 ticks);
 void mobs_lightning(f32 x, f32 y, f32 z);
+/* A falling anvil hurts what is in its column. */
+void mobs_hurt_cell(int x, int y, int z, f32 amount);
+/* A monster within 8 blocks sideways and 5 up or down, which keeps the player awake. */
+int mobs_monster_near(int x, int y, int z);
+/* After a player's arrow: a skeleton shot dead from fifty blocks off is Sniper Duel. */
+void mobs_arrow_landed(int index);
 void mobs_push(int index, f32 vx, f32 vy, f32 vz);
 /* A pumpkin was just placed at the cell: when two snow blocks lie under it, they and the pumpkin become a snow golem. Returns 1 when they did. */
 int mobs_try_build_golem(int x, int y, int z);

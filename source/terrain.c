@@ -284,12 +284,21 @@ static void compute_node_column(const u8 *cells, int i, int j, int nx, int nz, f
 	f64 d25;
 	f64 d27;
 	f64 d29;
+	int need_min = 0, need_max = 0;
 	int y;
 
 	octave_populate2d(&noise_depth, &depth, nx, nz, 1, 1, DEPTH_FREQ, DEPTH_FREQ);
 	octave_populate(&noise_main, main_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, MAIN_FREQ_XZ, MAIN_FREQ_Y, MAIN_FREQ_XZ);
-	octave_populate(&noise_min, min_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
-	octave_populate(&noise_max, max_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
+	/* The main noise picks between the two limits, and outside 0 to 1 it takes one of them as it is. A limit that no height of this column uses is not worked out: each costs 16 octaves. */
+	for (y = 0; y < NODE_Y_COUNT; ++y) {
+		f64 pick = (main_v[y] / 10.0 + 1.0) / 2.0;
+		if (!(pick > 1.0)) need_min = 1;
+		if (!(pick < 0.0)) need_max = 1;
+	}
+	if (need_min) octave_populate(&noise_min, min_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
+	else memset(min_v, 0, sizeof(min_v));
+	if (need_max) octave_populate(&noise_max, max_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
+	else memset(max_v, 0, sizeof(max_v));
 
 	blend_node(cells, CELL_SIDE, i, j, &root, &var);
 

@@ -152,7 +152,7 @@ static void run_timer(s32 *ticks, u8 *on, int lasts, int least)
 
 static void strike(void)
 {
-	int x = (int)floorf(player_x) + rnd(97) - 48, z = (int)floorf(player_z) + rnd(97) - 48;
+	int x = floor_to_int(player_x) + rnd(97) - 48, z = floor_to_int(player_z) + rnd(97) - 48;
 	int y;
 	if (!find_chunk(chunk_coordinate(x), chunk_coordinate(z))) return;
 	y = column_height(x, z);
@@ -175,7 +175,7 @@ static void strike(void)
 /* Snow settles and still water freezes in the cold, a column at a time: a chunk gets one try in sixteen ticks. */
 static void settle(void)
 {
-	int x = (int)floorf(player_x) + rnd(64) - 32, z = (int)floorf(player_z) + rnd(64) - 32, y, below, i;
+	int x = floor_to_int(player_x) + rnd(64) - 32, z = floor_to_int(player_z) + rnd(64) - 32, y, below, i;
 	if (!find_chunk(chunk_coordinate(x), chunk_coordinate(z))) return;
 	y = column_height(x, z);
 	if (y < 2 || y >= CHUNK_HEIGHT || weather_precip(x, y, z) != 2 || light_level_at(LIGHT_BLOCK, x, y, z) >= 10) return;
@@ -214,16 +214,16 @@ static void rain_sounds(void)
 	int x, z, y, i;
 	/* drops bouncing off whatever is open around the player */
 	for (i = 0; i < (int)(rain * 4.0f); ++i) {
-		x = (int)floorf(player_x) + rnd(21) - 10;
-		z = (int)floorf(player_z) + rnd(21) - 10;
+		x = floor_to_int(player_x) + rnd(21) - 10;
+		z = floor_to_int(player_z) + rnd(21) - 10;
 		y = column_height(x, z);
 		if (y > (int)player_y + 8 || y < (int)player_y - 10 || weather_precip(x, y, z) != 1) continue;
 		spawn_splash((f32)x + rndf(), (f32)y + 0.1f, (f32)z + rndf(), 0.0f, 0.02f, 0.0f);
 	}
 	if (sound_wait > 0.0f) return;
 	sound_wait = 8.0f + (f32)rnd(8);
-	x = (int)floorf(player_x);
-	z = (int)floorf(player_z);
+	x = floor_to_int(player_x);
+	z = floor_to_int(player_z);
 	if (weather_precip(x, (int)player_y, z) != 1) return;
 	/* quieter and lower under a roof */
 	if (column_height(x, z) > (int)player_y + 1) sound_play_rain((int)(rain * 35.0f), 60);
@@ -328,7 +328,7 @@ static void draw_bolt(void)
 /* EntityRenderer.renderRainSnow: around the player a sheet in every column, turned to face them, from where the rain stops to a little above the eye. */
 void weather_draw(void)
 {
-	int px = (int)floorf(player_x), py = (int)floorf(player_y), pz = (int)floorf(player_z), dx, dz, pass;
+	int px = floor_to_int(player_x), py = floor_to_int(player_y), pz = floor_to_int(player_z), dx, dz, pass;
 	u8 shade;
 	if ((rain <= 0.0f && !bolt_alive) || frame_underwater || frame_in_lava) return;
 	setup_mob_pipeline();

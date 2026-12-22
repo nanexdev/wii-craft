@@ -29,16 +29,23 @@ static inline void jrand_skip_int5(JavaRandom *rand)
 }
 f64 jrand_next_double(JavaRandom *rand);
 
+#define NOISE_COLUMN_MAX 33
+
 /* awj, NoiseGeneratorImproved. Offsets xo, yo, zo and a 512 entry permutation (256 values repeated). */
 typedef struct {
 	f64 xo, yo, zo;
 	u8 d[512];
+	/* What the y samples of a column come to, which is the same for every column of a world. Kept from the last column with the same Y, fy and sy. */
+	int column_count; /* 0 when nothing is kept */
+	f64 column_y, column_step;
+	f64 column_frac[NOISE_COLUMN_MAX], column_fade[NOISE_COLUMN_MAX];
+	u8 column_cell[NOISE_COLUMN_MAX];
 } ImprovedNoise;
 
 void improved_init(ImprovedNoise *noise, JavaRandom *rand);
 
 /* Adds one octave into arr, then divides by amp. Layout arr[(x * sz + z) * sy + y]. sy == 1 selects the 2D path. */
-void improved_populate(const ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz, f64 amp);
+void improved_populate(ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz, f64 amp);
 
 /* awk, NoiseGeneratorOctaves. */
 #define OCTAVE_MAX 16
@@ -50,9 +57,9 @@ typedef struct {
 
 void octave_init(OctaveNoise *noise, JavaRandom *rand, int count);
 /* awk.a(double[], x, y, z, sx, sy, sz, fx, fy, fz). Zeroes arr first. */
-void octave_populate(const OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz);
+void octave_populate(OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz);
 /* 2D awk.a(double[], x, z, sx, sz, fx, fz, amp). y is fixed at 10 and fy at 1.0, as in 1.7.10. amp is not used. */
-void octave_populate2d(const OctaveNoise *noise, f64 *arr, f64 x, f64 z, int sx, int sz, f64 fx, f64 fz);
+void octave_populate2d(OctaveNoise *noise, f64 *arr, f64 x, f64 z, int sx, int sz, f64 fx, f64 fz);
 
 /* awo, SimplexNoise. Offsets xo, zo and a 512 entry permutation. */
 typedef struct {

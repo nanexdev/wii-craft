@@ -136,8 +136,18 @@ static u64 cseed(u64 world, s64 x, s64 z)
 /* nextInt(bound): signed high bits, then advance the chunk seed. */
 static int nint(u64 *seed, u64 world, int bound)
 {
-	s64 r = ((s64)*seed >> 24) % bound;
-	if (r < 0) r += bound;
+	/* (signed high 40 bits) mod bound, never negative. A 64-bit division is a slow library call, so small bounds take the value 16 bits
+	 * at a time. The remainder shifted up by 16 has to fit 32 bits, which the river layer's 299999 does not. */
+	s32 r;
+	if (bound <= 65536) {
+		const u32 low = (u32)(*seed >> 24) & 0xFFFFu;
+		s32 high = (s32)((s64)*seed >> 40) % bound;
+		if (high < 0) high += bound;
+		r = (s32)((((u32)high << 16) | low) % (u32)bound);
+	} else {
+		r = (s32)(((s64)*seed >> 24) % bound);
+		if (r < 0) r += bound;
+	}
 	*seed = *seed * (*seed * GL_MULT + GL_ADD) + world;
 	return (int)r;
 }

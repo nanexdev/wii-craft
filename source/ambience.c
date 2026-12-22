@@ -277,7 +277,7 @@ static void cave_ambience(f32 ticks)
 		return;
 	}
 	for (tries = 0; tries < 6; ++tries) {
-		int x = (int)floorf(player_x) + (int)(ambience_random() * 17.0f) - 8, y = (int)floorf(player_y) + (int)(ambience_random() * 17.0f) - 8, z = (int)floorf(player_z) + (int)(ambience_random() * 17.0f) - 8;
+		int x = floor_to_int(player_x) + (int)(ambience_random() * 17.0f) - 8, y = floor_to_int(player_y) + (int)(ambience_random() * 17.0f) - 8, z = floor_to_int(player_z) + (int)(ambience_random() * 17.0f) - 8;
 		f32 dx = (f32)x + 0.5f - player_x, dy = (f32)y + 0.5f - player_y, dz = (f32)z + 0.5f - player_z;
 		if (y < 1 || y >= CHUNK_HEIGHT || block_at(x, y, z) != BLOCK_AIR) continue;
 		if (light_level_at(LIGHT_BLOCK, x, y, z) > (int)(ambience_random() * 8.0f) || light_level_at(LIGHT_SKY, x, y, z) > 0) continue;
@@ -293,7 +293,7 @@ void update_ambience(f32 ticks)
 	cave_ambience(ticks);
 	static f32 carry;
 	int i, samples;
-	int px = (int)floorf(player_x), py = (int)floorf(player_y), pz = (int)floorf(player_z);
+	int px = floor_to_int(player_x), py = floor_to_int(player_y), pz = floor_to_int(player_z);
 	TIME_UPDATE(UPD_FIRE, apply_changes(); fire_update_all(ticks));
 	carry += ticks * AMBIENCE_SAMPLES_PER_TICK;
 	samples = (int)carry;

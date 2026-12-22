@@ -25,6 +25,8 @@ typedef struct {
 typedef enum { PT_CHIP, PT_SMOKE, PT_FLAME, PT_LAVA, PT_SPLASH, PT_BUBBLE, PT_DRIP_WATER, PT_DRIP_LAVA, PT_HEART, PT_EXPLODE, PT_ITEM } ParticleType;
 
 extern Particle particles[PARTICLE_MAX];
+/* No slot from here on is active, so loops over the pool stop here. */
+extern int particle_end;
 
 void spawn_break_particles(int block, int x, int y, int z);
 void spawn_landing_particles(f32 fall);

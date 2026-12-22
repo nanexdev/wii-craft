@@ -30,41 +30,101 @@ static u16 tex_coord_fixed(f32 value)
 	return (u16)(value * 32768.0f + 0.5f);
 }
 
-/* Vertices written into the list being built; a mismatch with the GX_Begin count drops the list. */
-static u32 emitted_vertices;
+/*
+ * The list being built. Its bytes are written through the cache instead of through GX_BeginDispList, which saves and
+ * restores the whole GX state around every list. A primitive is the opcode, a 16-bit vertex count, then the vertices.
+ */
+static u8 *list_at, *list_end;
+static u8 *list_count_at; /* count of the open primitive, filled in when it closes */
+static u32 list_primitive_vertices; /* vertices of the open primitive */
+static u8 list_opcode;
+static u32 emitted_vertices; /* over the whole list; a mismatch with the count of the masks drops the list */
+#define PRIMITIVE_MAX_VERTICES 65532u /* the count is 16 bits, and a primitive holds whole quads */
+#define PRIMITIVE_HEADER_BYTES 3u
+#define VERTEX_MAX_BYTES 20 /* more than any vertex */
+
+static inline void put16(u8 *at, u16 value) { __builtin_memcpy(at, &value, 2); }
+static inline void put32(u8 *at, u32 value) { __builtin_memcpy(at, &value, 4); }
+
+static void list_open_primitive(void)
+{
+	list_at[0] = list_opcode;
+	list_count_at = list_at + 1;
+	list_at += PRIMITIVE_HEADER_BYTES;
+	list_primitive_vertices = 0;
+}
+
+static void list_close_primitive(void)
+{
+	put16(list_count_at, (u16)list_primitive_vertices);
+}
+
+/* Counts a vertex. Returns 0 when the list has no room for it, which only happens if blocks changed under the build. */
+static inline int list_vertex(void)
+{
+	++emitted_vertices;
+	if (list_primitive_vertices == PRIMITIVE_MAX_VERTICES && list_end - list_at >= VERTEX_MAX_BYTES) {
+		list_close_primitive();
+		list_open_primitive();
+	}
+	if (list_end - list_at < VERTEX_MAX_BYTES) return 0;
+	++list_primitive_vertices;
+	return 1;
+}
 
 /* Tinted layers also write the tint in CLR1. vertex_tint points at the tint of the cell being emitted. */
 static int emit_tint_vertices;
-static s8 tint_offset_x, tint_offset_y, tint_offset_z;
 
 static const u8 *vertex_tint;
 
-static void write_tint(void)
+static inline u8 *put_attributes(u8 *at, GXColor light, f32 u, f32 v)
 {
-	if (emit_tint_vertices) GX_Color3u8(vertex_tint[0], vertex_tint[1], vertex_tint[2]);
+	at[0] = light.r;
+	at[1] = light.g;
+	at[2] = light.b;
+	at[3] = light.a;
+	at += 4;
+	if (emit_tint_vertices) {
+		at[0] = vertex_tint[0];
+		at[1] = vertex_tint[1];
+		at[2] = vertex_tint[2];
+		at += 3;
+	}
+	put16(at, tex_coord_fixed(u));
+	put16(at + 2, tex_coord_fixed(v));
+	return at + 4;
 }
 
-/* Attribute order is position, colour, texcoord, so the light colour is written between them. */
+/* Attribute order is position, colour, tint, texcoord. */
 static void textured_vertex(u8 x, u8 y, u8 z, GXColor light, f32 u, f32 v)
 {
-	if (emit_tint_vertices)
-		GX_Position3s16((s16)((s16)x * 128 + tint_offset_x), (s16)((s16)y * 128 + tint_offset_y), (s16)((s16)z * 128 + tint_offset_z));
-	else
-		GX_Position3u8(x, y, z);
-	GX_Color4u8(light.r, light.g, light.b, light.a);
-	write_tint();
-	GX_TexCoord2u16(tex_coord_fixed(u), tex_coord_fixed(v));
-	++emitted_vertices;
+	u8 *at;
+	if (!list_vertex()) return;
+	at = list_at;
+	if (emit_tint_vertices) {
+		put16(at, (u16)(x * 128));
+		put16(at + 2, (u16)(y * 128));
+		put16(at + 4, (u16)(z * 128));
+		at += 6;
+	} else {
+		at[0] = x;
+		at[1] = y;
+		at[2] = z;
+		at += 3;
+	}
+	list_at = put_attributes(at, light, u, v);
 }
 
 /* Water uses 16-bit positions in 1/16 block units so surface heights can be fractional. */
 static void water_vertex(f32 x, f32 y, f32 z, GXColor light, f32 u, f32 v)
 {
-	GX_Position3u16((u16)(x * 16.0f + 0.5f), (u16)(y * 16.0f + 0.5f), (u16)(z * 16.0f + 0.5f));
-	GX_Color4u8(light.r, light.g, light.b, light.a);
-	write_tint();
-	GX_TexCoord2u16(tex_coord_fixed(u), tex_coord_fixed(v));
-	++emitted_vertices;
+	u8 *at;
+	if (!list_vertex()) return;
+	at = list_at;
+	put16(at, (u16)(x * 16.0f + 0.5f));
+	put16(at + 2, (u16)(y * 16.0f + 0.5f));
+	put16(at + 4, (u16)(z * 16.0f + 0.5f));
+	list_at = put_attributes(at + 6, light, u, v);
 }
 
 /* VTXFMT2, so the terrain display lists keep the VTXFMT0 they were built with. */
@@ -96,6 +156,7 @@ int load_block_textures(void)
 	if (!sd_asset_open_tpl(&destroy_stages_texture_tpl, "destroy_stages.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&hud_icons_texture_tpl, "hud_icons.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&hud_widgets_texture_tpl, "hud_widgets.tpl", NULL)) return 0;
+	if (!sd_asset_open_tpl(&achievement_texture_tpl, "achievement.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&item_texture_tpl, "items.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&legacy_ui_texture_tpl, "legacy_ui.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&container_texture_tpl, "container_ui.tpl", NULL)) return 0;
@@ -117,6 +178,7 @@ int load_block_textures(void)
 	if (TPL_GetTexture(&destroy_stages_texture_tpl, 0, &destroy_stages_texture) < 0) return 0;
 	if (TPL_GetTexture(&hud_icons_texture_tpl, 0, &hud_icons_texture) < 0) return 0;
 	if (TPL_GetTexture(&hud_widgets_texture_tpl, 0, &hud_widgets_texture) < 0) return 0;
+	if (TPL_GetTexture(&achievement_texture_tpl, 0, &achievement_texture) < 0) return 0;
 	if (TPL_GetTexture(&item_texture_tpl, 0, &item_atlas_texture) < 0) return 0;
 		if (TPL_GetTexture(&legacy_ui_texture_tpl, 0, &legacy_ui_texture) < 0) return 0;
 	if (TPL_GetTexture(&container_texture_tpl, 0, &container_texture) < 0) return 0;
@@ -148,6 +210,8 @@ int load_block_textures(void)
 	GX_InitTexObjWrapMode(&hud_icons_texture, GX_CLAMP, GX_CLAMP);
 	GX_InitTexObjFilterMode(&hud_widgets_texture, GX_NEAR, GX_NEAR);
 	GX_InitTexObjWrapMode(&hud_widgets_texture, GX_CLAMP, GX_CLAMP);
+	GX_InitTexObjFilterMode(&achievement_texture, GX_NEAR, GX_NEAR);
+	GX_InitTexObjWrapMode(&achievement_texture, GX_CLAMP, GX_CLAMP);
 	GX_InitTexObjFilterMode(&item_atlas_texture, GX_NEAR, GX_NEAR);
 	GX_InitTexObjWrapMode(&item_atlas_texture, GX_CLAMP, GX_CLAMP);
 	GX_InitTexObjFilterMode(&container_texture, GX_NEAR, GX_NEAR);
@@ -208,9 +272,14 @@ static u8 mesh_opaque[256];
 /* Rounded mean of count light levels from their sum, so smooth lighting divides with a lookup. */
 static u8 mesh_average[5][61];
 static int mesh_tables_ready;
+static void fill_shade_light(void);
 
 /* atlas_u and atlas_v at 0 and 1 for every tile of the block grid [0] and the tint grid [1], so a face corner needs no division. */
 static f32 atlas_edge_u[2][256][2], atlas_edge_v[2][256][2];
+/* The same as vertex texcoords, u in the high half and v in the low half. Indexed [grid][tile][u edge * 2 + v edge]. */
+static u32 atlas_edge_uv[2][256][4];
+
+static void init_light_offsets(void);
 
 static void init_mesh_tables(void)
 {
@@ -225,6 +294,11 @@ static void init_mesh_tables(void)
 			atlas_edge_u[1][tile][edge] = atlas_u(tile, (f32)edge, &tint_grid);
 			atlas_edge_v[1][tile][edge] = atlas_v(tile, (f32)edge, &tint_grid);
 		}
+	for (tile = 0; tile < 256; ++tile)
+		for (edge = 0; edge < 4; ++edge)
+			for (count = 0; count < 2; ++count)
+				atlas_edge_uv[count][tile][edge] = ((u32)tex_coord_fixed(atlas_edge_u[count][tile][edge >> 1]) << 16) | tex_coord_fixed(atlas_edge_v[count][tile][edge & 1]);
+	init_light_offsets();
 	mesh_tables_ready = 1;
 }
 
@@ -282,59 +356,84 @@ void build_view_frustum(ViewFrustum *frustum)
 
 #define SLICE_CULL_PAD 1.0f
 
-/* Box-vs-frustum test against the four side planes, the far limit and the eye plane; the bounds are world coordinates. */
-static int box_in_frustum(const ViewFrustum *frustum, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1)
+/* A box this far inside a plane keeps every box within it inside too, whatever the rounding, so their tests skip the plane. */
+#define VIEW_INSIDE_MARGIN 0.05f
+
+/* Box-vs-frustum test against the four side planes, the far limit and the eye plane; the bounds are world coordinates. Tests the planes in view and returns those the box is not well inside of, or VIEW_OUTSIDE. */
+static u32 box_in_frustum(const ViewFrustum *frustum, u32 view, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1)
 {
-	const f32 *fwd = frustum->fwd;
-	f32 center_x = (x0 + x1) * 0.5f - player_x;
-	f32 center_y = (y0 + y1) * 0.5f - player_y;
-	f32 center_z = (z0 + z1) * 0.5f - player_z;
-	f32 half_x = (x1 - x0) * 0.5f, half_y = (y1 - y0) * 0.5f, half_z = (z1 - z0) * 0.5f;
-	f32 depth = center_x * fwd[0] + center_y * fwd[1] + center_z * fwd[2];
-	f32 extent_depth = half_x * fabsf(fwd[0]) + half_y * fabsf(fwd[1]) + half_z * fabsf(fwd[2]);
-	int i;
-	if (depth + extent_depth < 0.0f || depth - extent_depth > frustum->far) return 0;
-	for (i = 0; i < 4; ++i) {
-		const f32 *n = frustum->plane[i], *a = frustum->plane_abs[i];
-		if (center_x * n[0] + center_y * n[1] + center_z * n[2] + half_x * a[0] + half_y * a[1] + half_z * a[2] < 0.0f) return 0;
+	const f32 center_x = (x0 + x1) * 0.5f - player_x;
+	const f32 center_y = (y0 + y1) * 0.5f - player_y;
+	const f32 center_z = (z0 + z1) * 0.5f - player_z;
+	const f32 half_x = (x1 - x0) * 0.5f, half_y = (y1 - y0) * 0.5f, half_z = (z1 - z0) * 0.5f;
+	u32 left = view;
+	if (view & VIEW_DEPTH) {
+		const f32 *fwd = frustum->fwd;
+		f32 depth = center_x * fwd[0] + center_y * fwd[1] + center_z * fwd[2];
+		f32 extent = half_x * fabsf(fwd[0]) + half_y * fabsf(fwd[1]) + half_z * fabsf(fwd[2]);
+		if (depth + extent < 0.0f || depth - extent > frustum->far) return VIEW_OUTSIDE;
+		if (depth - extent > VIEW_INSIDE_MARGIN && depth + extent < frustum->far - VIEW_INSIDE_MARGIN) view &= ~VIEW_DEPTH;
 	}
-	return 1;
+	for (left &= VIEW_SIDES; left; left &= left - 1) {
+		const int i = __builtin_ctz(left);
+		const f32 *n = frustum->plane[i], *a = frustum->plane_abs[i];
+		const f32 center = center_x * n[0] + center_y * n[1] + center_z * n[2], ex = half_x * a[0], ey = half_y * a[1], ez = half_z * a[2];
+		if (center + ex + ey + ez < 0.0f) return VIEW_OUTSIDE;
+		if (center - ex - ey - ez > VIEW_INSIDE_MARGIN) view &= ~(1u << i);
+	}
+	return view;
 }
 
-/* Whole-column test, a cheap first reject before the slice tests. */
-int chunk_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk)
+int box_in_view(const ViewFrustum *frustum, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1)
+{
+	return box_in_frustum(frustum, VIEW_SIDES, x0, x1, y0, y1, z0, z1) != VIEW_OUTSIDE;
+}
+
+/* A cheap first reject before the slice tests. */
+u8 chunk_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk)
 {
 	f32 x0 = (f32)(chunk->chunk_x * CHUNK_SIZE), z0 = (f32)(chunk->chunk_z * CHUNK_SIZE);
-	return box_in_frustum(frustum, x0, x0 + CHUNK_SIZE, 0.0f, CHUNK_HEIGHT, z0, z0 + CHUNK_SIZE);
+	u32 view = box_in_frustum(frustum, VIEW_DEPTH | VIEW_SIDES, x0, x0 + CHUNK_SIZE, 0.0f, CHUNK_HEIGHT, z0, z0 + CHUNK_SIZE);
+	if (view == VIEW_OUTSIDE) return 0;
+	/* the slice boxes are padded, so it is the padded chunk that decides which planes their tests may skip. It cannot be outside: it holds the box above. */
+	view = box_in_frustum(frustum, VIEW_DEPTH | VIEW_SIDES, x0 - SLICE_CULL_PAD, x0 + CHUNK_SIZE + SLICE_CULL_PAD, -SLICE_CULL_PAD, CHUNK_HEIGHT + SLICE_CULL_PAD, z0 - SLICE_CULL_PAD, z0 + CHUNK_SIZE + SLICE_CULL_PAD);
+	return (u8)(view | VIEW_SEEN);
 }
 
-/* One x slice, boxed by the height range its geometry covers. The pad keeps faces on the box edge. */
-int slice_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, int slice)
+/* Each slice is boxed by the height range its geometry covers, then by band: steep views tilt the side planes, so a whole-slice box admits bands far outside the view. The pad keeps faces on the box edge. */
+u32 chunk_slices_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, u8 view, u8 wanted, u8 bands[CHUNK_SIZE])
 {
-	f32 x0, z0;
-	if (chunk->slice_y_lo[slice] > chunk->slice_y_hi[slice]) return 0;
-	x0 = (f32)(chunk->chunk_x * CHUNK_SIZE + slice) - SLICE_CULL_PAD;
-	z0 = (f32)(chunk->chunk_z * CHUNK_SIZE) - SLICE_CULL_PAD;
-	return box_in_frustum(frustum, x0, x0 + 1.0f + 2.0f * SLICE_CULL_PAD,
-		(f32)chunk->slice_y_lo[slice] - SLICE_CULL_PAD, (f32)chunk->slice_y_hi[slice] + 1.0f + SLICE_CULL_PAD,
-		z0, z0 + CHUNK_SIZE + 2.0f * SLICE_CULL_PAD);
-}
-
-/* Steep views tilt the side planes, so a whole-slice box admits bands far outside the view. */
-int slice_band_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, int slice, int band)
-{
-	int lo = chunk->slice_y_lo[slice], hi = chunk->slice_y_hi[slice];
-	int b0 = band * CAVE_BAND_HEIGHT, b1 = b0 + CAVE_BAND_HEIGHT - 1;
-	f32 x0, z0;
-	if (lo > hi) return 0;
-	if (lo > b0) b0 = lo;
-	if (hi < b1) b1 = hi;
-	if (b0 > b1) return 0;
-	x0 = (f32)(chunk->chunk_x * CHUNK_SIZE + slice) - SLICE_CULL_PAD;
-	z0 = (f32)(chunk->chunk_z * CHUNK_SIZE) - SLICE_CULL_PAD;
-	return box_in_frustum(frustum, x0, x0 + 1.0f + 2.0f * SLICE_CULL_PAD,
-		(f32)b0 - SLICE_CULL_PAD, (f32)b1 + 1.0f + SLICE_CULL_PAD,
-		z0, z0 + CHUNK_SIZE + 2.0f * SLICE_CULL_PAD);
+	const f32 z0 = (f32)(chunk->chunk_z * CHUNK_SIZE) - SLICE_CULL_PAD, z1 = z0 + CHUNK_SIZE + 2.0f * SLICE_CULL_PAD;
+	const u32 planes = view & (VIEW_DEPTH | VIEW_SIDES);
+	u32 visible = 0;
+	int slice, band;
+	for (slice = 0; slice < CHUNK_SIZE; ++slice) {
+		int lo = chunk->slice_y_lo[slice], hi = chunk->slice_y_hi[slice];
+		u32 inside, left, slice_planes = planes;
+		f32 x0 = 0.0f, x1 = 0.0f;
+		bands[slice] = 0;
+		if (lo > hi) continue;
+		if (planes) {
+			x0 = (f32)(chunk->chunk_x * CHUNK_SIZE + slice) - SLICE_CULL_PAD;
+			x1 = x0 + 1.0f + 2.0f * SLICE_CULL_PAD;
+			slice_planes = box_in_frustum(frustum, planes, x0, x1, (f32)lo - SLICE_CULL_PAD, (f32)hi + 1.0f + SLICE_CULL_PAD, z0, z1);
+			if (slice_planes == VIEW_OUTSIDE) continue;
+		}
+		visible |= 1u << slice;
+		inside = wanted & (0xFFu << (lo / CAVE_BAND_HEIGHT)) & (0xFFu >> (CAVE_BANDS - 1 - hi / CAVE_BAND_HEIGHT));
+		if (slice_planes)
+			for (left = inside; left; left &= left - 1) {
+				int b0, b1;
+				band = __builtin_ctz(left);
+				b0 = band * CAVE_BAND_HEIGHT;
+				b1 = b0 + CAVE_BAND_HEIGHT - 1;
+				if (lo > b0) b0 = lo;
+				if (hi < b1) b1 = hi;
+				if (box_in_frustum(frustum, slice_planes, x0, x1, (f32)b0 - SLICE_CULL_PAD, (f32)b1 + 1.0f + SLICE_CULL_PAD, z0, z1) == VIEW_OUTSIDE) inside &= ~(1u << band);
+			}
+		bands[slice] = (u8)inside;
+	}
+	return visible;
 }
 
 /* Faces per layer and cell, plus the cells that have geometry, for the slice being built. Filled by build_slice_masks. */
@@ -427,6 +526,56 @@ static u8 group_face_mask(int layer, int group)
 	return mask;
 }
 
+/* Bit z per row: the block is opaque, in the slice being masked [1] and the slices beside it [0] and [2]. Opaque rows of the chunks north and south are kept as one bit each in slice_row_ends. */
+static u16 slice_opaque_rows[3][CHUNK_HEIGHT];
+static u16 slice_solid_rows[CHUNK_HEIGHT]; /* bit z: anything but air */
+static u8 slice_row_ends[CHUNK_HEIGHT]; /* bit 0: the cell at z -1 is opaque, bit 1: the cell at z 16 is */
+
+static u32 opaque_row(const u8 *blocks)
+{
+	const u32 *w = (const u32 *)blocks;
+	u32 first = w[0], bits = 0;
+	int z;
+	/* most rows hold one kind of block, which one compare of words settles */
+	if (first == w[1] && first == w[2] && first == w[3] && first == ((first << 8) | (first >> 24))) return mesh_opaque[first & 255u] ? 0xFFFFu : 0;
+	for (z = CHUNK_SIZE - 1; z >= 0; --z) bits = (bits << 1) | mesh_opaque[blocks[z]];
+	return bits;
+}
+
+static void fill_slice_rows(const WorldChunk *chunk, int local_x)
+{
+	int dx, y, z;
+	for (dx = 0; dx < 3; ++dx) {
+		int x = local_x + dx - 1;
+		const WorldChunk *from = x < 0 ? slice_edge[0] : x >= CHUNK_SIZE ? slice_edge[1] : chunk;
+		if (!from) {
+			memset(slice_opaque_rows[dx], 0, sizeof(slice_opaque_rows[dx]));
+			continue;
+		}
+		for (y = 0; y < CHUNK_HEIGHT; ++y) slice_opaque_rows[dx][y] = (u16)opaque_row(from->blocks[x & (CHUNK_SIZE - 1)][y]);
+	}
+	for (y = 0; y < CHUNK_HEIGHT; ++y) {
+		const u8 *row = chunk->blocks[local_x][y];
+		const u32 *w = (const u32 *)row;
+		u32 solid = slice_opaque_rows[1][y];
+		if (solid != 0xFFFFu && (w[0] | w[1] | w[2] | w[3]))
+			for (z = 0; z < CHUNK_SIZE; ++z) if (row[z] != BLOCK_AIR) solid |= 1u << z;
+		slice_solid_rows[y] = (u16)solid;
+		slice_row_ends[y] = (u8)((slice_edge[2] ? mesh_opaque[slice_edge[2]->blocks[local_x][y][CHUNK_SIZE - 1]] : 0) | (slice_edge[3] ? mesh_opaque[slice_edge[3]->blocks[local_x][y][0]] << 1 : 0));
+	}
+}
+
+/* Cells of a row that can have geometry: not air, and not an opaque cube with opaque blocks on all six sides. */
+static u32 slice_open_cells(int y)
+{
+	u32 own = slice_opaque_rows[1][y], buried;
+	if (!slice_solid_rows[y]) return 0;
+	if (y == 0 || y == CHUNK_HEIGHT - 1) return slice_solid_rows[y];
+	buried = own & slice_opaque_rows[0][y] & slice_opaque_rows[2][y] & slice_opaque_rows[1][y - 1] & slice_opaque_rows[1][y + 1]
+		& ((own << 1) | (slice_row_ends[y] & 1u)) & ((own >> 1) | ((u32)(slice_row_ends[y] >> 1) << (CHUNK_SIZE - 1)));
+	return slice_solid_rows[y] & ~buried;
+}
+
 static void build_slice_masks(const WorldChunk *chunk, int local_x, u32 quads[MESH_PASS_COUNT])
 {
 	int y, local_z, face, layer;
@@ -438,8 +587,12 @@ static void build_slice_masks(const WorldChunk *chunk, int local_x, u32 quads[ME
 	slice_edge[3] = find_chunk(chunk->chunk_x, chunk->chunk_z + 1);
 	memset(quads, 0, MESH_PASS_COUNT * sizeof(u32));
 	slice_cell_count = 0;
-	for (y = CHUNK_HEIGHT - 1; y >= 0; --y) /* top down: the surface draws first, so early Z rejects what lies under it when looking down */
-		for (local_z = 0; local_z < CHUNK_SIZE; ++local_z) {
+	fill_slice_rows(chunk, local_x);
+	for (y = CHUNK_HEIGHT - 1; y >= 0; --y) { /* top down: the surface draws first, so early Z rejects what lies under it when looking down */
+		u32 cells = slice_open_cells(y);
+		while (cells) {
+			local_z = __builtin_ctz(cells);
+			cells &= cells - 1;
 			int block = chunk_block(chunk, local_x, y, local_z);
 			int band = y / CAVE_BAND_HEIGHT;
 			const BlockDef *def;
@@ -501,10 +654,13 @@ static void build_slice_masks(const WorldChunk *chunk, int local_x, u32 quads[ME
 				slice_cells[slice_cell_count++] = (u16)(y * CHUNK_SIZE + local_z);
 			}
 		}
+	}
 	index_slice_bands();
 }
 
-/* Height range of the slice's geometry, read by slice_in_frustum. An empty slice gets an inverted range. */
+static int mesh_range_lo, mesh_range_hi; /* heights with geometry in the slice being built */
+
+/* Height range of the slice's geometry, read by chunk_slices_in_frustum. An empty slice gets an inverted range. */
 static void store_slice_bounds(WorldChunk *chunk, int local_x)
 {
 	int lo = CHUNK_HEIGHT, hi = 0;
@@ -517,6 +673,17 @@ static void store_slice_bounds(WorldChunk *chunk, int local_x)
 	if (slice_cell_count == 0) lo = CHUNK_HEIGHT;
 	chunk->slice_y_lo[local_x] = (u8)lo;
 	chunk->slice_y_hi[local_x] = (u8)hi;
+	mesh_range_lo = lo;
+	mesh_range_hi = hi;
+	lo = 255;
+	hi = 0;
+	for (n = 0; n < CHUNK_SIZE; ++n) {
+		if (chunk->slice_y_lo[n] > chunk->slice_y_hi[n]) continue;
+		if (chunk->slice_y_lo[n] < lo) lo = chunk->slice_y_lo[n];
+		if (chunk->slice_y_hi[n] > hi) hi = chunk->slice_y_hi[n];
+	}
+	chunk->mesh_y_lo = (u8)lo;
+	chunk->mesh_y_hi = (u8)hi;
 }
 
 const AtlasGrid block_grid = { TILE_COLUMNS, TILE_ROWS, TILE_REPEAT };
@@ -527,11 +694,20 @@ const AtlasGrid item_grid = { TILE_COLUMNS, TILE_ROWS, 1 };
 /* s 0 to 1 spans copy 0 of the tile; larger s runs into later copies in the cell, so merged faces repeat it. The thousandth of a tile inset keeps GX_NEAR from reading the neighbouring tile. */
 f32 atlas_u(int tile, f32 s, const AtlasGrid *grid)
 {
+	/* the block and item atlases: dividing by a constant power of two costs one multiplication and gives the same value */
+	if (grid->columns == TILE_COLUMNS) {
+		f32 inset = 0.001f + s * 0.998f;
+		return ((f32)(tile % TILE_COLUMNS) + (grid->copies == TILE_REPEAT ? inset / TILE_REPEAT : inset / grid->copies)) / TILE_COLUMNS;
+	}
 	return ((tile % grid->columns) + (0.001f + s * 0.998f) / grid->copies) / grid->columns;
 }
 
 f32 atlas_v(int tile, f32 t, const AtlasGrid *grid)
 {
+	if (grid->columns == TILE_COLUMNS && grid->rows == TILE_ROWS) {
+		f32 inset = 0.001f + t * 0.998f;
+		return ((f32)(tile / TILE_COLUMNS) + (grid->copies == TILE_REPEAT ? inset / TILE_REPEAT : inset / grid->copies)) / TILE_ROWS;
+	}
 	return ((tile / grid->columns) + (0.001f + t * 0.998f) / grid->copies) / grid->rows;
 }
 
@@ -566,38 +742,36 @@ static void emit_cross(int x, int y, int z, int tile, const AtlasGrid *grid, GXC
 		}
 }
 
-static SliceLightCell slice_light_cache[3][CHUNK_SIZE + 2][CHUNK_HEIGHT + 2];
+/*
+ * Light around the slice, [x][y][z] with a border of one cell. A cell holds sky light, block light << 6 and 1 << 12, so four
+ * cells add up to both sums and their count in one word. LIGHT_BLOCKED marks a cell that light does not pass.
+ */
+#define LIGHT_ROW (CHUNK_SIZE + 2)
+#define LIGHT_PLANE ((CHUNK_HEIGHT + 2) * LIGHT_ROW)
+#define LIGHT_ONE (1u << 12)
+#define LIGHT_BLOCKED 0x8000u
+static u16 slice_light[3 * LIGHT_PLANE];
 
-/* Reads the light once per slice build, so smooth lighting never looks up chunks per vertex. */
+/* Reads the light once per slice build, so smooth lighting never looks up chunks per vertex. Only rows that touch geometry are filled. */
 static void fill_slice_light_cache(const WorldChunk *chunk, int local_x)
 {
-	int base_x = chunk->chunk_x * CHUNK_SIZE + local_x - 1, base_z = chunk->chunk_z * CHUNK_SIZE - 1;
-	int dx, dz, y;
+	int dx, dz, y, z, lo = mesh_range_lo - 1, hi = mesh_range_hi + 1;
 	if (!mesh_tables_ready) init_mesh_tables();
+	fill_shade_light();
+	if (!slice_cell_count) return;
 	for (dx = 0; dx < 3; ++dx)
-		for (dz = 0; dz < CHUNK_SIZE + 2; ++dz) {
-			int world_x = base_x + dx, world_z = base_z + dz;
-			const WorldChunk *column = find_chunk(chunk_coordinate(world_x), chunk_coordinate(world_z));
-			SliceLightCell *cells = slice_light_cache[dx][dz];
-			cells[0].sky = 0;
-			cells[0].block = 0;
-			cells[0].passable = 1;
-			cells[CHUNK_HEIGHT + 1].sky = 15;
-			cells[CHUNK_HEIGHT + 1].block = 0;
-			cells[CHUNK_HEIGHT + 1].passable = 1;
-			if (column) {
-				int lx = world_x - column->chunk_x * CHUNK_SIZE, lz = world_z - column->chunk_z * CHUNK_SIZE;
-				for (y = 0; y < CHUNK_HEIGHT; ++y) {
-					u8 packed = column->light[lx][y][lz];
-					cells[y + 1].sky = (u8)(packed >> 4);
-					cells[y + 1].block = (u8)(packed & 0x0F);
-					cells[y + 1].passable = (u8)!mesh_opaque[column->blocks[lx][y][lz]];
-				}
-			} else {
-				for (y = 0; y < CHUNK_HEIGHT; ++y) {
-					cells[y + 1].sky = 0;
-					cells[y + 1].block = 0;
-					cells[y + 1].passable = 1;
+		for (dz = -1; dz <= 1; ++dz) {
+			int world_x = chunk->chunk_x * CHUNK_SIZE + local_x + dx - 1;
+			const WorldChunk *column = find_chunk(chunk_coordinate(world_x), chunk->chunk_z + dz);
+			int z0 = dz < 0 ? CHUNK_SIZE - 1 : 0, z1 = dz > 0 ? 1 : CHUNK_SIZE, lx = world_x & (CHUNK_SIZE - 1);
+			for (y = lo; y <= hi; ++y) {
+				u16 *cells = &slice_light[dx * LIGHT_PLANE + (y + 1) * LIGHT_ROW + 1 + dz * CHUNK_SIZE];
+				if (y < 0 || y >= CHUNK_HEIGHT || !column) {
+					u16 fill = (u16)(LIGHT_ONE + (y >= CHUNK_HEIGHT ? 15 : 0));
+					for (z = z0; z < z1; ++z) cells[z] = fill;
+				} else {
+					const u8 *light = column->light[lx][y], *blocks = column->blocks[lx][y];
+					for (z = z0; z < z1; ++z) cells[z] = (u16)((light[z] >> 4) + ((light[z] & 15u) << 6) + LIGHT_ONE + ((u32)mesh_opaque[blocks[z]] << 15));
 				}
 			}
 		}
@@ -667,39 +841,60 @@ static f32 face_shade(const int offset[3])
 	return offset[0] ? 0.6f : 0.8f;
 }
 
-/* Averages the four cells around a face corner. Cells that block light are skipped, except the cell in front of the face. */
-static GXColor smooth_face_light(const int cell[3], const int offset[3], const u8 corner[3])
+/* Where a face corner reads light, as offsets from the cell of the face: the cell in front, then the other three around the corner. */
+static s16 light_front[6], light_side[6][4][3];
+
+static void init_light_offsets(void)
 {
-	int x = cell[0] + offset[0], y = cell[1] + offset[1], z = cell[2] + offset[2];
-	int dx = corner[0] ? 1 : -1, dy = corner[1] ? 1 : -1, dz = corner[2] ? 1 : -1;
-	const SliceLightCell *samples[4];
-	int i, sky = 0, block = 0, count = 0;
-	GXColor light;
-	samples[0] = &slice_light_cache[x][z][y];
-	if (offset[0]) {
-		samples[1] = &slice_light_cache[x][z][y + dy];
-		samples[2] = &slice_light_cache[x][z + dz][y];
-		samples[3] = &slice_light_cache[x][z + dz][y + dy];
-	} else if (offset[1]) {
-		samples[1] = &slice_light_cache[x + dx][z][y];
-		samples[2] = &slice_light_cache[x][z + dz][y];
-		samples[3] = &slice_light_cache[x + dx][z + dz][y];
-	} else {
-		samples[1] = &slice_light_cache[x + dx][z][y];
-		samples[2] = &slice_light_cache[x][z][y + dy];
-		samples[3] = &slice_light_cache[x + dx][z][y + dy];
+	int face, i;
+	for (face = 0; face < 6; ++face) {
+		const int *o = neighbour_offsets[face];
+		light_front[face] = (s16)(o[0] * LIGHT_PLANE + o[1] * LIGHT_ROW + o[2]);
+		for (i = 0; i < 4; ++i) {
+			const u8 *corner = box_face_corners[face][i];
+			int dx = corner[0] ? LIGHT_PLANE : -LIGHT_PLANE, dy = corner[1] ? LIGHT_ROW : -LIGHT_ROW, dz = corner[2] ? 1 : -1;
+			int a = o[0] ? dy : dx, b = o[2] ? dy : dz;
+			light_side[face][i][0] = (s16)(light_front[face] + a);
+			light_side[face][i][1] = (s16)(light_front[face] + b);
+			light_side[face][i][2] = (s16)(light_front[face] + a + b);
+		}
 	}
-	for (i = 0; i < 4; ++i) {
-		const SliceLightCell *side = samples[i];
-		if (i && !side->passable) continue;
-		sky += side->sky;
-		block += side->block;
-		++count;
-	}
-	sky = mesh_average[count][sky];
-	block = mesh_average[count][block];
-	light.r = light.g = light.b = (u8)(light_curve_lut[sky] * face_shade(offset) + 0.5f);
-	light.a = light_curve_lut[block];
+}
+
+/* Vertex colour by [face][sky level], block light left at 0 in the low byte. Follows the brightness setting, so it is refilled per slice. */
+static u32 shade_light[6][16];
+
+static void fill_shade_light(void)
+{
+	int face, level;
+	for (face = 0; face < 6; ++face)
+		for (level = 0; level < 16; ++level) shade_light[face][level] = (u32)(u8)(light_curve_lut[level] * face_shade(neighbour_offsets[face]) + 0.5f) * 0x01010100u;
+}
+
+/* A cell's word, or nothing if light does not pass it. */
+static inline u32 light_passed(u32 cell)
+{
+	return cell & (((cell >> 15) & 1u) - 1u);
+}
+
+/* Averages the four cells around a face corner. Cells that block light are skipped, except the cell in front of the face. at is the cell of the face. */
+static inline u32 corner_light(const u16 *at, int face, int corner)
+{
+	const s16 *side = light_side[face][corner];
+	u32 sum = (at[light_front[face]] & (LIGHT_BLOCKED - 1u)) + light_passed(at[side[0]]) + light_passed(at[side[1]]) + light_passed(at[side[2]]);
+	const u8 *average = mesh_average[sum >> 12];
+	return shade_light[face][average[sum & 63u]] | light_curve_lut[average[(sum >> 6) & 63u]];
+}
+
+static inline const u16 *light_cell(int y, int local_z)
+{
+	return &slice_light[LIGHT_PLANE + (y + 1) * LIGHT_ROW + local_z + 1];
+}
+
+static GXColor smooth_face_light(int y, int local_z, int face, int corner)
+{
+	u32 rgba = corner_light(light_cell(y, local_z), face, corner);
+	GXColor light = { (u8)(rgba >> 24), (u8)(rgba >> 16), (u8)(rgba >> 8), (u8)rgba };
 	return light;
 }
 
@@ -854,146 +1049,63 @@ static int group_face(int group)
 	return 0;
 }
 
-/* Greedy merge of cube faces. A key is 0 when the cell has no quad; light is kept apart from the key. */
-/* Largest merged quad, in blocks along each side (1 to TILE_REPEAT). A merged quad's long edge runs past several smaller quads of the same plane whose corners lie on it: a T-junction. The GPU rounds the corner and the long edge separately, so now and then a pixel along the edge belongs to neither quad and the background shows through, as a pinhole that flashes as the camera moves. With a limit of 1 every quad corner lies on the block grid and is shared exactly, so no pinholes open. Raise it for fewer vertices at the cost of those pinholes. */
-#define MERGE_MAX 1
-#define MERGE_PRESENT (1ull << 63)
-#define MERGE_MERGEABLE (1ull << 62)
-static u64 merge_key[CHUNK_HEIGHT][CHUNK_SIZE];
-static GXColor merge_light[CHUNK_HEIGHT][CHUNK_SIZE];
-/* Extent of the quad anchored at a cell, in cells along z (w) and y (h). Covered cells and empty cells hold 0. */
-static u8 merge_w[CHUNK_HEIGHT][CHUNK_SIZE], merge_h[CHUNK_HEIGHT][CHUNK_SIZE];
-
-/* Box axis across each face's texture s and t. A merged quad has extent {1, merge_h, merge_w} along x, y and z. */
-static const u8 merge_s_axis[6] = { 0, 0, 0, 0, 2, 2 };
-static const u8 merge_t_axis[6] = { 2, 2, 1, 1, 1, 1 };
-
-/* Y faces grow along z only, Z faces along y only, X faces along both. */
-static int merge_grows_z(int face) { return face < 2 || face > 3; }
-static int merge_grows_y(int face) { return face > 1; }
-
-static int merges_with(int y, int z, u64 key, GXColor light)
+/*
+ * Quads of one face direction of a cube layer, one per cell. Quads are never merged: a long quad beside short ones leaves
+ * T-junctions, whose edges the GPU rounds apart, and the background flashes through the pinholes. One size of quad shares every corner exactly.
+ */
+static void emit_cube_faces(const WorldChunk *chunk, int local_x, int layer, int face, u32 first, u32 count)
 {
-	GXColor c = merge_light[y][z];
-	return merge_key[y][z] == key && c.r == light.r && c.g == light.g && c.b == light.b && c.a == light.a;
-}
-
-/* Light of a face when all four corners agree. Otherwise the face stays a single quad, so its gradient is exact. */
-static int merge_face_light(const int cell[3], int face, GXColor *light)
-{
-	const u8 (*const faces)[4][3] = box_face_corners;
-	GXColor first = smooth_face_light(cell, neighbour_offsets[face], faces[face][0]);
+	const u8 (*const corners)[3] = box_face_corners[face];
+	const u8 (*const texcoords)[2] = box_face_tc[face];
+	const u32 (*const tile_uv)[4] = atlas_edge_uv[is_tinted_layer(layer)];
+	const int tinted = is_tinted_layer(layer);
+	u32 n, uv_edge[4];
+	u8 *at = list_at;
 	int i;
-	for (i = 1; i < 4; ++i) {
-		GXColor c = smooth_face_light(cell, neighbour_offsets[face], faces[face][i]);
-		if (c.r != first.r || c.g != first.g || c.b != first.b || c.a != first.a) return 0;
-	}
-	*light = first;
-	return 1;
-}
-
-/* Plans the merge of the cells [first, first + count) for one face of a cube layer. Fills merge_w and merge_h and returns the quad count. */
-static u32 plan_face_merges(const WorldChunk *chunk, int local_x, int layer, int face, u32 first, u32 count)
-{
-	int lo = CHUNK_HEIGHT, hi = -1, y, z, grows_y = merge_grows_y(face), grows_z = merge_grows_z(face);
-	u32 n, quads = 0;
+	for (i = 0; i < 4; ++i) uv_edge[i] = texcoords[i][0] * 2u + texcoords[i][1];
 	for (n = first; n < first + count; ++n) {
-		y = slice_cells[n] / CHUNK_SIZE;
-		if (y < lo) lo = y;
-		if (y > hi) hi = y;
-	}
-	if (hi < 0) return 0;
-	memset(merge_key[lo], 0, (size_t)(hi - lo + 1) * sizeof(merge_key[0]));
-	for (n = first; n < first + count; ++n) {
-		int block, tile, cell[3], tint_rgb = 0;
-		GXColor light;
-		y = slice_cells[n] / CHUNK_SIZE;
-		z = slice_cells[n] % CHUNK_SIZE;
-		merge_w[y][z] = 0;
-		merge_h[y][z] = 0;
-		if (!(slice_cell_layers[y][z] & (1u << layer)) || !(slice_layer_faces[layer][y][z] & (1u << face))) continue;
-		block = chunk_block(chunk, local_x, y, z);
-		if (!plain_cube(block)) continue;
-		cell[0] = 1;
-		cell[1] = y + 1;
-		cell[2] = z + 1;
-		if (!merge_face_light(cell, face, &light)) {
-			merge_key[y][z] = MERGE_PRESENT; /* uneven corner light: a 1x1 quad that nothing merges into */
-			continue;
-		}
-		tile = layer_tile(block, face, layer);
-		if (is_tinted_layer(layer)) {
-			const u8 *tint = slice_tint[z][tint_kind(block)];
-			tint_rgb = (tint[0] << 16) | (tint[1] << 8) | tint[2];
-		}
-		merge_key[y][z] = MERGE_PRESENT | MERGE_MERGEABLE | ((u64)tint_rgb << 8) | (u64)tile;
-		merge_light[y][z] = light;
-	}
-	for (y = lo; y <= hi; ++y)
-		for (z = 0; z < CHUNK_SIZE; ++z) {
-			u64 key = merge_key[y][z];
-			GXColor light = merge_light[y][z];
-			int w = 1, h = 1, zz, yy;
-			if (!key) continue;
-			if (key & MERGE_MERGEABLE) {
-				if (grows_z)
-					while (z + w < CHUNK_SIZE && w < MERGE_MAX && merges_with(y, z + w, key, light)) ++w;
-				if (grows_y) {
-					int grows = 1;
-					while (y + h <= hi && h < MERGE_MAX && grows) {
-						for (zz = z; zz < z + w; ++zz)
-							if (!merges_with(y + h, zz, key, light)) { grows = 0; break; }
-						if (grows) ++h;
-					}
-				}
-			}
-			for (yy = y; yy < y + h; ++yy)
-				for (zz = z; zz < z + w; ++zz)
-					merge_key[yy][zz] = 0;
-			merge_w[y][z] = (u8)w;
-			merge_h[y][z] = (u8)h;
-			++quads;
-		}
-	return quads;
-}
-
-/* Emits the quads planned by plan_face_merges, one per anchor cell. Texture s and t run over the extent, so the tile repeats across it. */
-static void emit_merged_faces(const WorldChunk *chunk, int local_x, int layer, int face, u32 first, u32 count)
-{
-	const u8 (*const faces)[4][3] = box_face_corners;
-	const u8 (*const texcoords)[4][2] = box_face_tc;
-	const AtlasGrid *grid = is_tinted_layer(layer) ? &tint_grid : &block_grid;
-	u32 n;
-	for (n = first; n < first + count; ++n) {
-		int y = slice_cells[n] / CHUNK_SIZE;
-		int local_z = slice_cells[n] % CHUNK_SIZE;
-		int block, cell[3], tile, extent[3], i;
-		if (!merge_w[y][local_z]) continue;
+		int y = slice_cells[n] / CHUNK_SIZE, local_z = slice_cells[n] % CHUNK_SIZE, block;
+		const u32 *uv;
+		const u16 *cell;
+		if (!(slice_cell_layers[y][local_z] & (1u << layer)) || !(slice_layer_faces[layer][y][local_z] & (1u << face))) continue;
 		block = chunk_block(chunk, local_x, y, local_z);
-		tint_offset_x = tint_offset_y = tint_offset_z = 0;
-		if (block == BLOCK_GRASS && layer == LAYER_TINT) {
-			if (face == 2) tint_offset_z = 1;
-			else if (face == 3) tint_offset_z = -1;
-			else if (face == 4) tint_offset_x = -1;
-			else if (face == 5) tint_offset_x = 1;
+		if (!plain_cube(block)) continue; /* changed since the masks were built */
+		if (list_end - at < 4 * VERTEX_MAX_BYTES || list_primitive_vertices == PRIMITIVE_MAX_VERTICES) break;
+		uv = tile_uv[(u8)layer_tile(block, face, layer)];
+		cell = light_cell(y, local_z);
+		if (!tinted) {
+			for (i = 0; i < 4; ++i) {
+				at[0] = (u8)(local_x + corners[i][0]);
+				at[1] = (u8)(y + corners[i][1]);
+				at[2] = (u8)(local_z + corners[i][2]);
+				put32(at + 3, corner_light(cell, face, i));
+				put32(at + 7, uv[uv_edge[i]]);
+				at += TEXTURED_VERTEX_BYTES;
+			}
+		} else {
+			const u8 *tint = slice_tint[local_z][tint_kind(block)];
+			int x = local_x * 128, z = local_z * 128;
+			/* the tinted side of grass lies a hair in front of the dirt it covers */
+			if (block == BLOCK_GRASS && layer == LAYER_TINT) {
+				x += neighbour_offsets[face][0];
+				z += neighbour_offsets[face][2];
+			}
+			for (i = 0; i < 4; ++i) {
+				put16(at, (u16)(x + corners[i][0] * 128));
+				put16(at + 2, (u16)((y + corners[i][1]) * 128));
+				put16(at + 4, (u16)(z + corners[i][2] * 128));
+				put32(at + 6, corner_light(cell, face, i));
+				at[10] = tint[0];
+				at[11] = tint[1];
+				at[12] = tint[2];
+				put32(at + 13, uv[uv_edge[i]]);
+				at += TEXTURED_VERTEX_BYTES + 3 + TINT_VERTEX_BYTES;
+			}
 		}
-		tile = layer_tile(block, face, layer);
-		cell[0] = 1;
-		cell[1] = y + 1;
-		cell[2] = local_z + 1;
-		vertex_tint = slice_tint[local_z][tint_kind(block)];
-		extent[0] = 1;
-		extent[1] = merge_h[y][local_z];
-		extent[2] = merge_w[y][local_z];
-		for (i = 0; i < 4; ++i) {
-			int px = local_x + faces[face][i][0] * extent[0];
-			int py = y + faces[face][i][1] * extent[1];
-			int pz = local_z + faces[face][i][2] * extent[2];
-			f32 s = (f32)(texcoords[face][i][0] * extent[merge_s_axis[face]]);
-			f32 t = (f32)(texcoords[face][i][1] * extent[merge_t_axis[face]]);
-			textured_vertex(px, py, pz, smooth_face_light(cell, neighbour_offsets[face], faces[face][i]), atlas_u(tile, s, grid), atlas_v(tile, t, grid));
-		}
+		list_primitive_vertices += 4;
+		emitted_vertices += 4;
 	}
+	list_at = at;
 }
 
 /* Quads of one pass: the faces of group in layer. Group 0 of a layer without direction groups is the whole layer. */
@@ -1005,21 +1117,17 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 	const u8 group_mask = group_face_mask(layer, group);
 	u32 n;
 	if (group && mesh_is_cube_layer(layer)) {
-		emit_merged_faces(chunk, local_x, layer, group_face(group), first, count);
+		emit_cube_faces(chunk, local_x, layer, group_face(group), first, count);
 		return;
 	}
 	for (n = first; n < first + count; ++n) {
-		tint_offset_x = tint_offset_y = tint_offset_z = 0;
 		int y = slice_cells[n] / CHUNK_SIZE;
 		int local_z = slice_cells[n] % CHUNK_SIZE;
-		int block, cell[3], face, i;
+		int block, face, i;
 		u8 mask;
 		if (!(slice_cell_layers[y][local_z] & (1u << layer))) continue; /* nothing of this cell in this layer */
 		block = chunk_block(chunk, local_x, y, local_z);
 		if (group && !plain_cube(block)) continue; /* direction groups hold plain cubes only; group OTHER holds the rest */
-		cell[0] = 1;
-		cell[1] = y + 1;
-		cell[2] = local_z + 1;
 		mask = slice_layer_faces[layer][y][local_z] & group_mask;
 		vertex_tint = slice_tint[local_z][tint_kind(block)];
 		if (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) continue;
@@ -1063,7 +1171,7 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 							f32 px = (f32)local_x + (faces[face][i][0] ? hi[0] : lo[0]);
 							f32 py = (f32)y + (faces[face][i][1] ? hi[1] : lo[1]);
 							f32 pz = (f32)local_z + (faces[face][i][2] ? hi[2] : lo[2]);
-							water_vertex(px, py, pz, smooth_face_light(cell, neighbour_offsets[face], faces[face][i]), atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
+							water_vertex(px, py, pz, smooth_face_light(y, local_z, face, i), atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
 						}
 					}
 				}
@@ -1092,7 +1200,7 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 						f32 u = atlas_u(tile, texcoords[face][i][0], &block_grid);
 						f32 v = atlas_v(tile, texcoords[face][i][1], &block_grid);
 						f32 py = (f32)y + (faces[face][i][1] ? height : 0.0f);
-						water_vertex((f32)(local_x + faces[face][i][0]), py, (f32)(local_z + faces[face][i][2]), smooth_face_light(cell, neighbour_offsets[face], faces[face][i]), u, v);
+						water_vertex((f32)(local_x + faces[face][i][0]), py, (f32)(local_z + faces[face][i][2]), smooth_face_light(y, local_z, face, i), u, v);
 					}
 				}
 			}
@@ -1105,16 +1213,7 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 		}
 		if (!mask) continue;
 		for (face = 0; face < 6; ++face) {
-			int tile;
-			const AtlasGrid *grid;
 			if (!(mask & (1u << face))) continue;
-			tint_offset_x = tint_offset_y = tint_offset_z = 0;
-			if (block == BLOCK_GRASS && layer == LAYER_TINT) {
-				if (face == 2) tint_offset_z = 1;
-				else if (face == 3) tint_offset_z = -1;
-				else if (face == 4) tint_offset_x = -1;
-				else if (face == 5) tint_offset_x = 1;
-			}
 			if (is_fluid_layer(layer)) {
 				int kind = fluid_kind(block);
 				f32 inset = 0.0f;
@@ -1126,17 +1225,11 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 				for (i = 0; i < 4; ++i) {
 					int px = local_x + faces[face][i][0], pz = local_z + faces[face][i][2];
 					f32 py = y + (faces[face][i][1] ? fluid_corner_height(kind, base_x + px, y, base_z + pz) : 0.0f);
-					water_vertex((f32)px - inset * (f32)neighbour_offsets[face][0], py, (f32)pz - inset * (f32)neighbour_offsets[face][2], smooth_face_light(cell, neighbour_offsets[face], faces[face][i]), texcoords[face][i][0], texcoords[face][i][1]);
+					water_vertex((f32)px - inset * (f32)neighbour_offsets[face][0], py, (f32)pz - inset * (f32)neighbour_offsets[face][2], smooth_face_light(y, local_z, face, i), texcoords[face][i][0], texcoords[face][i][1]);
 				}
 				continue;
 			}
-			tile = layer_tile(block, face, layer);
-			grid = is_tinted_layer(layer) ? &tint_grid : &block_grid;
-			{
-				f32 (*edge_u)[2] = atlas_edge_u[grid == &tint_grid], (*edge_v)[2] = atlas_edge_v[grid == &tint_grid];
-				for (i = 0; i < 4; ++i)
-					textured_vertex(local_x + faces[face][i][0], y + faces[face][i][1], local_z + faces[face][i][2], smooth_face_light(cell, neighbour_offsets[face], faces[face][i]), edge_u[tile][texcoords[face][i][0]], edge_v[tile][texcoords[face][i][1]]);
-			}
+			/* cubes of the other layers go through emit_cube_faces */
 		}
 	}
 }
@@ -1355,48 +1448,52 @@ void drain_retired_lists(void)
 	retired_count = 0;
 }
 
-/* Room a band may write: its vertices plus command headers, rounded up to 32 bytes. */
+/* Most bytes one slice list may hold: band_at counts MESH_UNITs in 16 bits. */
+#define MESH_LIST_MAX_BYTES (65535u * MESH_UNIT)
+
+/* Room a band may write: its vertices, a header per primitive, the no-op bytes after them, and slack so that the last vertices never look like an overflow. A whole number of units. */
 static u32 band_capacity(int layer, u32 quads)
 {
-	return (quads * 4 * vertex_bytes(layer) + 3 + 63 + 31) & ~31u;
+	u32 vertices = quads * 4;
+	return (vertices * vertex_bytes(layer) + (vertices / PRIMITIVE_MAX_VERTICES + 1) * PRIMITIVE_HEADER_BYTES + 4 * VERTEX_MAX_BYTES + MESH_UNIT + MESH_UNIT - 1) & ~(MESH_UNIT - 1);
 }
 
 /*
  * Records one band into its list. Bands are packed in build order, each padded to 32 bytes, so the bands of a list
  * are contiguous and any run of them is one display list. The lists the GPU may be reading are not touched;
- * commit_pending retires them.
+ * commit_pending retires them. Returns 0 when the blocks no longer match the masks.
  */
 static int build_display_list(SliceMesh *out, int band, const WorldChunk *chunk, int local_x, u32 quads, int layer, int group, u32 first, u32 count)
 {
-	u32 vertex_count, capacity, offset = out->used, size, padded;
+	u32 capacity, offset = out->band_at[band] * MESH_UNIT, padded;
 	u8 *base;
-	out->band_start[band] = offset;
-	out->band_size[band] = 0;
-	if (group && mesh_is_cube_layer(layer)) quads = plan_face_merges(chunk, local_x, layer, group_face(group), first, count);
-	vertex_count = quads * 4;
-	if (!vertex_count) return 1;
+	int after;
+	if (!quads) return 1;
 	if (!out->list) return 0;
 	capacity = band_capacity(layer, quads);
-	base = (u8 *)out->list + offset;
-	/* write-gather writes bypass the cache; stale dirty lines must not be written back over the list */
-	DCInvalidateRange(base, capacity);
-	GX_BeginDispList(base, capacity);
-	emitted_vertices = 0;
+	if (offset + capacity > MESH_LIST_MAX_BYTES) capacity = MESH_LIST_MAX_BYTES - offset;
+	base = out->list + offset;
+	/* claims the lines without reading them; what stays zero after the last vertex is no-ops to the GPU */
+	DCZeroRange(base, capacity);
+	list_at = base;
+	list_end = base + capacity - MESH_UNIT;
+	list_opcode = (u8)(GX_QUADS | layer_vtx_format(layer));
 	emit_tint_vertices = is_tinted_layer(layer);
-	GX_Begin(GX_QUADS, layer_vtx_format(layer), (u16)vertex_count);
+	emitted_vertices = 0;
+	list_open_primitive();
 	emit_slice_faces(chunk, local_x, layer, group, first, count);
-	GX_End();
-	size = GX_EndDispList();
-	if (emitted_vertices != vertex_count || size > capacity) return 0;
-	padded = (size + 31) & ~31u;
-	if (padded > size) {
-		/* the GP runs through the padding when a run of bands is drawn, so it must be no-op bytes, not stale memory */
-		memset(base + size, 0, padded - size);
-		DCFlushRange(base + size, padded - size);
-	}
-	out->band_size[band] = padded;
-	out->used = offset + padded;
+	list_close_primitive();
+	if (emitted_vertices != quads * 4) return 0;
+	padded = ((u32)(list_at - base) + MESH_UNIT - 1) & ~(MESH_UNIT - 1);
+	DCStoreRange(base, padded);
+	out->bands |= (u8)(1u << band);
+	for (after = band + 1; after <= CAVE_BANDS; ++after) out->band_at[after] = (u16)((offset + padded) / MESH_UNIT);
 	return 1;
+}
+
+static inline u32 slice_mesh_bytes(const SliceMesh *mesh)
+{
+	return mesh->band_at[CAVE_BANDS] * MESH_UNIT;
 }
 
 /* Slice being meshed in steps. Its scratch buffers are shared, so only this slice may run until it finishes. */
@@ -1411,6 +1508,8 @@ static int mesh_retries;
  */
 static SliceMesh mesh_pending[MESH_LIST_COUNT];
 
+u16 mesh_list_slices[CHUNK_SLOT_COUNT][MESH_LIST_COUNT];
+
 /* Allocates one list per layer and group for the slice, sized for every band that has quads. */
 static void allocate_pending_lists(void)
 {
@@ -1422,6 +1521,7 @@ static void allocate_pending_lists(void)
 	for (list = 0; list < MESH_LIST_COUNT; ++list) {
 		void *memory;
 		if (!total[list]) continue;
+		if (total[list] > MESH_LIST_MAX_BYTES) total[list] = MESH_LIST_MAX_BYTES;
 		memory = mesh_alloc_plain(total[list]);
 		if (!memory) ++debug_mesh_null;
 		mesh_pending[list].list = memory;
@@ -1451,54 +1551,80 @@ int chunk_slices_descend(const WorldChunk *chunk)
 	return player_x > (f32)(chunk->chunk_x * CHUNK_SIZE + CHUNK_SIZE / 2);
 }
 
-/*
- * Copies the slices of each cube list into one block, in the order the chunk draws them, so adjacent slices draw as one
- * display list. A chunk that the camera later crosses still draws correctly, just one call per slice.
- */
-static void assemble_cube_arenas(WorldChunk *chunk)
+/* Marks the lists to join again. Slices are drawn from the side nearer the camera, so once it has crossed the chunk every list is laid out anew. */
+static void begin_cube_arenas(WorldChunk *chunk)
 {
-	const int descending = chunk_slices_descend(chunk);
+	const u8 descends = (u8)chunk_slices_descend(chunk);
+	if (chunk->arena_descends != descends) chunk->arena_stale = (1u << MESH_CUBE_LIST_COUNT) - 1;
+	chunk->arena_descends = descends;
+}
+
+/*
+ * Copies the slices of the next changed cube list into one block, in the order the chunk draws them, so adjacent slices draw as one
+ * display list. A chunk that the camera later crosses still draws correctly, just one call per slice. One list per call keeps the step short.
+ */
+static void assemble_cube_arena(WorldChunk *chunk)
+{
 	int list, slice, step;
-	for (list = 0; list < MESH_CUBE_LIST_COUNT; ++list) {
-		void *old = chunk->cube_arena[list];
-		u32 total = 0, offset = 0;
-		u8 *arena = NULL;
-		for (slice = 0; slice < CHUNK_SIZE; ++slice) total += chunk->slice_mesh[list][slice].used;
-		if (total) {
-			arena = mesh_alloc_near(total, chunk);
-			if (!arena) {
-				++debug_mesh_null;
-				continue;
-			}
-			DCInvalidateRange(arena, total);
+	void *old;
+	u32 total = 0, offset = 0;
+	u8 *arena = NULL;
+	begin_cube_arenas(chunk);
+	list = __builtin_ctz(chunk->arena_stale);
+	chunk->arena_stale &= chunk->arena_stale - 1;
+	old = chunk->cube_arena[list];
+	for (slice = 0; slice < CHUNK_SIZE; ++slice) total += slice_mesh_bytes(&chunk->slice_mesh[list][slice]);
+	if (total) {
+		arena = mesh_alloc_near(total, chunk);
+		if (!arena) {
+			++debug_mesh_null;
+			return;
 		}
-		for (step = 0; step < CHUNK_SIZE; ++step) {
-			SliceMesh *mesh = &chunk->slice_mesh[list][descending ? CHUNK_SIZE - 1 - step : step];
-			u32 used = mesh->used;
-			if (!used) continue;
-			DCInvalidateRange(mesh->list, used);
-			memcpy(arena + offset, mesh->list, used);
-			if (!in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
-			mesh->list = arena + offset;
-			offset += used;
-		}
-		if (arena) DCFlushRange(arena, total);
-		retire_mesh_list(old);
-		chunk->cube_arena[list] = arena;
-		chunk->cube_arena_size[list] = total;
 	}
+	for (step = 0; step < CHUNK_SIZE; ++step) {
+		SliceMesh *mesh = &chunk->slice_mesh[list][chunk->arena_descends ? CHUNK_SIZE - 1 - step : step];
+		u32 used = slice_mesh_bytes(mesh);
+		if (!used) {
+			/* a build that emitted nothing may still own memory */
+			if (mesh->list && !in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
+			mesh->list = NULL;
+			continue;
+		}
+		memcpy(arena + offset, mesh->list, used);
+		if (!in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
+		mesh->list = arena + offset;
+		offset += used;
+	}
+	if (arena) DCStoreRange(arena, total);
+	retire_mesh_list(old);
+	chunk->cube_arena[list] = arena;
+	chunk->cube_arena_size[list] = total;
+}
+
+/* True when a rebuilt list came out byte for byte the same, as most do when light or one block changes. */
+static int same_list(const SliceMesh *a, const SliceMesh *b)
+{
+	return a->bands == b->bands && !memcmp(a->band_at, b->band_at, sizeof(a->band_at)) && (!a->bands || !memcmp(a->list, b->list, slice_mesh_bytes(a)));
 }
 
 static void commit_pending(void)
 {
+	const int slot = (int)(mesh_chunk - world_chunks);
+	const u16 bit = (u16)(1u << mesh_local_x);
 	int list;
 	for (list = 0; list < MESH_LIST_COUNT; ++list) {
-		SliceMesh *mesh = &mesh_chunk->slice_mesh[list][mesh_local_x];
+		SliceMesh *mesh = &mesh_chunk->slice_mesh[list][mesh_local_x], *pending = &mesh_pending[list];
+		if (same_list(mesh, pending)) {
+			mesh_free(pending->list);
+			continue;
+		}
 		if (!in_cube_arena(mesh_chunk, list, mesh->list)) retire_mesh_list(mesh->list);
-		*mesh = mesh_pending[list];
+		*mesh = *pending;
+		if (mesh->bands) mesh_list_slices[slot][list] |= bit;
+		else mesh_list_slices[slot][list] &= (u16)~bit;
+		if (list < MESH_CUBE_LIST_COUNT) mesh_chunk->arena_stale |= 1u << list;
 	}
 	memset(mesh_pending, 0, sizeof(mesh_pending));
-	mesh_chunk->arena_stale = 1;
 }
 
 /* Drops a chunk that is unloading from the slice in progress. */
@@ -1506,6 +1632,7 @@ void cancel_slice_mesh(const WorldChunk *chunk)
 {
 	if (mesh_chunk != chunk) return;
 	mesh_chunk = NULL;
+	mesh_retries = 0;
 	discard_pending();
 }
 
@@ -1525,6 +1652,7 @@ void retire_chunk_lists(WorldChunk *chunk)
 		chunk->cube_arena_size[list] = 0;
 	}
 	chunk->arena_stale = 0;
+	memset(mesh_list_slices[chunk - world_chunks], 0, sizeof(mesh_list_slices[0]));
 }
 
 /* Mesh steps -3 to -1 prepare masks, light and tint. Steps from 0 build one non-empty pass per call. */
@@ -1696,7 +1824,7 @@ static int promote_seam_dirty(u64 now, int force)
 int process_world_jobs(u32 budget_us)
 {
 	u64 start = gettime();
-	int did_work = 0, meshing_ready = 0;
+	int did_work = 0;
 	WorldChunk *current = NULL;
 	WorldJob current_job = JOB_NONE;
 	debug_world_call_peak_us = 0;
@@ -1758,13 +1886,8 @@ int process_world_jobs(u32 budget_us)
 		} else if (!mesh_chunk && !next->slice_dirty) {
 			/* Every slice is built: join each cube list into one block, so adjacent slices draw in one call. */
 			step_name = "MESH ARENA";
-			assemble_cube_arenas(next);
-			next->arena_stale = 0;
+			assemble_cube_arena(next);
 		} else {
-			if (!meshing_ready) {
-				setup_textured_pipeline();
-				meshing_ready = 1;
-			}
 			if (!mesh_chunk) {
 				int local_x;
 				for (local_x = 0; local_x < CHUNK_SIZE; ++local_x)

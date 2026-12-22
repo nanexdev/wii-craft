@@ -1,3 +1,6 @@
+#include <math.h>
+#include "achievements.h"
+#include "blockticks.h"
 #include "weather.h"
 #include "boats.h"
 #include "devices.h"
@@ -98,6 +101,8 @@ void reset_survival_state(void)
 	bed_set = 0;
 	chest_lids_reset();
 	effects_clear();
+	blockticks_reset();
+	achievements_reset();
 	bdata_reset();
 	tile_reset();
 	names_reset();
@@ -168,7 +173,7 @@ f32 player_air = PLAYER_AIR_MAX;
 /* Drowning, from Entity.onEntityUpdate: a submerged head loses a tick of air each tick, and 20 ticks past empty it takes two points and starts over. */
 static void update_air(f32 dt)
 {
-	int eye = block_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
+	int eye = block_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
 	if (is_fluid(eye) && fluid_kind(eye) == FLUID_WATER && effect_amp(FX_WATER_BREATH) < 0 && !spectator_mode) {
 		player_air -= dt * 20.0f / (f32)(armor_ench(EN_RESPIRATION) + 1); /* Respiration keeps the breath all but one tick in level + 1 */
 		if (player_air <= -20.0f) {
@@ -185,6 +190,15 @@ void update_survival(f32 dt)
 	if (!survival_active) return;
 	update_air(dt);
 	update_sleep(dt);
+	{
+		/* EntityPlayer.onLivingUpdate: peaceful gives a point back every second */
+		static f32 ease_timer;
+		ease_timer += survival_peaceful ? dt : 0.0f;
+		if (ease_timer >= 1.0f) {
+			ease_timer -= 1.0f;
+			if (health > 0.0f && health < HEALTH_MAX) health = fminf(health + 1.0f, HEALTH_MAX);
+		}
+	}
 	if (health > 0.0f && health < HEALTH_MAX && food >= FOOD_REGEN_MIN) {
 		heal_timer += dt;
 		if (heal_timer >= HEAL_INTERVAL) {

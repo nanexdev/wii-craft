@@ -5,6 +5,7 @@
 #include <string.h>
 
 Effect effects[FX_COUNT];
+f32 absorption;
 
 void effect_add(int id, int ticks, int amp)
 {
@@ -22,6 +23,7 @@ void effect_add(int id, int ticks, int amp)
 	if (effects[id].ticks > 0 && (effects[id].amp > amp || (effects[id].amp == amp && effects[id].ticks >= ticks))) return;
 	effects[id].ticks = ticks;
 	effects[id].amp = (s8)amp;
+	if (id == FX_ABSORPTION) absorption = (f32)(4 * (amp + 1));
 }
 
 int effect_amp(int id)
@@ -32,6 +34,7 @@ int effect_amp(int id)
 void effects_clear(void)
 {
 	memset(effects, 0, sizeof effects);
+	absorption = 0.0f;
 }
 
 static int due(int id, int base)
@@ -60,7 +63,7 @@ void effects_update(f32 ticks)
 			case FX_HUNGER: exhaustion += 0.025f * (f32)(effects[id].amp + 1); break;
 			default: break;
 			}
-			--effects[id].ticks;
+			if (--effects[id].ticks <= 0 && id == FX_ABSORPTION) absorption = 0.0f;
 		}
 	}
 	if (health > HEALTH_MAX) health = HEALTH_MAX;
@@ -94,7 +97,7 @@ void effect_icon(int id, int *col, int *row)
 {
 	static const u8 icon[FX_COUNT][2] = {
 		{0, 0}, {0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {0, 3}, {1, 3}, {2, 1}, {3, 1}, {7, 0}, {6, 1},
-		{7, 1}, {0, 2}, {0, 1}, {5, 1}, {4, 1}, {1, 1}, {5, 0}, {6, 0}, {1, 2}
+		{7, 1}, {0, 2}, {0, 1}, {5, 1}, {4, 1}, {1, 1}, {5, 0}, {6, 0}, {1, 2}, {2, 2}, {2, 2}
 	};
 	*col = icon[id][0];
 	*row = icon[id][1];

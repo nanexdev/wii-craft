@@ -26,6 +26,9 @@ void player_push(f32 vx, f32 vy, f32 vz);
 f32 player_hurt_roll(void);
 f32 player_hurt_tilt(void);
 int player_sprinting(void);
+int player_sneaking(void);
+/* The head is inside an opaque block. */
+int player_in_block(void);
 void player_stop_sprint(void);
 f32 difficulty_scaled_damage(f32 amount);
 extern f32 player_burn_ticks;

@@ -55,6 +55,7 @@ void sound_play_burp(void);
 void sound_play_chest(int open);
 void sound_play_swallow(void);
 void sound_play_item_break(void);
+void sound_play_anvil(int broke);
 void sound_play_extinguish(void);
 /* Starts decoding a mob kind's sounds in the background, so the first sound it makes is not delayed. */
 void sound_mob_prefetch(int mob_kind);

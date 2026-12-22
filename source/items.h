@@ -11,6 +11,7 @@ extern int inventory_open;
 extern ItemStack held_stack;
 extern f32 health ;
 extern f32 food ;
+int block_natural_drop(int block, int *count);
 extern f32 exhaustion;
 extern f32 saturation; /* hunger buffer: exhaustion eats it before the food bar, not saved */
 extern f32 heal_timer;

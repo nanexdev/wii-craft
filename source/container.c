@@ -1,3 +1,4 @@
+#include "achievements.h"
 #include "keyboard.h"
 #include "names.h"
 #include "container.h"
@@ -133,13 +134,13 @@ static void anvil_take(ItemStack *into)
 	clear_stack(&work[0]);
 	work[1].count = (u8)(work[1].count > anvil_used ? work[1].count - anvil_used : 0);
 	if (!work[1].count) clear_stack(&work[1]);
-	sound_play_place(BLOCK_ANVIL);
+	sound_play_anvil(0);
 	/* ContainerRepair's output slot: 12 in 100 a damage stage, and the third breaks it */
 	if (survival_active && (u32)gettime() % 100u < 12u) {
 		int stage = bdata_get(at_x, at_y, at_z) + 1;
 		if (stage > 2) {
 			set_block(at_x, at_y, at_z, BLOCK_AIR);
-			sound_play_break(BLOCK_ANVIL);
+			sound_play_anvil(1);
 			anvil_broke = 1;
 		} else {
 			bdata_set(at_x, at_y, at_z, (u8)stage);
@@ -319,6 +320,7 @@ static void take_craft(void)
 	} else {
 		return;
 	}
+	achievement_crafted(craft_out.item);
 	recipe_take(craft_grid, craft_w * craft_w);
 	craft_refresh();
 }
@@ -354,7 +356,11 @@ static void slot_click(int index, int button)
 		n = (button == 1 && st->count > 1) ? (st->count + 1) / 2 : st->count;
 		held_stack = *st;
 		held_stack.count = (u8)n;
-		if (s->type == UT_OUT_FURNACE) furnace_xp(n, st->count);
+		if (s->type == UT_OUT_FURNACE) {
+			achievement_smelted(st->item);
+			furnace_xp(n, st->count);
+		}
+		if (container_kind == UI_BREWING && st->item == ITEM_POTION) achievement_unlock(ACH_POTION);
 		st->count = (u8)(st->count - n);
 		if (!st->count) clear_stack(st);
 	} else if (accepts(s, held_stack.item)) {
@@ -443,6 +449,7 @@ static void quick_move(int index)
 		int guard = 64;
 		while (craft_out.count && guard-- && room_for(craft_out.item, craft_out.count)) {
 			ItemStack made = craft_out;
+			achievement_crafted(craft_out.item);
 			move_stack(&made, inv);
 			recipe_take(craft_grid, craft_w * craft_w);
 			craft_refresh();
@@ -455,8 +462,10 @@ static void quick_move(int index)
 			(container_kind == UI_ENCHANT && ench_table_level(st->item, 2, 0)))) move_stack(st, 1u << A_STORE);
 		if (st->count) move_stack(st, s->area == A_MAIN ? 1u << A_HOTBAR : 1u << A_MAIN);
 	} else {
-		int before = st->count;
+		int before = st->count, taken = st->item;
 		move_stack(st, inv);
+		if (s->type == UT_OUT_FURNACE && st->count != before) achievement_smelted(taken);
+		if (container_kind == UI_BREWING && taken == ITEM_POTION) achievement_unlock(ACH_POTION);
 		if (s->type == UT_OUT_FURNACE) furnace_xp(before - st->count, before);
 		if (s->type == UT_GRID) craft_refresh();
 	}

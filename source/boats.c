@@ -81,9 +81,9 @@ static Boat *add_boat(f32 x, f32 y, f32 z, f32 heading)
 static int box_blocked(f32 x, f32 bottom, f32 z, f32 hw, f32 h)
 {
 	const f32 e = 0.001f;
-	int x0 = (int)floorf(x - hw + e), x1 = (int)floorf(x + hw - e);
-	int y0 = (int)floorf(bottom + e), y1 = (int)floorf(bottom + h - e);
-	int z0 = (int)floorf(z - hw + e), z1 = (int)floorf(z + hw - e);
+	int x0 = floor_to_int(x - hw + e), x1 = floor_to_int(x + hw - e);
+	int y0 = floor_to_int(bottom + e), y1 = floor_to_int(bottom + h - e);
+	int z0 = floor_to_int(z - hw + e), z1 = floor_to_int(z + hw - e);
 	int ix, iy, iz;
 	if (y0 < 0) return 0;
 	for (ix = x0; ix <= x1; ++ix)
@@ -103,9 +103,9 @@ static int water_at(int x, int y, int z)
 static int slice_in_water(const Boat *b, f32 low, f32 high)
 {
 	int ix, iy, iz;
-	for (ix = (int)floorf(b->x - BOAT_HALF_WIDTH); ix <= (int)floorf(b->x + BOAT_HALF_WIDTH); ++ix)
-		for (iz = (int)floorf(b->z - BOAT_HALF_WIDTH); iz <= (int)floorf(b->z + BOAT_HALF_WIDTH); ++iz)
-			for (iy = (int)floorf(low); iy <= (int)floorf(high); ++iy)
+	for (ix = floor_to_int(b->x - BOAT_HALF_WIDTH); ix <= floor_to_int(b->x + BOAT_HALF_WIDTH); ++ix)
+		for (iz = floor_to_int(b->z - BOAT_HALF_WIDTH); iz <= floor_to_int(b->z + BOAT_HALF_WIDTH); ++iz)
+			for (iy = floor_to_int(low); iy <= floor_to_int(high); ++iy)
 				if (water_at(ix, iy, iz) && (f32)iy + fluid_amount(block_at(ix, iy, iz)) / 8.0f >= low) return 1;
 	return 0;
 }
@@ -150,9 +150,9 @@ static void clear_path(const Boat *b)
 {
 	int i, l;
 	for (i = 0; i < 4; ++i) {
-		int x = (int)floorf(b->x + ((i % 2) - 0.5f) * 0.8f), z = (int)floorf(b->z + ((i / 2) - 0.5f) * 0.8f);
+		int x = floor_to_int(b->x + ((i % 2) - 0.5f) * 0.8f), z = floor_to_int(b->z + ((i / 2) - 0.5f) * 0.8f);
 		for (l = 0; l < 2; ++l) {
-			int y = (int)floorf(b->y) + l, block = block_at(x, y, z);
+			int y = floor_to_int(b->y) + l, block = block_at(x, y, z);
 			if (block != BLOCK_SNOW_LAYER && block != BLOCK_LILY_PAD) continue;
 			set_block(x, y, z, BLOCK_AIR);
 			if (block == BLOCK_LILY_PAD) spawn_entity_item(x + 0.5f, y + 0.2f, z + 0.5f, BLOCK_LILY_PAD, 1);
@@ -283,7 +283,7 @@ void boats_update(f32 forward, f32 strafe, f32 ticks)
 		for (i = 0; i < BOAT_MAX; ++i) {
 			Boat *b = &boats[i];
 			/* a boat whose ground is not loaded waits */
-			if (!b->active || !find_loaded_chunk(chunk_coordinate((int)floorf(b->x)), chunk_coordinate((int)floorf(b->z)))) continue;
+			if (!b->active || !find_loaded_chunk(chunk_coordinate(floor_to_int(b->x)), chunk_coordinate(floor_to_int(b->z)))) continue;
 			boat_tick(i, forward, strafe);
 		}
 	if (tick_part >= 1.0f) tick_part = 0.0f;
@@ -310,7 +310,7 @@ void boats_place(void)
 	f32 dx = sinf(yaw) * cosf(pitch), dy = sinf(pitch), dz = cosf(yaw) * cosf(pitch), t;
 	for (t = 0.0f; t <= 5.0f; t += 0.05f) {
 		f32 x = player_x + dx * t, y = player_y + dy * t, z = player_z + dz * t;
-		int bx = (int)floorf(x), by = (int)floorf(y), bz = (int)floorf(z), block = block_at(bx, by, bz);
+		int bx = floor_to_int(x), by = floor_to_int(y), bz = floor_to_int(z), block = block_at(bx, by, bz);
 		f32 bottom;
 		if (is_fluid(block)) {
 			if (y > by + fluid_amount(block) / 8.0f) continue;
@@ -436,7 +436,7 @@ static void draw_boat(const Boat *b)
 	hc = cosf(heading);
 	/* RenderBoat: a hit sets it rocking */
 	roll = hit > 0.0f ? sinf(hit) * hit * (damage > 0.0f ? damage : 0.0f) / 10.0f * b->rock_dir * PI / 180.0f : 0.0f;
-	light = light_color_at((int)floorf(x), (int)floorf(y + 0.3f), (int)floorf(z));
+	light = light_color_at(floor_to_int(x), floor_to_int(y + 0.3f), floor_to_int(z));
 	GX_Begin(GX_QUADS, GX_VTXFMT6, 5 * 24);
 	for (p = 0; p < 5; ++p) {
 		const BoatPart *part = &parts[p];

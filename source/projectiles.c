@@ -1,5 +1,6 @@
 #include <math.h>
 #include <string.h>
+#include "farming.h"
 #include "projectiles.h"
 #include "brewing.h"
 #include "effects.h"
@@ -209,7 +210,7 @@ static int blast_exposed(f32 x, f32 y, f32 z, f32 tx, f32 ty, f32 tz)
 	int steps = (int)(len / 0.3f) + 1, i;
 	for (i = 1; i < steps; ++i) {
 		f32 t = (f32)i / (f32)steps;
-		if (solid_at((int)floorf(x + dx * t), (int)floorf(y + dy * t), (int)floorf(z + dz * t))) return 0;
+		if (solid_at(floor_to_int(x + dx * t), floor_to_int(y + dy * t), floor_to_int(z + dz * t))) return 0;
 	}
 	return 1;
 }
@@ -274,15 +275,17 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 				dz = dz / len * 0.3f;
 				intensity = power * (0.7f + proj_rand() * 0.6f);
 				while (intensity > 0.0f) {
-					int bx = (int)floorf(px), by = (int)floorf(py), bz = (int)floorf(pz);
+					int bx = floor_to_int(px), by = floor_to_int(py), bz = floor_to_int(pz);
 					if (by < 0 || by >= CHUNK_HEIGHT) break;
 					{
 						int block = block_at(bx, by, bz);
 						if (block != BLOCK_AIR) {
 							intensity -= (block_blast_resistance(block) + 0.3f) * 0.3f;
 							if (intensity > 0.0f && block_def(block)->hardness >= 0.0f && !is_fluid(block)) {
-								if (block == BLOCK_TNT) tnt_prime_chained(bx + 0.5f, by + 0.5f, bz + 0.5f); /* TNT in a blast is lit, with a short fuse */
-								else spawn_break_particles(block, bx, by, bz);
+								if (block == BLOCK_TNT) {
+									set_block(bx, by, bz, BLOCK_AIR); /* before it is lit, so nothing can light the same block twice */
+									tnt_prime_chained(bx + 0.5f, by + 0.5f, bz + 0.5f); /* TNT in a blast is lit, with a short fuse */
+								} else spawn_break_particles(block, bx, by, bz);
 								/* Explosion.doExplosionB: each lost block throws a puff and smoke outward, faster the nearer the middle. Every third block here, to keep the particle count down. */
 								if (puffs < 40 && destroyed++ % 3 == 0) {
 									f32 ox = bx + 0.5f - x, oy = by + 0.5f - y, oz = bz + 0.5f - z, len = sqrtf(ox * ox + oy * oy + oz * oz), speed;
@@ -296,7 +299,14 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 										++puffs;
 									}
 								}
-								set_block(bx, by, bz, BLOCK_AIR);
+								if (block != BLOCK_TNT) {
+									/* Explosion.doExplosionB: each lost block drops with a chance of one in the power */
+									if (survival_active && proj_rand() * power < 1.0f && !farm_is_crop(block)) {
+										int count, drop = block_natural_drop(block, &count);
+										if (drop != BLOCK_AIR && count > 0) spawn_entity_item(bx + 0.5f, by + 0.3f, bz + 0.5f, drop, count);
+									}
+									set_block(bx, by, bz, BLOCK_AIR);
+								}
 							}
 						}
 					}
@@ -477,7 +487,7 @@ static void proj_step(Projectile *p, f32 s)
 	steps = (int)(len / PROJ_STEP) + 1;
 	for (i = 1; i <= steps; ++i) {
 		f32 t = (f32)i / (f32)steps;
-		if (solid_at((int)floorf(a[0] + d[0] * t), (int)floorf(a[1] + d[1] * t), (int)floorf(a[2] + d[2] * t))) {
+		if (solid_at(floor_to_int(a[0] + d[0] * t), floor_to_int(a[1] + d[1] * t), floor_to_int(a[2] + d[2] * t))) {
 			best = (f32)(i - 1) / (f32)steps;
 			break;
 		}
@@ -530,7 +540,7 @@ void projectiles_update(f32 ticks)
 		if (!p->active) continue;
 		while (left > 0.0f && p->active) {
 			f32 s = left < 1.0f ? left : 1.0f;
-			int wet = is_fluid(block_at((int)floorf(p->x), (int)floorf(p->y), (int)floorf(p->z)));
+			int wet = is_fluid(block_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)));
 			left -= s;
 			p->age += s;
 			proj_step(p, s);
@@ -573,7 +583,7 @@ void projectiles_draw(void)
 			pipeline = 1;
 		}
 		size = p->kind == PROJ_LARGE_FIREBALL ? 2.0f : 0.5f;
-		light = proj_thrown(p->kind) || p->kind == PROJ_POTION ? light_color_at((int)floorf(p->x), (int)floorf(p->y), (int)floorf(p->z)) : (GXColor){ 255, 255, 255, 255 };
+		light = proj_thrown(p->kind) || p->kind == PROJ_POTION ? light_color_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)) : (GXColor){ 255, 255, 255, 255 };
 		flat_item_source(&src, proj_item(p->kind), light);
 		u0 = atlas_u(src.tile, 0.0f, src.grid);
 		u1 = atlas_u(src.tile, 1.0f, src.grid);

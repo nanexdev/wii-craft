@@ -221,7 +221,7 @@ static f32 arrow_block_hit(const f32 a[3], const f32 b[3], int cell[3])
 	f32 lo = 0.0f, hi;
 	for (i = 1; i <= steps; ++i) {
 		f32 t = (f32)i / (f32)steps;
-		int cx = (int)floorf(a[0] + d[0] * t), cy = (int)floorf(a[1] + d[1] * t), cz = (int)floorf(a[2] + d[2] * t);
+		int cx = floor_to_int(a[0] + d[0] * t), cy = floor_to_int(a[1] + d[1] * t), cz = floor_to_int(a[2] + d[2] * t);
 		if (!arrow_blocked(cx, cy, cz)) {
 			lo = t;
 			continue;
@@ -229,7 +229,7 @@ static f32 arrow_block_hit(const f32 a[3], const f32 b[3], int cell[3])
 		hi = t;
 		for (j = 0; j < 5; ++j) {
 			f32 mid = (lo + hi) * 0.5f;
-			if (arrow_blocked((int)floorf(a[0] + d[0] * mid), (int)floorf(a[1] + d[1] * mid), (int)floorf(a[2] + d[2] * mid))) hi = mid;
+			if (arrow_blocked(floor_to_int(a[0] + d[0] * mid), floor_to_int(a[1] + d[1] * mid), floor_to_int(a[2] + d[2] * mid))) hi = mid;
 			else lo = mid;
 		}
 		cell[0] = cx;
@@ -347,6 +347,7 @@ static void arrow_fly(Arrow *a, f32 ticks)
 	if (hit_mob >= 0) {
 		if (a->shooter == ARROW_SHOOTER_PLAYER) {
 			mobs_hurt_from(hit_mob, (f32)arrow_hit_damage(a, speed), player_x, player_z, 1); /* the knock comes from the shooter, not the arrow */
+			mobs_arrow_landed(hit_mob);
 			if (a->punch) mobs_push(hit_mob, a->vx / speed * 0.6f * (f32)a->punch, 0.1f, a->vz / speed * 0.6f * (f32)a->punch);
 			if (a->flame) mobs_ignite(hit_mob, 100.0f);
 		}
@@ -375,7 +376,7 @@ static void arrow_fly(Arrow *a, f32 ticks)
 	a->z = end[2];
 	arrow_face_motion(a);
 	{
-		int in_water = is_fluid(block_at((int)floorf(a->x), (int)floorf(a->y), (int)floorf(a->z)));
+		int in_water = is_fluid(block_at(floor_to_int(a->x), floor_to_int(a->y), floor_to_int(a->z)));
 		f32 keep = powf(in_water ? ARROW_WATER_DRAG : ARROW_DRAG, ticks);
 		a->vx *= keep;
 		a->vy *= keep;
@@ -461,7 +462,7 @@ static void arrow_vertex(const Arrow *a, int side, f32 px, f32 py, f32 pz, f32 u
 /* Six quads, as bnb: two end caps at x = -7 and four shaft sides turned 90 degrees apart. */
 static void arrow_emit(const Arrow *a)
 {
-	GXColor light = light_color_at((int)floorf(a->x), (int)floorf(a->y), (int)floorf(a->z));
+	GXColor light = light_color_at(floor_to_int(a->x), floor_to_int(a->y), floor_to_int(a->z));
 	GXColor c = shade_colour(light, 1.0f, 0xFFFFFF);
 	const f32 u0 = 0.0f, u1 = 0.15625f, v0 = 5.0f / 32.0f, v1 = 10.0f / 32.0f;
 	const f32 su0 = 0.0f, su1 = 0.5f, sv0 = 0.0f, sv1 = 5.0f / 32.0f;

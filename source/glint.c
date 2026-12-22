@@ -10,7 +10,7 @@ int item_glints(int item, int wear, const u8 *ench)
 {
 	int fx, ticks, amp;
 	ItemStack stack = { 0 };
-	if (item == ITEM_ENCHANTED_BOOK) return 1;
+	if (item == ITEM_ENCHANTED_BOOK || item == ITEM_ENCHANTED_GOLDEN_APPLE) return 1;
 	if (item == ITEM_POTION || item == ITEM_SPLASH_POTION) return potion_effect(wear, &fx, &ticks, &amp);
 	memcpy(stack.ench, ench, sizeof stack.ench);
 	return ench_count(&stack) > 0;

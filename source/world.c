@@ -23,7 +23,7 @@ WorldChunk *find_slot(int chunk_x, int chunk_z)
 }
 
 /* chunk_grid is rebuilt whenever the loaded window moves. The coordinate check covers slots reused during a window update. */
-WorldChunk *find_chunk(int chunk_x, int chunk_z)
+static inline WorldChunk *ready_chunk(int chunk_x, int chunk_z)
 {
 	int dx = chunk_x - loaded_center_x + CHUNK_RADIUS, dz = chunk_z - loaded_center_z + CHUNK_RADIUS;
 	WorldChunk *chunk;
@@ -31,6 +31,11 @@ WorldChunk *find_chunk(int chunk_x, int chunk_z)
 	chunk = chunk_grid[dx][dz];
 	if (!chunk || !chunk->valid || !chunk->data_ready || chunk->chunk_x != chunk_x || chunk->chunk_z != chunk_z) return NULL;
 	return chunk;
+}
+
+WorldChunk *find_chunk(int chunk_x, int chunk_z)
+{
+	return ready_chunk(chunk_x, chunk_z);
 }
 
 /* Like find_chunk, but returns the chunk at any generation stage. Tree generation reads neighbours before they are decorated. */
@@ -82,8 +87,6 @@ int chunk_tree_neighbourhood_ready(WorldChunk *chunk)
 
 void mark_chunk_slices(WorldChunk *chunk, u32 slice_bits, int defer)
 {
-	chunk->cave_dirty = 1; /* any change may open or close air, so the band connections are searched again */
-	chunk->cave_band = 0;
 	if (!defer || !chunk->mesh_ready) {
 		chunk->slice_dirty |= slice_bits;
 	} else {
@@ -121,6 +124,54 @@ void mark_seams_dirty(int chunk_x, int chunk_z)
 /* Open-addressing index over block_edits: each slot holds an edit index + 1, 0 means empty. Every edit is in the index. */
 static u32 *edit_index;
 static u32 edit_index_size;
+
+/*
+ * The edits again, chained by chunk in the order they were made, so a chunk that loads reads its own edits and not all of them.
+ * Links hold the edit number + 1, and 0 ends a chain. A bucket can hold several chunks. Without memory for the links edit_next is
+ * NULL and every edit is walked instead, which is slower but gives the same result.
+ */
+#define EDIT_BUCKETS 1024 /* power of two */
+static u32 edit_first[EDIT_BUCKETS], edit_last[EDIT_BUCKETS];
+static u32 *edit_next;
+
+static u32 edit_bucket(int chunk_x, int chunk_z)
+{
+	u32 h = (u32)chunk_x * 0x9E3779B1u ^ (u32)chunk_z * 0x85EBCA77u;
+	return (h ^ h >> 15) & (EDIT_BUCKETS - 1);
+}
+
+static void link_edit(u32 entry)
+{
+	u32 bucket = edit_bucket(chunk_coordinate(block_edits[entry].x), chunk_coordinate(block_edits[entry].z));
+	edit_next[entry] = 0;
+	if (edit_last[bucket]) edit_next[edit_last[bucket] - 1] = entry + 1;
+	else edit_first[bucket] = entry + 1;
+	edit_last[bucket] = entry + 1;
+}
+
+/* Sizes the links for `capacity` edits and chains the ones there are. */
+static void relink_edits(u32 capacity)
+{
+	u32 i;
+	free(edit_next);
+	edit_next = capacity ? malloc(capacity * sizeof(u32)) : NULL;
+	memset(edit_first, 0, sizeof edit_first);
+	memset(edit_last, 0, sizeof edit_last);
+	if (edit_next) for (i = 0; i < block_edit_count; ++i) link_edit(i);
+}
+
+/* Walks the edits that may lie in a chunk, oldest first: `for (i = first_chunk_edit(..); i >= 0; i = next_chunk_edit(i))`. Other chunks' edits can come up too. */
+int first_chunk_edit(int chunk_x, int chunk_z)
+{
+	if (edit_next) return (int)edit_first[edit_bucket(chunk_x, chunk_z)] - 1;
+	return block_edit_count ? 0 : -1;
+}
+
+int next_chunk_edit(int entry)
+{
+	if (edit_next) return (int)edit_next[entry] - 1;
+	return (u32)entry + 1 < block_edit_count ? entry + 1 : -1;
+}
 
 static u32 edit_hash(int x, int y, int z)
 {
@@ -179,6 +230,7 @@ void rebuild_block_edit_index(void)
 	edit_index = NULL;
 	edit_index_size = 0;
 	if (block_edit_count) reserve_block_edit_index(block_edit_count);
+	relink_edits(block_edit_capacity);
 }
 
 /* Frees all edits and the index, leaving the world with no block changes. */
@@ -191,6 +243,7 @@ void reset_block_edits(void)
 	free(edit_index);
 	edit_index = NULL;
 	edit_index_size = 0;
+	relink_edits(0);
 }
 
 /* Stores a block change for this world cell, replacing any earlier change to the same cell. Returns 0 if the edit list is full or out of memory,
@@ -200,7 +253,10 @@ int record_block_edit(int x, int y, int z, u8 block)
 	BlockEdit *edit;
 	BlockEdit *grown;
 	u32 capacity;
-	int existing = find_block_edit(x, y, z);
+	int existing;
+	/* An index that found no memory when the world loaded would report this cell as new and store it twice. */
+	if (block_edit_count && !edit_index_size && !reserve_block_edit_index(block_edit_count)) return 0;
+	existing = find_block_edit(x, y, z);
 	if (existing >= 0) {
 		block_edits[existing].block = block;
 		world_edits_dirty = 1;
@@ -211,9 +267,16 @@ int record_block_edit(int x, int y, int z, u8 block)
 		capacity = block_edit_capacity ? block_edit_capacity * 2 : 256;
 		if (capacity > WORLD_MAX_EDITS) capacity = WORLD_MAX_EDITS;
 		grown = realloc(block_edits, capacity * sizeof(BlockEdit));
+		if (!grown) {
+			/* no room for twice as many: a smaller step still lets the player build on */
+			capacity = block_edit_capacity + 4096;
+			if (capacity > WORLD_MAX_EDITS) capacity = WORLD_MAX_EDITS;
+			grown = realloc(block_edits, capacity * sizeof(BlockEdit));
+		}
 		if (!grown) return 0;
 		block_edits = grown;
 		block_edit_capacity = capacity;
+		relink_edits(capacity);
 	}
 	if (!reserve_block_edit_index(block_edit_count + 1)) return 0;
 	edit = &block_edits[block_edit_count];
@@ -223,6 +286,7 @@ int record_block_edit(int x, int y, int z, u8 block)
 	edit->block = block;
 	++block_edit_count;
 	edit_index_insert(block_edit_count - 1);
+	if (edit_next) link_edit(block_edit_count - 1);
 	world_edits_dirty = 1;
 	return 1;
 }
@@ -234,7 +298,7 @@ u8 block_at(int world_x, int y, int world_z)
 	if (y < 0 || y >= CHUNK_HEIGHT) return BLOCK_AIR;
 	chunk_x = chunk_coordinate(world_x);
 	chunk_z = chunk_coordinate(world_z);
-	chunk = find_chunk(chunk_x, chunk_z);
+	chunk = ready_chunk(chunk_x, chunk_z);
 	if (!chunk) return BLOCK_AIR;
 	local_x = world_x - chunk_x * CHUNK_SIZE;
 	local_z = world_z - chunk_z * CHUNK_SIZE;

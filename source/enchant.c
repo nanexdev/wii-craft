@@ -140,7 +140,7 @@ f32 ench_protect(f32 damage, int kind)
 		for (k = 0; k < 5; ++k) {
 			int level = ench_level(&armor[i], protections[k].ench);
 			if (!level || (protections[k].ench != EN_PROTECTION && protections[k].kind != kind)) continue;
-			modifier += (int)floorf((f32)(6 + level * level) / 3.0f * protections[k].scale);
+			modifier += floor_to_int((f32)(6 + level * level) / 3.0f * protections[k].scale);
 		}
 	if (modifier <= 0) return damage;
 	if (modifier > 25) modifier = 25;

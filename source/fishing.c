@@ -49,7 +49,7 @@ static f32 rndf(void)
 
 static int water_at(f32 x, f32 y, f32 z)
 {
-	int b = block_at((int)floorf(x), (int)floorf(y), (int)floorf(z));
+	int b = block_at(floor_to_int(x), floor_to_int(y), floor_to_int(z));
 	return is_fluid(b) && fluid_kind(b) == FLUID_WATER;
 }
 
@@ -183,9 +183,9 @@ static void fish_tick(void)
 	}
 	if (hook.wait > 0) {
 		/* without open sky over the water a fish is half as quick */
-		if (light_level_at(LIGHT_SKY, (int)floorf(hook.x), (int)floorf(hook.y) + 1, (int)floorf(hook.z)) < 15 && rnd(2)) return;
+		if (light_level_at(LIGHT_SKY, floor_to_int(hook.x), floor_to_int(hook.y) + 1, floor_to_int(hook.z)) < 15 && rnd(2)) return;
 		/* fish come sooner in the rain */
-		if (hook.wait > 1 && rnd(4) == 0 && weather_rains_on((int)floorf(hook.x), (int)floorf(hook.y) + 1, (int)floorf(hook.z))) --hook.wait;
+		if (hook.wait > 1 && rnd(4) == 0 && weather_rains_on(floor_to_int(hook.x), floor_to_int(hook.y) + 1, floor_to_int(hook.z))) --hook.wait;
 		if (--hook.wait == 0) {
 			hook.angle = rndf() * 360.0f;
 			hook.approach = 20 + rnd(61);
@@ -225,7 +225,7 @@ static void tick_hook(void)
 		int steps = (int)(sqrtf(hook.vx * hook.vx + hook.vy * hook.vy + hook.vz * hook.vz) / 0.2f) + 1, i;
 		for (i = 1; i <= steps; ++i) {
 			f32 t = (f32)i / (f32)steps, sx = hook.x + hook.vx * t, sy = hook.y + hook.vy * t, sz = hook.z + hook.vz * t;
-			if (!solid_at((int)floorf(sx), (int)floorf(sy), (int)floorf(sz))) continue;
+			if (!solid_at(floor_to_int(sx), floor_to_int(sy), floor_to_int(sz))) continue;
 			t = (f32)(i - 1) / (f32)steps;
 			nx = hook.x + hook.vx * t;
 			ny = hook.y + hook.vy * t;
@@ -286,7 +286,7 @@ void fishing_draw(void)
 	f32 tip[3], tx, ty, tz, w = 0.09f, mid;
 	int i;
 	if (!hook.active) return;
-	light = light_color_at((int)floorf(hook.x), (int)floorf(hook.y + 0.3f), (int)floorf(hook.z));
+	light = light_color_at(floor_to_int(hook.x), floor_to_int(hook.y + 0.3f), floor_to_int(hook.z));
 	red.r = (u8)(red.r * light.r / 255); red.g = (u8)(red.g * light.g / 255); red.b = (u8)(red.b * light.b / 255);
 	white.r = (u8)(white.r * light.r / 255); white.g = (u8)(white.g * light.g / 255); white.b = (u8)(white.b * light.b / 255);
 	/* the hand shares the projection, so the rod tip goes back through the view matrix into the world */

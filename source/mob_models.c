@@ -977,7 +977,7 @@ static f32 mob_roll_of(const Mob *m)
 static void draw_mob_inner(const Mob *m)
 {
 	const MobModel *model = &mob_models[m->kind];
-	GXColor light = light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z));
+	GXColor light = light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z));
 	GXColor colours[6];
 	f32 scale = 1.0f, ms = sinf(m->body_yaw), mc = cosf(m->body_yaw);
 	int f;
@@ -1187,8 +1187,9 @@ static void draw_skeleton_bow(const Mob *m)
 	xf_rotate(&h.xf, 2, 335.0f * MOB_PI / 180.0f);
 	xf_translate(&h.xf, -0.9375f, -0.0625f, 0.0f);
 	mob_scale_y = 1.0f;
+	mob_offset_y = 0.0f; /* or the bow would bob with the last bat drawn */
 	mob_roll = mob_roll_of(m);
-	flat_item_source(&src, ITEM_BOW, light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z)));
+	flat_item_source(&src, ITEM_BOW, light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z)));
 	flat_item_draw(&src, GX_VTXFMT6, held_point, &h);
 }
 
@@ -1223,7 +1224,7 @@ static void draw_mooshroom_mushrooms(const Mob *m)
 {
 	const MobModel *model = &mob_models[m->kind];
 	const MobPart *head = NULL;
-	GXColor light = light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z));
+	GXColor light = light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z));
 	GXColor colour = shade_colour(light, face_shades[0], 0xFFFFFF);
 	f32 ms = sinf(m->body_yaw), mc = cosf(m->body_yaw), rot[3];
 	ModelXf xf;
@@ -1269,16 +1270,28 @@ static void draw_mob(const Mob *m)
 	draw_mob_inner(m);
 }
 
+/* Reach of a drawn mob from its feet, sideways and down, and up: more than any model of the ordinary size has, whatever its pose, death fall or swelling. */
+#define MOB_VIEW_REACH 4.0f
+#define MOB_VIEW_REACH_UP 5.0f
+
+/* Near enough to draw and not clearly outside the view. The kinds with very large models are drawn wherever they are. */
+static int mob_may_show(const ViewFrustum *frustum, const Mob *m)
+{
+	const f32 dx = m->x - player_x, dz = m->z - player_z;
+	if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) return 0;
+	if (m->kind == MOB_GHAST || m->kind == MOB_GIANT || m->kind == MOB_WITHER || m->kind == MOB_ENDER_DRAGON || m->kind == MOB_ENDER_CRYSTAL || m->size > 2) return 1;
+	return box_in_view(frustum, m->x - MOB_VIEW_REACH, m->x + MOB_VIEW_REACH, m->y - MOB_VIEW_REACH, m->y + MOB_VIEW_REACH_UP, m->z - MOB_VIEW_REACH, m->z + MOB_VIEW_REACH);
+}
+
 void mobs_draw(void)
 {
 	int i, pipeline = 0;
+	ViewFrustum frustum;
+	build_view_frustum(&frustum);
 	for (i = 0; i < MOB_MAX; ++i) {
 		const Mob *m = &mobs[i];
-		f32 dx, dz;
 		if (!m->active) continue;
-		dx = m->x - player_x;
-		dz = m->z - player_z;
-		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
+		if (!mob_may_show(&frustum, m)) continue;
 		if (!pipeline) {
 			setup_mob_pipeline();
 			pipeline = 1;
@@ -1287,22 +1300,16 @@ void mobs_draw(void)
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
 		const Mob *m = &mobs[i];
-		f32 dx, dz;
 		if (!m->active || m->kind != MOB_SKELETON) continue;
-		dx = m->x - player_x;
-		dz = m->z - player_z;
-		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
+		if (!mob_may_show(&frustum, m)) continue;
 		setup_mob_pipeline();
 		draw_skeleton_bow(m);
 		pipeline = 1;
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
 		const Mob *m = &mobs[i];
-		f32 dx, dz;
 		if (!m->active || m->kind != MOB_MUSHROOM_COW) continue;
-		dx = m->x - player_x;
-		dz = m->z - player_z;
-		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
+		if (!mob_may_show(&frustum, m)) continue;
 		setup_mob_pipeline();
 		draw_mooshroom_mushrooms(m);
 		pipeline = 1;

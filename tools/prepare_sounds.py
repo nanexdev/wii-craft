@@ -49,10 +49,10 @@ LIQUID_SOUNDS = [
 # Each mob event maps to the 1.7.10 sound events that vanilla plays for it (names from sounds.json). Several names are joined into one pool, which weights the pick by how many clips each has.
 # SPECIAL is a one-off cue (jump, teleport, shake); the *_big events are the larger slimes' version. Wild ocelots, creepers and squid have no ambient sound in vanilla, as the entities return none.
 MOB_SOUND_EVENTS = {
-	"pig": {"ambient": ["mob.pig.say"], "hurt": ["mob.pig.say"], "death": ["mob.pig.death"], "step": ["mob.pig.step"]},
+	"pig": {"ambient": ["mob.pig.say"], "hurt": ["mob.pig.say"], "death": ["mob.pig.death"], "step": ["mob.pig.step"], "special": ["mob.horse.leather"]},
 	"cow": {"ambient": ["mob.cow.say"], "hurt": ["mob.cow.hurt"], "death": ["mob.cow.hurt"], "step": ["mob.cow.step"]},
-	"sheep": {"ambient": ["mob.sheep.say"], "hurt": ["mob.sheep.say"], "death": ["mob.sheep.say"], "step": ["mob.sheep.step"]},
-	"chicken": {"ambient": ["mob.chicken.say"], "hurt": ["mob.chicken.hurt"], "death": ["mob.chicken.hurt"], "step": ["mob.chicken.step"]},
+	"sheep": {"ambient": ["mob.sheep.say"], "hurt": ["mob.sheep.say"], "death": ["mob.sheep.say"], "step": ["mob.sheep.step"], "special": ["mob.sheep.shear"]},
+	"chicken": {"ambient": ["mob.chicken.say"], "hurt": ["mob.chicken.hurt"], "death": ["mob.chicken.hurt"], "step": ["mob.chicken.step"], "special": ["mob.chicken.plop"]},
 	"zombie": {"ambient": ["mob.zombie.say"], "hurt": ["mob.zombie.hurt"], "death": ["mob.zombie.death"], "step": ["mob.zombie.step"]},
 	"skeleton": {"ambient": ["mob.skeleton.say"], "hurt": ["mob.skeleton.hurt"], "death": ["mob.skeleton.death"], "step": ["mob.skeleton.step"]},
 	"creeper": {"hurt": ["mob.creeper.say"], "death": ["mob.creeper.death"]},
@@ -83,7 +83,7 @@ MOB_SOUND_EVENTS = {
 MOB_VARIANT_CAP = 2
 
 # random.bow and random.bowhit, staged as numbered variants like the other sets.
-RANDOM_SOUNDS = [("explode1", "explode1"), ("explode2", "explode2"), ("explode3", "explode3"), ("explode4", "explode4"), ("bow", "bow1"), ("bowhit1", "bowhit1"), ("bowhit2", "bowhit2"), ("bowhit3", "bowhit3"), ("bowhit4", "bowhit4"), ("pop", "pop1"), ("orb", "orb1"), ("fizz", "fizz1"), ("fuse", "fuse1"), ("anvil_land", "anvil1"), ("eat1", "eat1"), ("eat2", "eat2"), ("eat3", "eat3"), ("burp", "burp1"), ("break", "break1"), ("chestopen", "chestopen1"), ("chestclosed", "chestclosed1"), ("drink", "drink1")]
+RANDOM_SOUNDS = [("explode1", "explode1"), ("explode2", "explode2"), ("explode3", "explode3"), ("explode4", "explode4"), ("bow", "bow1"), ("bowhit1", "bowhit1"), ("bowhit2", "bowhit2"), ("bowhit3", "bowhit3"), ("bowhit4", "bowhit4"), ("pop", "pop1"), ("orb", "orb1"), ("fizz", "fizz1"), ("fuse", "fuse1"), ("anvil_land", "anvil1"), ("anvil_use", "anvil_use1"), ("anvil_break", "anvil_break1"), ("eat1", "eat1"), ("eat2", "eat2"), ("eat3", "eat3"), ("burp", "burp1"), ("break", "break1"), ("chestopen", "chestopen1"), ("chestclosed", "chestclosed1"), ("drink", "drink1")]
 
 # The jukebox discs, in the order of the ITEM_RECORD_* items
 RECORDS = ["11", "13", "blocks", "cat", "chirp", "far", "mall", "mellohi", "stal", "strad", "wait", "ward"]

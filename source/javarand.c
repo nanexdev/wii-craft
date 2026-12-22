@@ -24,12 +24,13 @@ f64 jrand_next_double(JavaRandom *rand)
 }
 
 /* Gradient tables of 1.7.10 NoiseGeneratorImproved (e, f, g) indexed by hash & 15. */
-static const s32 grad_e[16] = { 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0, 1, 0, -1, 0 };
-static const s32 grad_f[16] = { 1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1 };
-static const s32 grad_g[16] = { 0, 0, 0, 0, 1, 1, -1, -1, 1, 1, -1, -1, 0, 1, 0, -1 };
+/* Doubles, because they only ever multiply doubles and this CPU converts an integer through memory. */
+static const f64 grad_e[16] = { 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0, 1, 0, -1, 0 };
+static const f64 grad_f[16] = { 1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1 };
+static const f64 grad_g[16] = { 0, 0, 0, 0, 1, 1, -1, -1, 1, 1, -1, -1, 0, 1, 0, -1 };
 
 /* 12 entry 2D gradient table of SimplexNoise (awo). */
-static const s32 simplex_grad[12][2] = {
+static const f64 simplex_grad[12][2] = {
 	{ 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 }, { 1, 0 }, { -1, 0 },
 	{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 0, 1 }, { 0, -1 }
 };
@@ -59,6 +60,7 @@ void improved_init(ImprovedNoise *noise, JavaRandom *rand)
 	noise->yo = jrand_next_double(rand) * 256.0;
 	noise->zo = jrand_next_double(rand) * 256.0;
 	init_permutation(noise->d, rand);
+	noise->column_count = 0;
 }
 
 void octave_init(OctaveNoise *noise, JavaRandom *rand, int count)
@@ -108,7 +110,7 @@ static f64 grad3(int hash, f64 x, f64 y, f64 z)
 	return grad_e[h] * x + grad_f[h] * y + grad_g[h] * z;
 }
 
-void improved_populate(const ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz, f64 amp)
+void improved_populate(ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz, f64 amp)
 {
 	const u8 *p = noise->d;
 	f64 inv = 1.0 / amp;
@@ -145,6 +147,20 @@ void improved_populate(const ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z
 		return;
 	}
 
+	if (sy > NOISE_COLUMN_MAX) return; /* no caller asks for more */
+	if (noise->column_count != sy || noise->column_y != Y || noise->column_step != fy) {
+		for (y = 0; y < sy; ++y) {
+			f64 yy = Y + y * fy + noise->yo;
+			f64 yfl = floor_fast(yy);
+			noise->column_cell[y] = (u8)((int)yfl & 255);
+			noise->column_frac[y] = yy - yfl;
+			noise->column_fade[y] = fade(yy - yfl);
+		}
+		noise->column_count = sy;
+		noise->column_y = Y;
+		noise->column_step = fy;
+	}
+
 	/* 3D path. The y-cache (d29..d35 in 1.7.10) is only rebuilt when the integer y cell changes, so when yi is
 	 * unchanged the cached values are reused even though yf differs. This stale reuse is part of 1.7.10 output. */
 	for (x = 0; x < sx; ++x) {
@@ -161,12 +177,11 @@ void improved_populate(const ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z
 			f64 v = fade(zf);
 			int prev_yi = -1;
 			f64 d29 = 0.0, d31 = 0.0, d33 = 0.0, d35 = 0.0;
+			f64 *out = &arr[(x * sz + z) * sy];
 			for (y = 0; y < sy; ++y) {
-				f64 yy = Y + y * fy + noise->yo;
-				f64 yfl = floor_fast(yy);
-				int yi = (int)yfl & 255;
-				f64 yf = yy - yfl;
-				f64 w = fade(yf);
+				int yi = noise->column_cell[y];
+				f64 yf = noise->column_frac[y];
+				f64 w = noise->column_fade[y];
 				if (y == 0 || yi != prev_yi) {
 					int i23 = p[xi] + yi;
 					int i24 = p[i23] + zi;
@@ -184,15 +199,14 @@ void improved_populate(const ImprovedNoise *noise, f64 *arr, f64 X, f64 Y, f64 Z
 					f64 d58 = lerp(w, d29, d31);
 					f64 d60 = lerp(w, d33, d35);
 					f64 d62 = lerp(v, d58, d60);
-					idx = (x * sz + z) * sy + y;
-					arr[idx] += d62 * inv;
+					out[y] += d62 * inv;
 				}
 			}
 		}
 	}
 }
 
-void octave_populate(const OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz)
+void octave_populate(OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz)
 {
 	int n = sx * sy * sz, o, i;
 	f64 amp = 1.0;
@@ -214,7 +228,7 @@ void octave_populate(const OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, in
 	}
 }
 
-void octave_populate2d(const OctaveNoise *noise, f64 *arr, f64 x, f64 z, int sx, int sz, f64 fx, f64 fz)
+void octave_populate2d(OctaveNoise *noise, f64 *arr, f64 x, f64 z, int sx, int sz, f64 fx, f64 fz)
 {
 	octave_populate(noise, arr, x, 10.0, z, sx, 1, sz, fx, 1.0, fz);
 }

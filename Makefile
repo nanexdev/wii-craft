@@ -187,6 +187,9 @@ fire_strip.tpl: $(BUILD)/fire_strip.png
 xp_orb.tpl: textures/entity/experience_orb.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
 
+achievement.tpl: textures/gui/achievement/achievement_background.png
+	gxtexconv -i "$<" -o "$@" colfmt=5
+
 glint.tpl: textures/misc/enchanted_item_glint.png
 	gxtexconv -i "$<" -o "$@" colfmt=1
 
@@ -320,7 +323,7 @@ mob_iron_golem.tpl: textures/entity/iron_golem.png
 
 # Textures are read from the SD card at startup, so they are staged in build/sd rather than linked into the DOL.
 HORSE_TPLS := $(foreach n,white creamy chestnut brown black gray darkbrown markings_white markings_whitefield markings_whitedots markings_blackdots,mob_horse_$(n).tpl)
-TEXTURE_ASSETS := block_tiles.tpl tint_tiles.tpl water_strip.tpl lava_strip.tpl sky_sprites.tpl cloud_tile.tpl font.tpl destroy_stages.tpl hud_icons.tpl hud_widgets.tpl items.tpl legacy_ui.tpl container_ui.tpl skin.tpl mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl mob_creeper.tpl mob_spider.tpl mob_cave_spider.tpl mob_spider_eyes.tpl mob_silverfish.tpl mob_wolf.tpl mob_ocelot.tpl mob_enderman.tpl mob_enderman_eyes.tpl mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) arrow.tpl boat.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl menu_logo.tpl menu_widgets.tpl menu_panorama.tpl menu_options.tpl menu_controls_wii.tpl menu_controls_gc.tpl
+TEXTURE_ASSETS := block_tiles.tpl tint_tiles.tpl water_strip.tpl lava_strip.tpl sky_sprites.tpl cloud_tile.tpl font.tpl destroy_stages.tpl hud_icons.tpl hud_widgets.tpl items.tpl legacy_ui.tpl container_ui.tpl skin.tpl mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl mob_creeper.tpl mob_spider.tpl mob_cave_spider.tpl mob_spider_eyes.tpl mob_silverfish.tpl mob_wolf.tpl mob_ocelot.tpl mob_enderman.tpl mob_enderman_eyes.tpl mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) arrow.tpl boat.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl achievement.tpl menu_logo.tpl menu_widgets.tpl menu_panorama.tpl menu_options.tpl menu_controls_wii.tpl menu_controls_gc.tpl
 SD_TEXTURES := $(addprefix $(BUILD)/sd/wii-blocks/textures/,$(TEXTURE_ASSETS))
 
 $(BUILD)/sd/wii-blocks/textures/%.tpl: %.tpl | $(BUILD)

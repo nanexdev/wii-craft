@@ -1,3 +1,4 @@
+#include "achievements.h"
 #include "lighting.h"
 #include "items.h"
 #include "enchant.h"
@@ -387,11 +388,11 @@ int item_icon(int item)
 	if (item == ITEM_COMPASS) {
 		f32 tx = bed_set ? bed_x + 0.5f : spawn_x, tz = bed_set ? bed_z + 0.5f : spawn_z;
 		f32 angle = yaw + PI * 0.5f + atan2f(tz - player_z, tx - player_x);
-		k = (int)floorf(angle / (2.0f * PI) * 16.0f + 0.5f) & 15;
+		k = floor_to_int(angle / (2.0f * PI) * 16.0f + 0.5f) & 15;
 		return k ? ITEM_COMPASS_1 + k - 1 : item;
 	}
 	if (item == ITEM_CLOCK) {
-		k = (int)floorf((day_phase() + 0.75f) * 16.0f) & 15;
+		k = floor_to_int((day_phase() + 0.75f) * 16.0f) & 15;
 		return k ? ITEM_CLOCK_1 + k - 1 : item;
 	}
 	return item;
@@ -492,6 +493,7 @@ void drop_all_items(void)
 
 void open_inventory(void)
 {
+	achievement_unlock(ACH_OPEN_INVENTORY);
 	if (spectator_mode) return; /* no creative menu or inventory for a spectator */
 	if (survival_active) {
 		container_open(UI_INVENTORY, NULL);
@@ -666,13 +668,19 @@ static int block_drop(int block, int *count)
 
 static int plain_drop(int block, int *count)
 {
+	*count = 1;
+	if (!can_harvest(block)) return BLOCK_AIR;
+	if (item_def(hand_item())->tool == TOOL_SHEARS && (is_cross(block) || block == BLOCK_LEAVES || (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH)) && block != BLOCK_SUGAR_CANE)
+		return block; /* shears keep leaves, grass, ferns, dead bushes and vines whole */
+	return block_natural_drop(block, count);
+}
+
+/* The 1.7.10 drop with no tool in question, as an explosion or decay leaves it. */
+int block_natural_drop(int block, int *count)
+{
 	const BlockDef *def = block_def(block);
 	f32 r = entity_random();
 	*count = 1;
-	if (!can_harvest(block)) return BLOCK_AIR;
-	if (def->flags & BF_NO_DROP) return BLOCK_AIR;
-	if (item_def(hand_item())->tool == TOOL_SHEARS && (is_cross(block) || block == BLOCK_LEAVES || (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH)) && block != BLOCK_SUGAR_CANE)
-		return block; /* shears keep leaves, grass, ferns, dead bushes and vines whole */
 	switch (block) {
 	case BLOCK_STONE: return BLOCK_COBBLESTONE;
 	case BLOCK_OAK_DOOR: return ITEM_WOODEN_DOOR;
@@ -696,17 +704,18 @@ static int plain_drop(int block, int *count)
 	case BLOCK_TALL_GRASS: case BLOCK_FERN: return r < 0.125f ? ITEM_WHEAT_SEEDS : BLOCK_AIR;
 	case BLOCK_DEAD_BUSH: *count = (int)(r * 3.0f); return *count ? ITEM_STICK : BLOCK_AIR;
 	case BLOCK_ICE: case BLOCK_PACKED_ICE: case BLOCK_MOB_SPAWNER: return BLOCK_AIR;
-	case BLOCK_LEAVES: return r < 0.05f ? BLOCK_OAK_SAPLING : BLOCK_AIR;
+	/* oak and dark oak leaves also give an apple one time in two hundred */
+	case BLOCK_LEAVES: return r < 0.05f ? BLOCK_OAK_SAPLING : r < 0.055f ? ITEM_APPLE : BLOCK_AIR;
 	case BLOCK_SPRUCE_LEAVES: return r < 0.05f ? BLOCK_SPRUCE_SAPLING : BLOCK_AIR;
 	case BLOCK_BIRCH_LEAVES: return r < 0.05f ? BLOCK_BIRCH_SAPLING : BLOCK_AIR;
 	case BLOCK_JUNGLE_LEAVES: return r < 0.025f ? BLOCK_JUNGLE_SAPLING : BLOCK_AIR;
-	case BLOCK_DARK_OAK_LEAVES: return r < 0.05f ? BLOCK_DARK_OAK_SAPLING : BLOCK_AIR;
+	case BLOCK_DARK_OAK_LEAVES: return r < 0.05f ? BLOCK_DARK_OAK_SAPLING : r < 0.055f ? ITEM_APPLE : BLOCK_AIR;
 	case BLOCK_ACACIA_LEAVES: return BLOCK_AIR;
 	case BLOCK_BROWN_MUSHROOM_BLOCK: *count = (int)(r * 3.0f); return *count ? BLOCK_BROWN_MUSHROOM : BLOCK_AIR;
 	case BLOCK_RED_MUSHROOM_BLOCK: *count = (int)(r * 3.0f); return *count ? BLOCK_RED_MUSHROOM : BLOCK_AIR;
 	case BLOCK_MUSHROOM_STEM: return BLOCK_AIR;
 	case BLOCK_VINE: case BLOCK_VINE_WEST: case BLOCK_VINE_EAST: case BLOCK_VINE_NORTH: case BLOCK_VINE_SOUTH: return BLOCK_AIR;
-	default: return def->drop ? def->drop : block;
+	default: return (def->flags & BF_NO_DROP) ? BLOCK_AIR : def->drop ? def->drop : block;
 	}
 }
 
@@ -865,12 +874,14 @@ static void merge_entities(f32 dt)
 			dx = a->x - b->x;
 			dy = a->y - b->y;
 			dz = a->z - b->z;
+			/* either side alone past the range puts the distance past it */
+			if (fabsf(dy) > ENTITY_MERGE_HEIGHT || fabsf(dx) > ENTITY_CLUMP_RANGE || fabsf(dz) > ENTITY_CLUMP_RANGE) continue;
 			dist = sqrtf(dx * dx + dz * dz);
-			if (fabsf(dy) > ENTITY_MERGE_HEIGHT || dist > ENTITY_CLUMP_RANGE) continue;
+			if (dist > ENTITY_CLUMP_RANGE) continue;
 			if (dist > ENTITY_MERGE_RANGE) {
 				step = ENTITY_CLUMP_SPEED * dt;
 				if (step > dist - ENTITY_MERGE_RANGE) step = dist - ENTITY_MERGE_RANGE;
-				if (b->ground && !solid_at((int)floorf(b->x + dx / dist * step), (int)floorf(b->y), (int)floorf(b->z + dz / dist * step))) {
+				if (b->ground && !solid_at(floor_to_int(b->x + dx / dist * step), floor_to_int(b->y), floor_to_int(b->z + dz / dist * step))) {
 					b->x += dx / dist * step;
 					b->z += dz / dist * step;
 				}
@@ -919,7 +930,10 @@ static void collect_entity(Entity *e)
 		left = inventory_add_stack(&proto, give);
 	}
 	e->count = e->count - (u32)give + (u32)left;
-	if (left < give) sound_play_pop();
+	if (left < give) {
+		achievement_picked_up(e->item);
+		sound_play_pop();
+	}
 	if (e->count == 0) e->active = 0;
 }
 
@@ -928,14 +942,26 @@ static int entity_blocked(f32 x, f32 y, f32 z, f32 hw, f32 h)
 {
 	const f32 eps = 0.0001f;
 	int bx, by, bz;
-	int x0 = (int)floorf(x - hw), x1 = (int)floorf(x + hw - eps);
-	int y0 = (int)floorf(y), y1 = (int)floorf(y + h - eps);
-	int z0 = (int)floorf(z - hw), z1 = (int)floorf(z + hw - eps);
+	int x0 = floor_to_int(x - hw), x1 = floor_to_int(x + hw - eps);
+	int y0 = floor_to_int(y), y1 = floor_to_int(y + h - eps);
+	int z0 = floor_to_int(z - hw), z1 = floor_to_int(z + hw - eps);
 	for (bx = x0; bx <= x1; ++bx)
 		for (by = y0; by <= y1; ++by)
 			for (bz = z0; bz <= z1; ++bz)
 				if (solid_at(bx, by, bz) || block_model_hits(bx, by, bz, x, y, z, hw, h)) return 1;
 	return 0;
+}
+
+/* Share of its speed an entity keeps over one step. powf is slow, and every entity takes steps of the same length. */
+static struct { f32 dt, water, ground, air; } entity_drag;
+
+static void set_entity_drag(f32 dt)
+{
+	if (entity_drag.dt == dt && entity_drag.air != 0.0f) return;
+	entity_drag.dt = dt;
+	entity_drag.water = powf(0.9f, dt);
+	entity_drag.ground = powf(0.588f, dt);
+	entity_drag.air = powf(0.98f, dt);
 }
 
 /* One tick of EntityItem.onUpdate or EntityXPOrb.onUpdate, dt ticks long: gravity, a pull toward the player for orbs, movement against solid blocks, then drag. Lava throws the entity up and burns it. */
@@ -944,7 +970,7 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 	const int is_xp = entity_def(e->kind)->carry == CARRY_XP;
 	const f32 hw = is_xp ? 0.25f : 0.125f, h = is_xp ? 0.5f : 0.25f;
 	f32 nx, ny, nz, f;
-	int bx = (int)floorf(e->x), by = (int)floorf(e->y + 0.1f), bz = (int)floorf(e->z), here;
+	int bx = floor_to_int(e->x), by = floor_to_int(e->y + 0.1f), bz = floor_to_int(e->z), here;
 	here = block_at(bx, by, bz);
 	if (is_fluid(here) && fluid_kind(here) == FLUID_LAVA) {
 		spawn_smoke(e->x, e->y + 0.1f, e->z, 0.0f, 0.0f, 0.0f, 1.0f);
@@ -963,9 +989,9 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 	if (is_fluid(here) && fluid_kind(here) == FLUID_WATER) {
 		/* water drags the entity and lifts it toward the surface */
 		e->vy += 0.045f * dt;
-		e->vx *= powf(0.9f, dt);
-		e->vz *= powf(0.9f, dt);
-		e->vy *= powf(0.9f, dt);
+		e->vx *= entity_drag.water;
+		e->vz *= entity_drag.water;
+		e->vy *= entity_drag.water;
 	}
 	if (is_xp && !spectator_mode) {
 		/* EntityXPOrb: a pull toward the player within eight blocks, strongest when close */
@@ -1007,11 +1033,10 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 	e->y = ny;
 	e->z = nz;
 	/* EntityItem keeps 0.98 in the air and 0.6 * 0.98 on the ground; the same for an orb (0.6 * 0.98) */
-	f = e->ground ? 0.588f : 0.98f;
-	f = powf(f, dt);
+	f = e->ground ? entity_drag.ground : entity_drag.air;
 	e->vx *= f;
 	e->vz *= f;
-	e->vy *= powf(0.98f, dt);
+	e->vy *= entity_drag.air;
 }
 
 /* Merging, movement, pickup and despawn for every active entity. ticks is the simulation ticks this frame. */
@@ -1023,6 +1048,7 @@ void update_entities(f32 ticks)
 	static f32 merge_timer;
 	if (steps < 1) steps = 1;
 	if (steps > 4) steps = 4;
+	set_entity_drag(ticks / (f32)steps);
 	merge_timer += ticks;
 	if (merge_timer >= 3.0f) {
 		merge_entities(merge_timer / 20.0f);

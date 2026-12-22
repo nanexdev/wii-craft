@@ -22,11 +22,20 @@
 /* Faces in mesh_face_group order: top, bottom, +z, -z, -x, +x. Opposite faces are face and face ^ 1. Columns are x, y, z steps. */
 static const int face_step[6][3] = { {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {-1, 0, 0}, {1, 0, 0} };
 
-/* Flood fill scratch. Cells are indexed (y * CHUNK_SIZE + z) * CHUNK_SIZE + x with y local to the band. */
-static u16 band_label[CAVE_BAND_CELLS];
-static u16 band_stack[CAVE_BAND_CELLS];
-static u8 band_solid[CAVE_BAND_CELLS];
-static u8 group_faces[CAVE_BAND_CELLS + 1];
+/* Flood fill scratch. Air is kept as rows of bits: bit z of row x * CHUNK_SIZE + y, y local to the band. */
+#define BAND_ROWS (CHUNK_SIZE * CAVE_BAND_HEIGHT)
+static u16 band_open[BAND_ROWS]; /* air no group has claimed yet */
+static u16 band_pending[BAND_ROWS]; /* cells reached but not expanded; nonzero means the row is on the stack */
+static u8 band_stack[BAND_ROWS];
+_Static_assert(CHUNK_SLOT_COUNT <= 127, "slots fit the s8 table of neighbours");
+_Static_assert(CHUNK_SIZE == 16 && CAVE_BAND_HEIGHT == 16, "rows are u16 and a row index is a u8");
+
+/* What the search asks about a block, one byte per id. Wall bits follow wall_block_face. */
+#define CLASS_OPAQUE 1u
+#define CLASS_TOP 2u
+#define CLASS_WALL(face) (4u << (face))
+static u8 block_class[256];
+static int block_class_ready;
 
 /* Search state, rebuilt by every cave_update_visibility. */
 static u8 cave_visible[CHUNK_SLOT_COUNT];
@@ -35,53 +44,79 @@ static u8 cave_pending[CHUNK_SLOT_COUNT][CAVE_BANDS]; /* entries not yet expande
 static u16 cave_queue[CAVE_QUEUE_SIZE];
 static u32 cave_tail;
 
-static int cell_index(int x, int y, int z)
+/* Bits of one row of 16 blocks along z that are not opaque. Most rows hold one kind of block, which one compare of words settles. */
+static u32 open_row(const u8 *blocks)
 {
-	return (y * CHUNK_SIZE + z) * CHUNK_SIZE + x;
+	const u32 *w = (const u32 *)blocks;
+	u32 first = w[0], bits = 0;
+	int z;
+	if (first == w[1] && first == w[2] && first == w[3] && first == ((first << 8) | (first >> 24))) return (block_class[first & 255u] & CLASS_OPAQUE) ? 0 : 0xFFFFu;
+	for (z = CHUNK_SIZE - 1; z >= 0; --z) bits = (bits << 1) | ((block_class[blocks[z]] & CLASS_OPAQUE) ^ CLASS_OPAQUE);
+	return bits;
 }
 
-/* Flood fills one band. conn[face] gets the faces of every group that touches face. */
+/* Every bit of open joined to a bit of seed by a run of set bits. */
+static u32 fill_row(u32 seed, u32 open)
+{
+	u32 up = seed, down = seed, p = open;
+	up |= p & (up << 1); p &= p << 1;
+	up |= p & (up << 2); p &= p << 2;
+	up |= p & (up << 4); p &= p << 4;
+	up |= p & (up << 8);
+	p = open;
+	down |= p & (down >> 1); p &= p >> 1;
+	down |= p & (down >> 2); p &= p >> 2;
+	down |= p & (down >> 4); p &= p >> 4;
+	down |= p & (down >> 8);
+	return up | down;
+}
+
+static int band_reach(int row, u32 cells, int sp)
+{
+	cells &= band_open[row];
+	if (!cells) return sp;
+	if (!band_pending[row]) band_stack[sp++] = (u8)row;
+	band_pending[row] |= (u16)cells;
+	return sp;
+}
+
+/* Flood fills one band, a row of cells at a time. conn[face] gets the faces of every group that touches face. */
 static void flood_band(const WorldChunk *chunk, int band, u8 conn[6])
 {
 	const int base_y = band * CAVE_BAND_HEIGHT;
-	int x, y, z, face, label, groups = 0;
-	memset(band_label, 0, sizeof(band_label));
-	memset(conn, 0, 6);
-	/* blocks is x-major, so the band is copied in that order; the flood then reads the local copy. */
+	u32 any = 0, all = 0xFFFFu;
+	int x, y, start, face;
 	for (x = 0; x < CHUNK_SIZE; ++x)
-		for (y = 0; y < CAVE_BAND_HEIGHT; ++y)
-			for (z = 0; z < CHUNK_SIZE; ++z)
-				band_solid[cell_index(x, y, z)] = (u8)is_opaque(chunk->blocks[x][base_y + y][z]);
-	for (y = 0; y < CAVE_BAND_HEIGHT; ++y)
-		for (z = 0; z < CHUNK_SIZE; ++z)
-			for (x = 0; x < CHUNK_SIZE; ++x) {
-				int start = cell_index(x, y, z), sp = 0;
-				if (band_label[start] || band_solid[start]) continue;
-				label = ++groups;
-				group_faces[label] = 0;
-				band_label[start] = (u16)label;
-				band_stack[sp++] = (u16)start;
-				while (sp) {
-					int cell = band_stack[--sp];
-					int cx = cell % CHUNK_SIZE, cz = cell / CHUNK_SIZE % CHUNK_SIZE, cy = cell / (CHUNK_SIZE * CHUNK_SIZE);
-					for (face = 0; face < 6; ++face) {
-						int nx = cx + face_step[face][0], ny = cy + face_step[face][1], nz = cz + face_step[face][2];
-						int next;
-						if (nx < 0 || nx >= CHUNK_SIZE || ny < 0 || ny >= CAVE_BAND_HEIGHT || nz < 0 || nz >= CHUNK_SIZE) {
-							/* leaves the band: the group touches this face */
-							group_faces[label] |= (u8)(1u << face);
-							continue;
-						}
-						next = cell_index(nx, ny, nz);
-						if (band_label[next] || band_solid[next]) continue;
-						band_label[next] = (u16)label;
-						band_stack[sp++] = (u16)next;
-					}
-				}
+		for (y = 0; y < CAVE_BAND_HEIGHT; ++y) {
+			u32 open = open_row(chunk->blocks[x][base_y + y]);
+			band_open[x * CHUNK_SIZE + y] = (u16)open;
+			any |= open;
+			all &= open;
+		}
+	memset(conn, any && all == 0xFFFFu ? CAVE_ALL_FACES : 0, 6);
+	if (!any || all == 0xFFFFu) return;
+	for (start = 0; start < BAND_ROWS; ++start)
+		while (band_open[start]) {
+			u32 faces = 0;
+			int sp = band_reach(start, band_open[start] & (0u - band_open[start]), 0);
+			while (sp) {
+				int row = band_stack[--sp];
+				u32 cells = fill_row(band_pending[row], band_open[row]);
+				band_pending[row] = 0;
+				band_open[row] ^= (u16)cells;
+				x = row / CHUNK_SIZE;
+				y = row % CHUNK_SIZE;
+				/* where the row leaves the band, the group touches that face */
+				if (cells & 0x8000u) faces |= 1u << 2;
+				if (cells & 1u) faces |= 1u << 3;
+				if (y == CAVE_BAND_HEIGHT - 1) faces |= 1u << 0; else sp = band_reach(row + 1, cells, sp);
+				if (y == 0) faces |= 1u << 1; else sp = band_reach(row - 1, cells, sp);
+				if (x == 0) faces |= 1u << 4; else sp = band_reach(row - CHUNK_SIZE, cells, sp);
+				if (x == CHUNK_SIZE - 1) faces |= 1u << 5; else sp = band_reach(row + CHUNK_SIZE, cells, sp);
 			}
-	for (label = 1; label <= groups; ++label)
-		for (face = 0; face < 6; ++face)
-			if (group_faces[label] & (1u << face)) conn[face] |= group_faces[label];
+			for (face = 0; face < 6; ++face)
+				if (faces & (1u << face)) conn[face] |= (u8)faces;
+		}
 }
 
 /* Outer wall face: 0 is +x, 1 is -x, 2 is +z, 3 is -z. The block face it shows is wall_block_face[face]. */
@@ -114,7 +149,7 @@ static void wall_scan_band(WorldChunk *chunk, int band)
 		for (i = 0; i < CHUNK_SIZE; ++i) {
 			if (chunk->wall_top[face][i] != base_y) continue;
 			y = base_y;
-			while (y < base_y + CAVE_BAND_HEIGHT && wall_solid(wall_block(chunk, face, i, y), face)) ++y;
+			while (y < base_y + CAVE_BAND_HEIGHT && (block_class[wall_block(chunk, face, i, y)] & CLASS_WALL(face))) ++y;
 			chunk->wall_top[face][i] = (u8)y;
 		}
 }
@@ -135,12 +170,46 @@ static void sheet_scan_band(WorldChunk *chunk, int band)
 		int full = 1;
 		for (x = 0; x < CHUNK_SIZE && full; ++x)
 			for (z = 0; z < CHUNK_SIZE && full; ++z)
-				if (!top_solid(chunk->blocks[x][y][z])) full = 0;
+				if (!(block_class[chunk->blocks[x][y][z]] & CLASS_TOP)) full = 0;
 		if (full) {
 			chunk->sheet_top = (u8)(y + 1);
 			break;
 		}
 	}
+}
+
+static void init_block_class(void)
+{
+	int block, face;
+	for (block = 0; block < 256; ++block) {
+		block_class[block] = (u8)((is_opaque(block) ? CLASS_OPAQUE : 0u) | (top_solid(block) ? CLASS_TOP : 0u));
+		for (face = 0; face < 4; ++face)
+			if (wall_solid(block, face)) block_class[block] |= (u8)CLASS_WALL(face);
+	}
+	block_class_ready = 1;
+}
+
+/* Lowest column of each outer wall, which is as high as the wall hides anything. Read every frame by the occluder pass. */
+static void store_wall_min(WorldChunk *chunk)
+{
+	int face, i;
+	for (face = 0; face < 4; ++face) {
+		u8 low = CHUNK_HEIGHT;
+		for (i = 0; i < CHUNK_SIZE; ++i)
+			if (chunk->wall_top[face][i] < low) low = chunk->wall_top[face][i];
+		chunk->wall_min[face] = low;
+	}
+}
+
+/* Counts changes to what the visibility walk reads from the chunks, so an unchanged walk is not repeated. */
+static u32 cave_version;
+
+/* Blocks of the chunk changed, so air may have opened or closed. Its bands are searched again. Light changes do not matter here. */
+void cave_mark_dirty(WorldChunk *chunk)
+{
+	chunk->cave_dirty = 1;
+	chunk->cave_band = 0;
+	++cave_version;
 }
 
 /*
@@ -150,6 +219,7 @@ static void sheet_scan_band(WorldChunk *chunk, int band)
 int cave_update_step(WorldChunk *chunk)
 {
 	int band = chunk->cave_band;
+	if (!block_class_ready) init_block_class();
 	wall_scan_band(chunk, band);
 	sheet_scan_band(chunk, band);
 	flood_band(chunk, band, chunk->cave_conn[band]);
@@ -158,16 +228,31 @@ int cave_update_step(WorldChunk *chunk)
 		return 1;
 	}
 	chunk->cave_band = 0;
+	store_wall_min(chunk);
 	chunk->cave_dirty = 0;
 	chunk->cave_ready = 1;
+	++cave_version;
 	return 0;
 }
 
-/* Slot of the loaded chunk at these chunk coordinates, or -1. */
-static int loaded_slot(int chunk_x, int chunk_z)
+/* Slots beside each slot for faces 2 to 5, -1 where nothing is loaded. Loading and unloading both move chunk_stage_serial. */
+static s8 cave_beside[CHUNK_SLOT_COUNT][4];
+static u32 cave_beside_serial;
+static int cave_beside_ready;
+
+static void find_beside(void)
 {
-	WorldChunk *chunk = find_loaded_chunk(chunk_x, chunk_z);
-	return chunk ? (int)(chunk - world_chunks) : -1;
+	int slot, side;
+	if (cave_beside_ready && cave_beside_serial == chunk_stage_serial) return;
+	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
+		if (!world_chunks[slot].valid) continue;
+		for (side = 0; side < 4; ++side) {
+			const WorldChunk *near = find_loaded_chunk(world_chunks[slot].chunk_x + face_step[side + 2][0], world_chunks[slot].chunk_z + face_step[side + 2][2]);
+			cave_beside[slot][side] = (s8)(near ? near - world_chunks : -1);
+		}
+	}
+	cave_beside_serial = chunk_stage_serial;
+	cave_beside_ready = 1;
 }
 
 /* Marks a band as reached through the given entry faces, and queues it for expansion if it has new ones. */
@@ -194,15 +279,25 @@ static u8 band_exits(const WorldChunk *chunk, int band, u8 entries, int open)
 
 void cave_update_visibility(f32 eye_x, f32 eye_y, f32 eye_z)
 {
-	const int cx = chunk_coordinate((int)floorf(eye_x)), cz = chunk_coordinate((int)floorf(eye_z));
-	int by = (int)floorf(eye_y), start_band, start_slot, head = 0, slot;
+	const int cx = chunk_coordinate(floor_to_int(eye_x)), cz = chunk_coordinate(floor_to_int(eye_z));
+	int by = floor_to_int(eye_y), start_band, start_slot, head = 0, slot;
 	WorldChunk *start;
 	int start_node;
+	static int last_node = -1;
+	static u32 last_version, last_serial;
+	start = find_loaded_chunk(cx, cz);
+	start_band = by < 0 ? 0 : by / CAVE_BAND_HEIGHT;
+	if (start_band >= CAVE_BANDS) start_band = CAVE_BANDS - 1;
+	start_node = start ? (int)(start - world_chunks) * CAVE_BANDS + start_band : -1;
+	/* The walk depends on nothing but the band the eye is in and the chunks, so it is kept until one of them changes. */
+	if (start && start_node == last_node && last_version == cave_version && last_serial == chunk_stage_serial) return;
+	last_node = start_node;
+	last_version = cave_version;
+	last_serial = chunk_stage_serial;
 	memset(cave_visible, 0, sizeof(cave_visible));
 	memset(cave_entered, 0, sizeof(cave_entered));
 	memset(cave_pending, 0, sizeof(cave_pending));
 	cave_tail = 0;
-	start = find_loaded_chunk(cx, cz);
 	if (!start) {
 		/* The eye is not in a loaded chunk: draw everything that is loaded. */
 		for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot)
@@ -210,9 +305,7 @@ void cave_update_visibility(f32 eye_x, f32 eye_y, f32 eye_z)
 		return;
 	}
 	start_slot = (int)(start - world_chunks);
-	start_band = by < 0 ? 0 : by / CAVE_BAND_HEIGHT;
-	if (start_band >= CAVE_BANDS) start_band = CAVE_BANDS - 1;
-	start_node = start_slot * CAVE_BANDS + start_band;
+	find_beside();
 	visit_band(start_slot, start_band, CAVE_ALL_FACES);
 	while (head < (int)cave_tail) {
 		int node = cave_queue[head++];
@@ -225,7 +318,7 @@ void cave_update_visibility(f32 eye_x, f32 eye_y, f32 eye_z)
 		for (face = 0; face < 6; ++face) {
 			int nband = band + face_step[face][1], neighbour;
 			if (!(exits & (1u << face)) || nband < 0 || nband >= CAVE_BANDS) continue;
-			neighbour = loaded_slot(here->chunk_x + face_step[face][0], here->chunk_z + face_step[face][2]);
+			neighbour = face < 2 ? nslot : cave_beside[nslot][face - 2];
 			if (neighbour < 0) continue; /* unloaded: past the fog */
 			visit_band(neighbour, nband, (u8)(1u << (face ^ 1)));
 		}

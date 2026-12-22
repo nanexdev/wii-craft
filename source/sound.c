@@ -309,6 +309,7 @@ typedef struct {
 enum { MAT_CLOTH, MAT_GRASS, MAT_GRAVEL, MAT_SAND, MAT_SNOW, MAT_STONE, MAT_WOOD, MAT_GLASS, MAT_LADDER, MAT_COUNT, MAT_METAL = MAT_COUNT, MAT_ANVIL };
 static const char *const material_names[MAT_COUNT] = {"cloth", "grass", "gravel", "sand", "snow", "stone", "wood", "glass", "ladder"};
 static SfxSet sfx_anvil;
+static SfxSet sfx_anvil_use, sfx_anvil_break;
 static SfxSet sfx_dig[MAT_COUNT];
 static SfxSet sfx_step[MAT_COUNT];
 /* Liquid clips, one set each. Names match sd:/wii-blocks/sounds/liquid/. */
@@ -575,6 +576,8 @@ void sound_init(void)
 		sfx_load_set(&sfx_step[i], "step", material_names[i]);
 	}
 	sfx_load_set(&sfx_anvil, "random", "anvil");
+	sfx_load_set(&sfx_anvil_use, "random", "anvil_use");
+	sfx_load_set(&sfx_anvil_break, "random", "anvil_break");
 	sfx_load_set(&sfx_splash, "liquid", "splash");
 	sfx_load_set(&sfx_swim, "liquid", "swim");
 	sfx_load_set(&sfx_water, "liquid", "water");
@@ -828,6 +831,12 @@ void sound_play_burp(void)
 }
 
 /* A tool or armour piece that wore out: random.break at volume 0.8, pitch 0.8 + r * 0.4. */
+/* random.anvil_use and random.anvil_break, the anvil's level events */
+void sound_play_anvil(int broke)
+{
+	sfx_play(SOUND_HIT_VOICE, sfx_pick(broke ? &sfx_anvil_break : &sfx_anvil_use), pitch_percent(0.9f + sound_unit() * 0.1f), 70, SOUND_CATEGORY_BLOCKS);
+}
+
 void sound_play_item_break(void)
 {
 	sfx_play(SOUND_BREAK_VOICE, sfx_pick(&sfx_itembreak), pitch_percent(0.8f + sound_unit() * 0.4f), 80, SOUND_CATEGORY_PLAYERS);

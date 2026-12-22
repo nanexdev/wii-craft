@@ -673,11 +673,13 @@ typedef struct {
 } CarveWorm;
 
 typedef struct {
-	void *list;
-	u32 used; /* bytes packed so far while the slice is meshed */
-	u32 band_start[CAVE_BANDS]; /* byte offset of each band in list, 32-aligned */
-	u32 band_size[CAVE_BANDS]; /* bytes of each band, padded to 32 */
+	u8 *list;
+	/* Band b is bytes band_at[b] * MESH_UNIT up to band_at[b + 1] * MESH_UNIT of list. Small, because the renderer reads hundreds of these a frame. */
+	u16 band_at[CAVE_BANDS + 1];
+	u8 bands; /* bit per band that holds anything */
 } SliceMesh;
+#define MESH_UNIT 32u /* display lists are built from blocks of this many bytes */
+#define SLICE_MESH_PACKED 1
 
 typedef struct {
 	int chunk_x;
@@ -710,16 +712,19 @@ typedef struct {
 	u8 cave_ready; /* 0 until the first search, and after unload */
 	u8 cave_dirty; /* blocks changed since the last search */
 	u8 cave_band; /* next band the running search floods; 0 when none is running */
+	u8 wall_min[4]; /* lowest wall_top of each wall, kept when a search ends */
 	u8 wall_top[4][CHUNK_SIZE]; /* solid run from y = 0 per outer wall column (+x, -x, +z, -z), see caves.c */
 	u8 sheet_top; /* top of the highest layer solid across the whole chunk, 0 if none, see caves.c */
 	SliceMesh slice_mesh[MESH_LIST_COUNT][CHUNK_SIZE]; /* indexed by mesh_list(layer, group) */
 	void *cube_arena[MESH_CUBE_LIST_COUNT]; /* all slices of a cube list in order, see mesh.c */
 	u32 cube_arena_size[MESH_CUBE_LIST_COUNT];
-	u8 arena_stale; /* a slice was committed since the cube arenas were last joined */
+	u32 arena_stale; /* bit per cube list with a slice committed since its arena was last joined */
+	u8 arena_descends; /* slice order the arenas were laid out in */
+	u8 mesh_y_lo, mesh_y_hi; /* range over every slice that has geometry, hi below lo when none has */
 	u8 slice_y_lo[CHUNK_SIZE], slice_y_hi[CHUNK_SIZE]; /* geometry height range per slice, for culling */
-	u8 blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE];
+	u8 blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE] __attribute__((aligned(32))); /* read a word at a time */
 	/* High nibble is sky light, low nibble is block light, both 0-15. */
-	u8 light[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE];
+	u8 light[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE] __attribute__((aligned(32)));
 	/* Lowest y of the full-strength sky light that fills each column down from the top, CHUNK_HEIGHT when the top is blocked. Set when light starts. */
 	u8 sky_open[CHUNK_SIZE][CHUNK_SIZE];
 	/* Biome per column, read by neighbours when they blend grass, foliage and water tint. */
@@ -810,6 +815,13 @@ typedef struct {
 	u8 sand_patches, gravel_patches, clay_patches; /* 1.7.10 sandPerChunk, sandPerChunk2 (gravel) and clayPerChunk */
 } BiomeDef;
 
+/* (int)floorf(value) without the library call, which costs far more than the rest of a block lookup. Same result for every value whose floor fits an int. */
+static inline int floor_to_int(f32 value)
+{
+	int whole = (int)value;
+	return whole - (value < (f32)whole);
+}
+
 /* Clamps value to the closed range [low, high]. */
 static inline int clamp_int(int value, int low, int high) { return value < low ? low : (value > high ? high : value); }
 
@@ -824,13 +836,6 @@ typedef struct {
 } OreSpec;
 
 #define ORE_SPEC_COUNT ((int)(sizeof(ore_specs) / sizeof(ore_specs[0])))
-
-/* Sky and block light, plus whether light passes, for the 3 slices (x) by 18 columns (z) by 74 heights around the slice being meshed. */
-typedef struct {
-	u8 sky;
-	u8 block;
-	u8 passable;
-} SliceLightCell;
 
 typedef enum { JOB_NONE, JOB_PREFETCH, JOB_TERRAIN, JOB_CARVE, JOB_DECORATE, JOB_LIGHT, JOB_CAVE, JOB_MESH } WorldJob;
 
@@ -864,7 +869,7 @@ enum {
 
 #define EXHAUSTION_PER_JUMP 0.2f
 
-#define EXHAUSTION_PER_BREAK 0.005f
+#define EXHAUSTION_PER_BREAK 0.025f
 
 #define EXHAUSTION_PER_HEAL 3.0f
 
@@ -1029,7 +1034,7 @@ typedef struct {
 } SectionHeader;
 
 /* Section ids. A chest or other block entity adds its own id here with its own payload. */
-enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13 };
+enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16 };
 
 /* Button edges and held bits, plus movement and look rates in -1..1. */
 typedef struct {

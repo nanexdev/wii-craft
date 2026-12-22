@@ -1,3 +1,5 @@
+#include "blockticks.h"
+#include "achievements.h"
 #include "weather.h"
 #include "boats.h"
 #include "signs.h"
@@ -22,6 +24,7 @@
 #include "terrain.h"
 #include "world.h"
 #include "worldgen.h"
+#include <strings.h>
 
 /* Reads the settings file. A missing or short file keeps the defaults. The brightness byte follows the toggles. */
 void load_options(void)
@@ -69,9 +72,67 @@ u32 make_world_seed(void)
 	return seed;
 }
 
-static void world_file_path(char *path, size_t size, u32 seed)
+/*
+ * A save goes to a .new file first, and the world file it replaces waits as .old until the new one has its name, so a full card or
+ * a cut in power always leaves one whole file. FAT cannot rename onto a name that exists.
+ */
+#define WORLD_FILE "wbw"
+#define WORLD_FILE_NEW "new"
+#define WORLD_FILE_OLD "old"
+
+static void world_file_path(char *path, size_t size, u32 seed, const char *extension)
 {
-	snprintf(path, size, WORLD_DIRECTORY "/world_%08x.wbw", (unsigned)seed);
+	snprintf(path, size, WORLD_DIRECTORY "/world_%08x.%s", (unsigned)seed, extension);
+}
+
+/* Whether a file name is exactly the one a world has with this extension. Gives its seed. */
+static int world_file_name(const char *name, const char *extension, unsigned int *seed)
+{
+	char wanted[32];
+	if (sscanf(name, "world_%8x.", seed) != 1) return 0;
+	snprintf(wanted, sizeof wanted, "world_%08x.%s", *seed, extension);
+	return strcasecmp(name, wanted) == 0;
+}
+
+static int file_exists(const char *path)
+{
+	FILE *file = fopen(path, "rb");
+	if (!file) return 0;
+	fclose(file);
+	return 1;
+}
+
+/* Finishes a save that was cut off between its two renames. The new file is only trusted next to an old one: the old one is moved once the new one is complete. */
+static void recover_world_file(u32 seed)
+{
+	char path[64], fresh[64], old[64];
+	world_file_path(path, sizeof path, seed, WORLD_FILE);
+	world_file_path(fresh, sizeof fresh, seed, WORLD_FILE_NEW);
+	world_file_path(old, sizeof old, seed, WORLD_FILE_OLD);
+	if (file_exists(path) || !file_exists(old)) return;
+	if (file_exists(fresh) && rename(fresh, path) == 0) remove(old);
+	else rename(old, path);
+}
+
+/* Gives a finished .new file the world's name. On failure the previous save is still in place. */
+static int replace_world_file(u32 seed)
+{
+	char path[64], fresh[64], old[64];
+	int had;
+	world_file_path(path, sizeof path, seed, WORLD_FILE);
+	world_file_path(fresh, sizeof fresh, seed, WORLD_FILE_NEW);
+	world_file_path(old, sizeof old, seed, WORLD_FILE_OLD);
+	had = file_exists(path);
+	if (had) {
+		remove(old);
+		if (rename(path, old) != 0) return 0;
+	}
+	if (rename(fresh, path) != 0) {
+		if (had) rename(old, path);
+		return 0;
+	}
+	if (had) remove(old);
+	return 1;
 }
 
 /* Reads a world header. Version 1 files have no settings and load as survival on normal. */
@@ -109,6 +170,16 @@ void scan_saved_worlds(void)
 	struct dirent *entry;
 	saved_world_count = 0;
 	if (sd_ready) {
+		/* interrupted saves first. They are listed before any is renamed, since the directory must not change while it is read. */
+		unsigned int cut[MAX_SAVED_WORLDS];
+		int cut_count = 0;
+		dir = opendir(WORLD_DIRECTORY);
+		if (dir) {
+			while (cut_count < MAX_SAVED_WORLDS && (entry = readdir(dir)))
+				if (world_file_name(entry->d_name, WORLD_FILE_OLD, &cut[cut_count])) ++cut_count;
+			closedir(dir);
+			while (cut_count > 0) recover_world_file(cut[--cut_count]);
+		}
 		dir = opendir(WORLD_DIRECTORY);
 		if (dir) {
 			while (saved_world_count < MAX_SAVED_WORLDS && (entry = readdir(dir))) {
@@ -117,7 +188,7 @@ void scan_saved_worlds(void)
 				WorldFileHeader header;
 				WorldSettings settings;
 				FILE *file;
-				if (sscanf(entry->d_name, "world_%8x.wbw", &seed) != 1) continue;
+				if (!world_file_name(entry->d_name, WORLD_FILE, &seed)) continue;
 				snprintf(path, sizeof(path), WORLD_DIRECTORY "/%s", entry->d_name);
 				file = fopen(path, "rb");
 				if (!file) continue;
@@ -181,15 +252,17 @@ static ItemStack migrate_stack(ItemStack stack)
 	if (loaded_world_version < 9u) stack.wear = 0; /* that byte was padding */
 	if (loaded_world_version < 10u && stack.item >= 239) stack.item = (u16)(stack.item + 9); /* the table, furnaces, chest, farmland, crops and bed took ids */
 	if (loaded_world_version < 11u && stack.item >= 248) stack.item = (u16)(stack.item + 2); /* the two stems */
+	if (stack.item >= ITEM_COUNT) memset(&stack, 0, sizeof stack); /* a damaged file */
 	return stack;
 }
 
 static void restore_player(const PlayerSave *save)
 {
 	int i;
-	health = save->health;
-	food = save->food;
-	exhaustion = save->exhaustion;
+	/* a value that is not a number fails the test and leaves what a new world starts with */
+	if (save->health <= 20.0f) health = save->health;
+	if (save->food <= 20.0f) food = save->food;
+	if (isfinite(save->exhaustion)) exhaustion = save->exhaustion;
 	experience = save->experience;
 	hotbar_selection = save->hotbar_selection < HOTBAR_SLOTS ? save->hotbar_selection : 0;
 	for (i = 0; i < INVENTORY_SLOTS; ++i) inventory[i] = migrate_stack(save->items[i]);
@@ -214,6 +287,10 @@ static int pending_has_armor;
 static s32 pending_bed[4];
 static int pending_has_bed;
 static Effect pending_effects[FX_COUNT];
+static DecayCell pending_leaves[DECAY_MAX];
+static int pending_leaf_count;
+static u32 pending_achievements;
+static f32 pending_absorption;
 static WeatherRecord pending_weather;
 static int pending_has_weather;
 static f32 pending_boats[BOAT_MAX][4];
@@ -286,6 +363,9 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 	memset(pending_world_name, 0, sizeof pending_world_name);
 	pending_has_bed = 0;
 	memset(pending_effects, 0, sizeof pending_effects);
+	pending_leaf_count = 0;
+	pending_achievements = 0;
+	pending_absorption = 0.0f;
 	pending_has_weather = 0;
 	pending_boat_count = 0;
 	pending_pig_count = 0;
@@ -350,8 +430,16 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 		} else if (header.id == SECTION_WEATHER && header.bytes == sizeof pending_weather) {
 			if (fread(&pending_weather, sizeof pending_weather, 1, file) != 1) return;
 			pending_has_weather = 1;
-		} else if (header.id == SECTION_EFFECTS && header.bytes == sizeof pending_effects) {
-			if (fread(pending_effects, sizeof pending_effects, 1, file) != 1) return;
+		} else if (header.id == SECTION_EFFECTS && header.bytes <= sizeof pending_effects) {
+			/* shorter in saves from before absorption */
+			if (fread(pending_effects, 1, header.bytes, file) != header.bytes) return;
+		} else if (header.id == SECTION_LEAF_DECAY && header.bytes <= sizeof pending_leaves && header.bytes % sizeof pending_leaves[0] == 0) {
+			if (fread(pending_leaves, 1, header.bytes, file) != header.bytes) return;
+			pending_leaf_count = (int)(header.bytes / sizeof pending_leaves[0]);
+		} else if (header.id == SECTION_ABSORPTION && header.bytes == sizeof pending_absorption) {
+			if (fread(&pending_absorption, sizeof pending_absorption, 1, file) != 1) return;
+		} else if (header.id == SECTION_ACHIEVEMENTS && header.bytes == sizeof pending_achievements) {
+			if (fread(&pending_achievements, sizeof pending_achievements, 1, file) != 1) return;
 		} else if (header.id == SECTION_BED && header.bytes == sizeof pending_bed) {
 			if (fread(pending_bed, sizeof pending_bed, 1, file) != 1) return;
 			pending_has_bed = 1;
@@ -370,7 +458,7 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 	}
 }
 
-/* Writes seed, player state and every block edit. Returns 0 if there is no SD card or the write fails. */
+/* Writes seed, player state and every block edit. Returns 0 if there is no SD card or the write fails, and the previous save is then untouched. */
 int save_world(void)
 {
 	WorldFileHeader header;
@@ -378,7 +466,9 @@ int save_world(void)
 	FILE *file;
 	int ok;
 	if (!sd_ready || !world_active) return 0;
-	world_file_path(path, sizeof(path), world_seed);
+	blockticks_settle();
+	recover_world_file(world_seed);
+	world_file_path(path, sizeof(path), world_seed, WORLD_FILE_NEW);
 	file = fopen(path, "wb");
 	if (!file) return 0;
 	header.magic = WORLD_MAGIC;
@@ -404,9 +494,19 @@ int save_world(void)
 	if (ok) {
 		u32 bytes = 0;
 		u8 *blob = names_pack(&bytes);
-		if (blob) { if (bytes) ok = write_section(file, SECTION_NAMES, blob, bytes); free(blob); }
+		if (blob) { if (bytes) ok = write_section(file, SECTION_NAMES, blob, bytes); free(blob); } else ok = 0; /* out of memory: a file without this section would lose it */
 	}
 	if (ok) ok = write_section(file, SECTION_EFFECTS, effects, sizeof effects);
+	if (ok) ok = write_section(file, SECTION_ABSORPTION, &absorption, sizeof absorption);
+	if (ok) {
+		static DecayCell cells[DECAY_MAX];
+		int count = leaf_decay_pack(cells);
+		if (count) ok = write_section(file, SECTION_LEAF_DECAY, cells, (u32)count * sizeof cells[0]);
+	}
+	if (ok) {
+		u32 bits = achievements_save();
+		ok = write_section(file, SECTION_ACHIEVEMENTS, &bits, sizeof bits);
+	}
 	if (ok) {
 		s32 bed[4] = { bed_set, bed_x, bed_y, bed_z };
 		ok = write_section(file, SECTION_BED, bed, sizeof bed);
@@ -433,22 +533,24 @@ int save_world(void)
 	if (ok) {
 		u32 bytes = 0;
 		u8 *blob = signs_pack(&bytes);
-		if (blob) { if (bytes) ok = write_section(file, SECTION_SIGNS, blob, bytes); free(blob); }
+		if (blob) { if (bytes) ok = write_section(file, SECTION_SIGNS, blob, bytes); free(blob); } else ok = 0;
 	}
 	if (ok) {
 		u32 bytes = 0;
 		u8 *blob;
 		chest_lids_reset();
 		blob = bdata_pack(&bytes);
-		if (blob) { ok = write_section(file, SECTION_BDATA, blob, bytes); free(blob); }
+		if (blob) { ok = write_section(file, SECTION_BDATA, blob, bytes); free(blob); } else ok = 0;
 	}
 	if (ok) {
 		u32 bytes = 0;
 		u8 *blob = tile_pack(&bytes);
-		if (blob) { ok = write_section(file, SECTION_TILES, blob, bytes); free(blob); }
+		if (blob) { ok = write_section(file, SECTION_TILES, blob, bytes); free(blob); } else ok = 0;
 	}
 	if (fclose(file) != 0) ok = 0;
+	if (ok) ok = replace_world_file(world_seed);
 	if (ok) world_edits_dirty = 0;
+	else remove(path);
 	return ok;
 }
 
@@ -457,9 +559,16 @@ int delete_world(u32 seed)
 {
 	char path[64];
 	if (!sd_ready) return 0;
-	world_file_path(path, sizeof(path), seed);
+	/* the leftovers of a cut save first, or they would bring the world back */
+	world_file_path(path, sizeof(path), seed, WORLD_FILE_NEW);
+	remove(path);
+	world_file_path(path, sizeof(path), seed, WORLD_FILE_OLD);
+	remove(path);
+	world_file_path(path, sizeof(path), seed, WORLD_FILE);
 	return remove(path) == 0;
 }
+
+#define WORLD_LOAD_LIMIT 3.0e7f /* 1.7.10 ends the world here */
 
 /* Reads a saved world. The current state is only replaced once the whole file has been read and checked. */
 int load_world(u32 seed)
@@ -469,10 +578,12 @@ int load_world(u32 seed)
 	BlockEdit *edits = NULL;
 	PlayerSave player;
 	int has_player = 0;
+	u32 edit_capacity = 0;
 	char path[64];
 	FILE *file;
 	int ok = 0;
-	world_file_path(path, sizeof(path), seed);
+	recover_world_file(seed);
+	world_file_path(path, sizeof(path), seed, WORLD_FILE);
 	file = fopen(path, "rb");
 	if (!file) return 0;
 	if (read_world_header(file, &header, &settings) && header.seed == seed && header.edit_count <= WORLD_MAX_EDITS) {
@@ -482,7 +593,15 @@ int load_world(u32 seed)
 			edits = malloc(header.edit_count * sizeof(BlockEdit));
 			ok = edits && fread(edits, sizeof(BlockEdit), header.edit_count, file) == header.edit_count;
 		}
-		if (ok) read_sections(file, &player, &has_player);
+		if (ok) {
+			/* a damaged edit would be written outside its chunk or name a block that does not exist */
+			u32 i, kept = 0;
+			for (i = 0; i < header.edit_count; ++i)
+				if (edits[i].y < CHUNK_HEIGHT && edits[i].block < BLOCK_COUNT) edits[kept++] = edits[i];
+			edit_capacity = header.edit_count;
+			header.edit_count = kept;
+			read_sections(file, &player, &has_player);
+		}
 	}
 	fclose(file);
 	if (!ok) {
@@ -503,6 +622,9 @@ int load_world(u32 seed)
 	if (pending_has_weather) weather_load(&pending_weather);
 	bed_set = pending_has_bed ? pending_bed[0] : 0;
 	memcpy(effects, pending_effects, sizeof effects);
+	leaf_decay_load(pending_leaves, pending_leaf_count);
+	achievements_load(pending_achievements);
+	absorption = pending_absorption >= 0.0f && pending_absorption <= 20.0f ? pending_absorption : 0.0f;
 	bed_x = pending_bed[1]; bed_y = pending_bed[2]; bed_z = pending_bed[3];
 	boats_unpack((const f32 (*)[4])pending_boats, pending_boat_count);
 	{
@@ -531,7 +653,7 @@ int load_world(u32 seed)
 	pending_bdata = pending_tiles = pending_signs = pending_mobs = NULL;
 	block_edits = edits;
 	block_edit_count = header.edit_count;
-	block_edit_capacity = header.edit_count;
+	block_edit_capacity = edit_capacity;
 	rebuild_block_edit_index();
 	if (header.version < 12u) {
 		/* the oak door's sixteen variants were sixteen ids: now one id, the variant in the data byte */
@@ -544,12 +666,16 @@ int load_world(u32 seed)
 		}
 	}
 	farm_rescan();
-	yaw = header.yaw;
-	pitch = header.pitch;
+	yaw = isfinite(header.yaw) ? header.yaw : 0.0f;
+	pitch = isfinite(header.pitch) ? header.pitch : 0.0f;
 	selected_block = header.selected_block;
 	choose_spawn();
-	place_player(header.player_x, header.player_z);
-	player_y = header.player_y;
+	if (fabsf(header.player_x) < WORLD_LOAD_LIMIT && fabsf(header.player_z) < WORLD_LOAD_LIMIT && isfinite(header.player_y)) {
+		place_player(header.player_x, header.player_z);
+		player_y = header.player_y;
+	} else {
+		place_player(spawn_x, spawn_z); /* a damaged position, or not a number */
+	}
 	world_active = 1;
 	unstick_player();
 	return 1;

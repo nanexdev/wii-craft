@@ -281,6 +281,23 @@ int farm_bonemeal(int x, int y, int z)
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
+	if (block == BLOCK_GRASS && block_at(x, y + 1, z) == BLOCK_AIR) {
+		/* BlockGrass.func_149853_b: 128 short walks from above the block, each leaving tall grass or, one time in eight, a flower */
+		int i, j;
+		for (i = 0; i < 128; ++i) {
+			int px = x, py = y + 1, pz = z;
+			for (j = 0; j < i / 16; ++j) {
+				px += rnd_int(3) - 1;
+				py += (rnd_int(3) - 1) * rnd_int(3) / 2;
+				pz += rnd_int(3) - 1;
+				if (block_at(px, py - 1, pz) != BLOCK_GRASS || is_opaque(block_at(px, py, pz))) break;
+			}
+			if (j < i / 16 || block_at(px, py - 1, pz) != BLOCK_GRASS || block_at(px, py, pz) != BLOCK_AIR) continue;
+			set_block(px, py, pz, rnd_int(8) ? BLOCK_TALL_GRASS : rnd_int(3) ? BLOCK_DANDELION : BLOCK_ROSE);
+		}
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
 	if (!farm_is_crop(block) || block == BLOCK_NETHER_WART_CROP) return 0; /* bone meal does nothing to nether wart */
 	age = bdata_get(x, y, z);
 	if (age >= max_age(block)) return 0;

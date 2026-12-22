@@ -26,13 +26,13 @@ GXTexObj font_texture;
 
 TPLFile destroy_stages_texture_tpl;
 
-TPLFile hud_icons_texture_tpl, hud_widgets_texture_tpl, item_texture_tpl;
+TPLFile hud_icons_texture_tpl, hud_widgets_texture_tpl, item_texture_tpl, achievement_texture_tpl;
 
 TPLFile legacy_ui_texture_tpl, skin_texture_tpl, container_texture_tpl;
 
 GXTexObj destroy_stages_texture;
 
-GXTexObj hud_icons_texture, hud_widgets_texture, item_atlas_texture;
+GXTexObj hud_icons_texture, hud_widgets_texture, item_atlas_texture, achievement_texture;
 
 GXTexObj legacy_ui_texture, skin_texture, container_texture;
 
@@ -60,6 +60,7 @@ u8 option_on[OPT_COUNT] = {
 };
 
 f32 view_bob_side, view_bob_dip, view_bob_roll, view_bob_tilt;
+f32 view_sneak_dip;
 
 u8 brightness_level;
 

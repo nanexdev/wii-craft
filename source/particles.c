@@ -10,6 +10,10 @@
 
 Particle particles[PARTICLE_MAX];
 
+int particle_end;
+/* Every slot below this one is taken. */
+static int particle_first_free;
+
 /* Small xorshift generator, so no rand() is needed. Returns values in [0, 1). */
 static u32 particle_seed = 0x2545F491u;
 
@@ -25,14 +29,24 @@ static f32 particle_random(void)
 static Particle *alloc_particle(void)
 {
 	int i;
-	for (i = 0; i < PARTICLE_MAX; ++i) {
+	for (i = particle_first_free; i < PARTICLE_MAX; ++i) {
 		Particle *p = &particles[i];
 		if (p->active) continue;
 		memset(p, 0, sizeof(*p));
 		p->active = 1;
+		particle_first_free = i + 1;
+		if (particle_end < i + 1) particle_end = i + 1;
 		return p;
 	}
+	particle_first_free = PARTICLE_MAX;
 	return 0;
+}
+
+static void free_particle(Particle *p)
+{
+	const int slot = (int)(p - particles);
+	p->active = 0;
+	if (slot < particle_first_free) particle_first_free = slot;
 }
 
 /* Biome colour of the cell's tint kind, white when the chunk is not loaded. */
@@ -146,7 +160,7 @@ void spawn_item_crack(int item, f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz)
 	p->vz = vz + (particle_random() * 2.0f - 1.0f) * 0.024f;
 	p->life = chip_life();
 	p->half = PARTICLE_HALF_SIZE * (0.5f + particle_random() * 0.5f);
-	p->light = chip_dim(light_color_at((int)floorf(x), (int)floorf(y), (int)floorf(z)));
+	p->light = chip_dim(light_color_at(floor_to_int(x), floor_to_int(y), floor_to_int(z)));
 	p->tile = item - ITEM_FIRST;
 	p->cell_u = particle_random() * 3.0f;
 	p->cell_v = particle_random() * 3.0f;
@@ -158,9 +172,9 @@ void spawn_landing_particles(f32 fall)
 	int i, count, bx, by, bz, block;
 	GXColor light;
 	if (fall < PARTICLE_LAND_MIN_FALL) return;
-	bx = (int)floorf(player_x);
-	by = (int)floorf(player_y - PLAYER_EYE_HEIGHT - 0.05f);
-	bz = (int)floorf(player_z);
+	bx = floor_to_int(player_x);
+	by = floor_to_int(player_y - PLAYER_EYE_HEIGHT - 0.05f);
+	bz = floor_to_int(player_z);
 	block = block_at(bx, by, bz);
 	if (!is_solid(block)) return;
 	light = chip_colour(light_color_at(bx, by + 1, bz), block, bx, bz);
@@ -194,7 +208,7 @@ static Particle *alloc_sprite(int type, int sprite, f32 x, f32 y, f32 z, int glo
 	p->z = z;
 	p->light.r = p->light.g = p->light.b = 255;
 	p->light.a = 255;
-	if (!glow) p->light = light_color_at((int)floorf(x), (int)floorf(y), (int)floorf(z));
+	if (!glow) p->light = light_color_at(floor_to_int(x), floor_to_int(y), floor_to_int(z));
 	p->base = (particle_random() * 0.5f + 0.5f) * 2.0f;
 	p->half = PARTICLE_HALF_SIZE;
 	return p;
@@ -354,9 +368,9 @@ static int chip_blocked(f32 x, f32 y, f32 z)
 	const f32 h = PARTICLE_BOX_HALF;
 	const f32 eps = 0.0001f; /* a face touching a cell edge does not count as overlap */
 	int bx, by, bz;
-	int x0 = (int)floorf(x - h), x1 = (int)floorf(x + h - eps);
-	int y0 = (int)floorf(y - h), y1 = (int)floorf(y + h - eps);
-	int z0 = (int)floorf(z - h), z1 = (int)floorf(z + h - eps);
+	int x0 = floor_to_int(x - h), x1 = floor_to_int(x + h - eps);
+	int y0 = floor_to_int(y - h), y1 = floor_to_int(y + h - eps);
+	int z0 = floor_to_int(z - h), z1 = floor_to_int(z + h - eps);
 	for (bx = x0; bx <= x1; ++bx) {
 		for (by = y0; by <= y1; ++by) {
 			for (bz = z0; bz <= z1; ++bz) {
@@ -385,7 +399,7 @@ static const ParticlePhysics particle_physics[] = {
 
 static int particle_in_water(const Particle *p)
 {
-	int b = block_at((int)floorf(p->x), (int)floorf(p->y), (int)floorf(p->z));
+	int b = block_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z));
 	return is_fluid(b) && fluid_kind(b) == FLUID_WATER;
 }
 
@@ -428,21 +442,21 @@ void update_particles(f32 ticks)
 	int i;
 	/* powf is slow on this CPU, so each type's drag over this frame is worked out once, not for every particle */
 	for (i = 0; i <= PT_ITEM; ++i) drag_of[i] = powf(particle_physics[i].drag, ticks);
-	for (i = 0; i < PARTICLE_MAX; ++i) {
+	for (i = 0; i < particle_end; ++i) {
 		Particle *p = &particles[i];
 		const ParticlePhysics *phys;
 		f32 nx, ny, nz, drag;
 		if (!p->active) continue;
 		p->age += ticks;
 		if (p->age >= p->life) {
-			p->active = 0;
+			free_particle(p);
 			continue;
 		}
 		phys = &particle_physics[p->type];
 		drag = drag_of[p->type];
 		if (p->type == PT_LAVA && particle_random() > p->age / p->life) spawn_smoke(p->x, p->y, p->z, p->vx, p->vy, p->vz, 1.0f);
 		if (p->type == PT_BUBBLE && !particle_in_water(p)) {
-			p->active = 0;
+			free_particle(p);
 			continue;
 		}
 		if (p->type != PT_CHIP && p->type != PT_ITEM) particle_animate(p);
@@ -480,15 +494,16 @@ void update_particles(f32 ticks)
 		if (p->on_ground) {
 			p->vx *= friction;
 			p->vz *= friction;
-			if (p->type == PT_SPLASH && particle_random() < 0.5f) p->active = 0;
+			if (p->type == PT_SPLASH && particle_random() < 0.5f) free_particle(p);
 			if (p->type == PT_DRIP_WATER) {
 				spawn_splash(nx, ny, nz, 0.0f, 0.0f, 0.0f);
-				p->active = 0;
+				free_particle(p);
 			}
 		}
-		if (p->type == PT_SPLASH && is_fluid(block_at((int)floorf(nx), (int)floorf(ny), (int)floorf(nz)))) p->active = 0; /* a drop that sinks into the water is gone */
+		if (p->type == PT_SPLASH && is_fluid(block_at(floor_to_int(nx), floor_to_int(ny), floor_to_int(nz)))) free_particle(p); /* a drop that sinks into the water is gone */
 		p->x = nx;
 		p->y = ny;
 		p->z = nz;
 	}
+	while (particle_end > 0 && !particles[particle_end - 1].active) --particle_end;
 }

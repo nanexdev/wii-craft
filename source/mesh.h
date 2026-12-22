@@ -37,10 +37,20 @@ static inline int mesh_list(int layer, int group)
 	return layer * MESH_GROUP_COUNT + group;
 }
 
+/* Bit per slice whose list holds anything, by slot and mesh_list. Kept apart from the chunks so that the renderer can skip empty lists without touching them. */
+extern u16 mesh_list_slices[CHUNK_SLOT_COUNT][MESH_LIST_COUNT];
+
 void build_view_frustum(ViewFrustum *frustum);
-int chunk_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk);
-int slice_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, int slice);
-int slice_band_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, int slice, int band);
+/* Whole-column test. Returns 0 for a chunk out of view, else VIEW_SEEN and a bit for each plane its slices still have to be tested against. */
+#define VIEW_SIDES 0x0Fu
+#define VIEW_DEPTH 0x10u
+#define VIEW_SEEN 0x20u
+#define VIEW_OUTSIDE 0x80u /* from a box test */
+/* Whether any of a box may lie in view. World coordinates. Tests the four sides only, not the fog distance. */
+int box_in_view(const ViewFrustum *frustum, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1);
+u8 chunk_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk);
+/* Slices in view, one bit each, and the bands of each that are in view, out of the bands asked for. view is what chunk_in_frustum gave. */
+u32 chunk_slices_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, u8 view, u8 wanted, u8 bands[CHUNK_SIZE]);
 void cancel_slice_mesh(const WorldChunk *chunk);
 void retire_chunk_lists(WorldChunk *chunk);
 void retire_mesh_list(void *list);

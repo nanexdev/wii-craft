@@ -1,4 +1,5 @@
 #include <limits.h>
+#include "achievements.h"
 #include "weather.h"
 #include "mobs.h"
 #include "enchant.h"
@@ -236,6 +237,7 @@ static int searches_left;
 /* A* state over the search window. A node is current when its generation matches path_gen. */
 static u16 path_seen[MOB_PATH_NODES];
 static u16 path_done[MOB_PATH_NODES];
+static u16 path_shut[MOB_PATH_NODES]; /* cells a mob cannot stand in */
 static u16 path_gen;
 static int path_cost[MOB_PATH_NODES];
 static int path_parent[MOB_PATH_NODES];
@@ -381,6 +383,7 @@ static int find_path(Mob *m, int sx, int sy, int sz, int gx, int gy, int gz)
 	if (++path_gen == 0) {
 		memset(path_seen, 0, sizeof(path_seen));
 		memset(path_done, 0, sizeof(path_done));
+		memset(path_shut, 0, sizeof(path_shut));
 		path_gen = 1;
 	}
 	start = node_index(sx, sy, sz);
@@ -406,12 +409,18 @@ static int find_path(Mob *m, int sx, int sy, int sz, int gx, int gy, int gz)
 			for (k = 0; k < 3; ++k) {
 				int ny = y + dirs_y[k];
 				if (abs(ny - sy) > MOB_PATH_DY) continue;
-				if (dirs_y[k] == 1 && mob_blocked(x, y + 2, z)) continue;
-				if (!mob_cell_free(nx, ny, nz)) continue;
 				n = node_index(nx, ny, nz);
-				if (path_done[n] == path_gen) continue;
+				/* the cheap tests first: a cell already settled, already reached as cheaply, or known to be shut needs no look at the world */
+				if (path_done[n] == path_gen || path_shut[n] == path_gen) continue;
 				cost = path_cost[node] + MOB_PATH_STEP;
-				if (path_seen[n] != path_gen || cost < path_cost[n]) {
+				if (path_seen[n] == path_gen) {
+					if (cost >= path_cost[n]) continue;
+				} else if (!mob_cell_free(nx, ny, nz)) {
+					path_shut[n] = path_gen;
+					continue;
+				}
+				if (dirs_y[k] == 1 && mob_blocked(x, y + 2, z)) continue;
+				{
 					path_seen[n] = path_gen;
 					path_cost[n] = cost;
 					path_parent[n] = node;
@@ -442,7 +451,7 @@ static void mob_witch_throw(Mob *m, f32 ticks, f32 dist_sq);
 
 static void mob_path_to(Mob *m, int gx, int gy, int gz)
 {
-	int sx = (int)floorf(m->x), sy = (int)floorf(m->y + 0.01f), sz = (int)floorf(m->z);
+	int sx = floor_to_int(m->x), sy = floor_to_int(m->y + 0.01f), sz = floor_to_int(m->z);
 	m->path_len = 0;
 	m->path_index = 0;
 	if (searches_left <= 0) {
@@ -460,7 +469,7 @@ static void mob_path_to(Mob *m, int gx, int gy, int gz)
 /* Random standable cell a few blocks away. */
 static int mob_pick_cell(const Mob *m, int *gx, int *gy, int *gz)
 {
-	int bx = (int)floorf(m->x), by = (int)floorf(m->y), bz = (int)floorf(m->z), tries;
+	int bx = floor_to_int(m->x), by = floor_to_int(m->y), bz = floor_to_int(m->z), tries;
 	for (tries = 0; tries < 3; ++tries) {
 		int x = bx + (int)((mob_rand() * 2.0f - 1.0f) * MOB_WANDER_RANGE);
 		int z = bz + (int)((mob_rand() * 2.0f - 1.0f) * MOB_WANDER_RANGE);
@@ -484,9 +493,9 @@ static void mob_flee(Mob *m, f32 px, f32 pz)
 		dz = 0.0f;
 		len = 1.0f;
 	}
-	gx = (int)floorf(m->x + dx / len * MOB_FLEE_RANGE);
-	gz = (int)floorf(m->z + dz / len * MOB_FLEE_RANGE);
-	gy = (int)floorf(m->y);
+	gx = floor_to_int(m->x + dx / len * MOB_FLEE_RANGE);
+	gz = floor_to_int(m->z + dz / len * MOB_FLEE_RANGE);
+	gy = floor_to_int(m->y);
 	if (mob_ground(gx, gy, gz, &gy)) mob_path_to(m, gx, gy, gz);
 	else m->path_len = 0;
 }
@@ -565,6 +574,7 @@ static void mob_breed_tick(Mob *m, f32 ticks)
 	{
 		Mob *child = mob_spawn(m->kind, m->x, m->y, m->z);
 		if (child) {
+			if (m->kind == MOB_COW) achievement_unlock(ACH_BREED_COW);
 			child->grow_age = -MOB_GROW_TICKS;
 			child->health = mob_defs[m->kind].health;
 			if (m->kind == MOB_SHEEP) child->color = mob_rand() < 0.5f ? m->color : other->color;
@@ -588,9 +598,9 @@ static int mob_social(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq)
 	if (m->love > 0.0f && m->grow_age == 0.0f) {
 		const Mob *mate = mob_find_mate(m);
 		if (mate) {
-			gx = (int)floorf(mate->x);
-			gy = (int)floorf(mate->y);
-			gz = (int)floorf(mate->z);
+			gx = floor_to_int(mate->x);
+			gy = floor_to_int(mate->y);
+			gz = floor_to_int(mate->z);
 			if (m->goal[0] != gx || m->goal[1] != gy || m->goal[2] != gz) mob_path_to(m, gx, gy, gz);
 			m->follow = 3;
 			m->state = MOB_WANDER;
@@ -601,9 +611,9 @@ static int mob_social(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq)
 		m->follow = 1;
 		m->state = MOB_CHASE;
 		if (dist_sq > 6.25f) {
-			gx = (int)floorf(px);
-			gy = (int)floorf(py);
-			gz = (int)floorf(pz);
+			gx = floor_to_int(px);
+			gy = floor_to_int(py);
+			gz = floor_to_int(pz);
 			if (m->goal[0] != gx || m->goal[1] != gy || m->goal[2] != gz) mob_path_to(m, gx, gy, gz);
 		} else {
 			m->path_len = 0;
@@ -623,9 +633,9 @@ static int mob_social(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq)
 			parent = o;
 		}
 		if (parent && best > 9.0f) {
-			gx = (int)floorf(parent->x);
-			gy = (int)floorf(parent->y);
-			gz = (int)floorf(parent->z);
+			gx = floor_to_int(parent->x);
+			gy = floor_to_int(parent->y);
+			gz = floor_to_int(parent->z);
 			if (m->goal[0] != gx || m->goal[1] != gy || m->goal[2] != gz) mob_path_to(m, gx, gy, gz);
 			m->follow = 2;
 			m->state = MOB_WANDER;
@@ -657,7 +667,7 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 		for (i = 0; i < 4; ++i) worn += armor[i].count ? 1 : 0;
 		sight *= 0.07f * (f32)(worn > 1 ? worn : 1);
 	}
-	calm_spider = (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) && light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z)).r >= MOB_SPIDER_LIGHT;
+	calm_spider = (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) && light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z)).r >= MOB_SPIDER_LIGHT;
 	if (m->kind == MOB_ENDERMAN && m->anger <= 0.0f && hostile_on && dist_sq < 64.0f * 64.0f && mob_stared_at(m, px, py, pz)) {
 		m->anger = MOB_ENDER_ANGER;
 		mob_say(m, SOUND_MOB_ATTACK); /* the scream */
@@ -667,9 +677,9 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 	if ((d->hostile && hostile_on && dist_sq < sight * sight && !calm_spider) || m->anger > 0.0f) {
 		if (m->state == MOB_IDLE) m->turn_before_walk = 1;
 		m->state = MOB_CHASE;
-		gx = (int)floorf(px);
-		gy = (int)floorf(py);
-		gz = (int)floorf(pz);
+		gx = floor_to_int(px);
+		gy = floor_to_int(py);
+		gz = floor_to_int(pz);
 		if (m->goal[0] != gx || m->goal[1] != gy || m->goal[2] != gz) mob_path_to(m, gx, gy, gz);
 		return;
 	}
@@ -754,7 +764,7 @@ static int mob_step_once(Mob *m, f32 dx, f32 dz)
 		stuck = mob_box_solid(m->x, y, m->z, hw, h);
 	}
 	/* a walker does not step into a fluid it is not already in */
-	if ((ridden_mob < 0 || m != &mobs[ridden_mob]) && is_fluid(block_at((int)floorf(m->x + dx), (int)floorf(m->y), (int)floorf(m->z + dz))) && !is_fluid(block_at((int)floorf(m->x), (int)floorf(m->y), (int)floorf(m->z)))) return 0;
+	if ((ridden_mob < 0 || m != &mobs[ridden_mob]) && is_fluid(block_at(floor_to_int(m->x + dx), floor_to_int(m->y), floor_to_int(m->z + dz))) && !is_fluid(block_at(floor_to_int(m->x), floor_to_int(m->y), floor_to_int(m->z)))) return 0;
 	if (stuck || !mob_box_solid(m->x + dx, y, m->z + dz, hw, h)) {
 		m->x += dx;
 		m->z += dz;
@@ -785,7 +795,7 @@ static f32 ease_toward(f32 value, f32 target, f32 ticks)
 /* True when the box of a mover standing at x, y, z overlaps a solid block. */
 static int mob_box_solid(f32 x, f32 y, f32 z, f32 hw, f32 h)
 {
-	int x0 = (int)floorf(x - hw), x1 = (int)floorf(x + hw), y0 = (int)floorf(y), y1 = (int)floorf(y + h), z0 = (int)floorf(z - hw), z1 = (int)floorf(z + hw);
+	int x0 = floor_to_int(x - hw), x1 = floor_to_int(x + hw), y0 = floor_to_int(y), y1 = floor_to_int(y + h), z0 = floor_to_int(z - hw), z1 = floor_to_int(z + hw);
 	int ix, iy, iz;
 	if (y0 < 0) return 1;
 	for (ix = x0; ix <= x1; ++ix) {
@@ -827,7 +837,7 @@ static void mob_squid_tick(Mob *m, f32 t, f32 dist_sq)
 {
 	const MobDef *d = &mob_defs[m->kind];
 	f32 tent = m->sq_tentacle;
-	int in_water = mob_water_at((int)floorf(m->x), (int)floorf(m->y + d->height * 0.5f), (int)floorf(m->z));
+	int in_water = mob_water_at(floor_to_int(m->x), floor_to_int(m->y + d->height * 0.5f), floor_to_int(m->z));
 	m->sq_rot += m->sq_rot_speed * t;
 	if (m->sq_rot > MOB_TWO_PI) {
 		m->sq_rot -= MOB_TWO_PI;
@@ -889,7 +899,7 @@ static f32 mob_sign(f32 v)
 /* One 20 Hz tick of EntityBat: hang from a ceiling block, wake when the player comes within four blocks, otherwise flutter toward a random target. */
 static void mob_bat_step(Mob *m, f32 px, f32 py, f32 pz)
 {
-	int cx = (int)floorf(m->x), cy = (int)floorf(m->y), cz = (int)floorf(m->z);
+	int cx = floor_to_int(m->x), cy = floor_to_int(m->y), cz = floor_to_int(m->z);
 	int above = is_solid(block_at(cx, cy + 1, cz));
 	f32 dx = px - m->x, dy = py - m->y, dz = pz - m->z;
 	if (m->hanging) {
@@ -1037,9 +1047,9 @@ static int mob_rand_int(int n);
 
 static void mob_fall(Mob *m, f32 ticks)
 {
-	int cx = (int)floorf(m->x), cz = (int)floorf(m->z), was_ground = m->on_ground;
+	int cx = floor_to_int(m->x), cz = floor_to_int(m->z), was_ground = m->on_ground;
 	f32 vel, ny, top, hw = mob_half_width(m) * 0.95f;
-	m->in_water = mob_water_at(cx, (int)floorf(m->y + 0.4f), cz);
+	m->in_water = mob_water_at(cx, floor_to_int(m->y + 0.4f), cz);
 	if (was_ground || m->in_water || m->climbing || m->y > m->fall_peak) m->fall_peak = m->y;
 	if (m->in_water && !m->climbing) {
 		/* Mobs float: water drags the fall to 0.8 and AISwimming pushes up 0.04 on most ticks. */
@@ -1068,7 +1078,11 @@ static void mob_fall(Mob *m, f32 ticks)
 			if (!was_ground && !m->in_water && !m->dying && m->kind != MOB_CHICKEN && m->fall_peak - top > MOB_FALL_SAFE) {
 				f32 cost = ceilf(m->fall_peak - top - MOB_FALL_SAFE);
 				sound_play_fall(cost > 4.0f, m->kind, m->x, m->y, m->z);
-				if (ridden_mob >= 0 && m == &mobs[ridden_mob]) { damage_kind = DMG_FALL; hurt_player_raw(cost); }
+				if (ridden_mob >= 0 && m == &mobs[ridden_mob]) {
+					if (m->fall_peak - top > 5.0f) achievement_unlock(ACH_FLY_PIG);
+					damage_kind = DMG_FALL;
+					hurt_player_raw(cost);
+				}
 				mob_hurt(m, cost);
 			}
 			m->fall_peak = top;
@@ -1112,7 +1126,7 @@ static int mob_line_clear(f32 x0, f32 y0, f32 z0, f32 x1, f32 y1, f32 z1)
 	int steps = (int)(len / 0.3f) + 1, i;
 	for (i = 1; i < steps; ++i) {
 		f32 t = (f32)i / (f32)steps;
-		if (solid_at((int)floorf(x0 + dx * t), (int)floorf(y0 + dy * t), (int)floorf(z0 + dz * t))) return 0;
+		if (solid_at(floor_to_int(x0 + dx * t), floor_to_int(y0 + dy * t), floor_to_int(z0 + dz * t))) return 0;
 	}
 	return 1;
 }
@@ -1165,7 +1179,7 @@ static void mob_sun_burn(Mob *m, f32 ticks)
 		return;
 	}
 	{
-		int cx = (int)floorf(m->x), cy = (int)floorf(m->y + 0.1f), cz = (int)floorf(m->z), b = block_at(cx, cy, cz);
+		int cx = floor_to_int(m->x), cy = floor_to_int(m->y + 0.1f), cz = floor_to_int(m->z), b = block_at(cx, cy, cz);
 		if (is_fluid(b) && fluid_kind(b) == FLUID_LAVA) {
 			m->burn = 300.0f; /* setFire(15) */
 			m->lava_time -= ticks;
@@ -1181,7 +1195,7 @@ static void mob_sun_burn(Mob *m, f32 ticks)
 			m->burn = MOB_BURN_TICKS;
 		}
 	}
-	if (weather_rains_on((int)floorf(m->x), (int)floorf(m->y + 1.0f), (int)floorf(m->z))) {
+	if (weather_rains_on(floor_to_int(m->x), floor_to_int(m->y + 1.0f), floor_to_int(m->z))) {
 		m->burn = 0.0f;
 		return;
 	}
@@ -1193,7 +1207,7 @@ static void mob_sun_burn(Mob *m, f32 ticks)
 	}
 	if (m->kind != MOB_ZOMBIE && m->kind != MOB_SKELETON) return;
 	if (frame_daylight_color.r < 200) return;
-	if (light_level_at(LIGHT_SKY, (int)floorf(m->x), (int)floorf(m->y + 1.0f), (int)floorf(m->z)) < 15) return;
+	if (light_level_at(LIGHT_SKY, floor_to_int(m->x), floor_to_int(m->y + 1.0f), floor_to_int(m->z)) < 15) return;
 	if (mob_rand() * 30.0f < 1.2f * ticks) m->burn = MOB_BURN_TICKS;
 }
 
@@ -1373,7 +1387,7 @@ static void mob_blaze_float(Mob *m, f32 t, f32 py)
 	}
 	if (m->state == MOB_CHASE && py + PLAYER_EYE_HEIGHT > m->y + 1.53f + m->height_offset) {
 		m->vy += (0.3f - m->vy) * (1.0f - powf(0.7f, t));
-		if (solid_at((int)floorf(m->x), (int)floorf(m->y + mob_box_height(m) + 0.2f), (int)floorf(m->z))) m->vy = 0.0f;
+		if (solid_at(floor_to_int(m->x), floor_to_int(m->y + mob_box_height(m) + 0.2f), floor_to_int(m->z))) m->vy = 0.0f;
 	}
 	if (m->vy < 0.0f) m->vy *= powf(0.6f, t);
 }
@@ -1444,7 +1458,7 @@ static void mob_golem_combat(Mob *m, f32 t)
 			m->yaw = wrap_angle(m->yaw + clamp_f(diff, -MOB_TURN_RATE * t, MOB_TURN_RATE * t));
 			m->path_len = 0;
 		} else if (m->state != MOB_FLEE) {
-			int gx = (int)floorf(o->x), gy = (int)floorf(o->y), gz = (int)floorf(o->z);
+			int gx = floor_to_int(o->x), gy = floor_to_int(o->y), gz = floor_to_int(o->z);
 			m->rvec[0] -= t;
 			if ((m->goal[0] != gx || m->goal[1] != gy || m->goal[2] != gz) && m->rvec[0] <= 0.0f) {
 				mob_path_to(m, gx, gy, gz);
@@ -1473,7 +1487,7 @@ static void mob_iron_golem_combat(Mob *m, f32 t)
 		Mob *o = &mobs[target];
 		f32 dx = o->x - m->x, dy = o->y - m->y, dz = o->z - m->z, d2 = dx * dx + dy * dy + dz * dz;
 		f32 reach = 2.8f * 2.8f + mob_half_width(o) * 2.0f;
-		int gx = (int)floorf(o->x), gy = (int)floorf(o->y), gz = (int)floorf(o->z);
+		int gx = floor_to_int(o->x), gy = floor_to_int(o->y), gz = floor_to_int(o->z);
 		if (!mob_line_clear(m->x, m->y + 2.5f, m->z, o->x, o->y + mob_box_height(o) * 0.85f, o->z)) return;
 		m->has_target = 1;
 		m->rvec[0] -= t;
@@ -1521,7 +1535,7 @@ static int mob_villager_avoid(Mob *m)
 /* Snow golems melt in warm biomes and leave a snow layer behind them where it is cold. */
 static void mob_golem_environment(Mob *m, f32 t)
 {
-	int x = (int)floorf(m->x), y = (int)floorf(m->y), z = (int)floorf(m->z);
+	int x = floor_to_int(m->x), y = floor_to_int(m->y), z = floor_to_int(m->z);
 	WorldChunk *chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
 	f32 temperature = 0.5f;
 	if (chunk) temperature = biome_def(chunk->biome[x - chunk->chunk_x * CHUNK_SIZE][z - chunk->chunk_z * CHUNK_SIZE])->temperature;
@@ -1835,6 +1849,17 @@ static void mob_ride(Mob *m, f32 ticks)
 	if (!boosting && ride_speed >= PIG_RIDE_SPEED * 0.5f && mob_rand() < 0.006f * ticks) carrot_wear(1);
 }
 
+static int mob_touches_cactus(const Mob *m)
+{
+	f32 hw = mob_half_width(m) + 0.02f;
+	int x, y, z;
+	for (x = floor_to_int(m->x - hw); x <= floor_to_int(m->x + hw); ++x)
+		for (y = floor_to_int(m->y - 0.02f); y <= floor_to_int(m->y + mob_box_height(m)); ++y)
+			for (z = floor_to_int(m->z - hw); z <= floor_to_int(m->z + hw); ++z)
+				if (block_at(x, y, z) == BLOCK_CACTUS) return 1;
+	return 0;
+}
+
 static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 {
 	const MobDef *d = &mob_defs[m->kind];
@@ -1845,7 +1870,7 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	m->move_speed = 0.0f;
 	m->climbing = 0;
 	if (mob_persists(m)) {
-		if (dist_sq > MOB_DESPAWN_RANGE * MOB_DESPAWN_RANGE || !find_loaded_chunk(chunk_coordinate((int)floorf(m->x)), chunk_coordinate((int)floorf(m->z)))) {
+		if (dist_sq > MOB_DESPAWN_RANGE * MOB_DESPAWN_RANGE || !find_loaded_chunk(chunk_coordinate(floor_to_int(m->x)), chunk_coordinate(floor_to_int(m->z)))) {
 			stash_mob(m);
 			return;
 		}
@@ -1878,7 +1903,7 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	}
 	if (m->kind == MOB_SHEEP && m->sheared && m->on_ground && mob_rand() * 1000.0f < ticks) {
 		/* EntityAIEatGrass: a grazing sheep grows its wool back and leaves bare dirt. */
-		int bx = (int)floorf(m->x), by = (int)floorf(m->y) - 1, bz = (int)floorf(m->z);
+		int bx = floor_to_int(m->x), by = floor_to_int(m->y) - 1, bz = floor_to_int(m->z);
 		if (block_at(bx, by, bz) == BLOCK_GRASS) {
 			set_block(bx, by, bz, BLOCK_DIRT);
 			m->sheared = 0;
@@ -1963,7 +1988,7 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	if (m->moving && m->on_ground) {
 		m->step_distance += m->move_speed * ticks * 0.6f;
 		while (m->step_distance >= 1.0f) {
-			sound_play_mob_step_at(m->kind, block_at((int)floorf(m->x), (int)floorf(m->y) - 1, (int)floorf(m->z)), m->x, m->y, m->z);
+			sound_play_mob_step_at(m->kind, block_at(floor_to_int(m->x), floor_to_int(m->y) - 1, floor_to_int(m->z)), m->x, m->y, m->z);
 			m->step_distance -= 1.0f;
 		}
 	}
@@ -1977,6 +2002,17 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	else mob_look(m, d, ticks, py, dx, dz, dist_sq);
 	mob_combat(m, d, ticks, dist_sq, hostile_on);
 	mob_sun_burn(m, ticks);
+	if (m->active && !m->dying && mob_touches_cactus(m)) mob_hurt(m, 1.0f);
+	if (m->kind == MOB_CHICKEN && !m->dying && !mobs_is_baby(m)) {
+		/* EntityChicken.onLivingUpdate: an egg every 6000 to 12000 ticks */
+		if (m->egg_time <= 0.0f) m->egg_time = 6000.0f + (f32)mob_rand_int(6000);
+		m->egg_time -= ticks;
+		if (m->egg_time <= 0.0f) {
+			mob_say(m, SOUND_MOB_SPECIAL); /* mob.chicken.plop */
+			spawn_entity_item(m->x, m->y + 0.3f, m->z, ITEM_EGG, 1);
+			m->egg_time = 0.0f;
+		}
+	}
 }
 
 /* Solid ground at or near y0 over column x, z, with two free cells above it. */
@@ -2161,7 +2197,7 @@ static void stash_restore(f32 px, f32 pz)
 		f32 dx = r->x - px, dz = r->z - pz;
 		Mob *m;
 		if (dx * dx + dz * dz > STASH_RESTORE_RANGE * STASH_RESTORE_RANGE) continue;
-		if (!find_loaded_chunk(chunk_coordinate((int)floorf(r->x)), chunk_coordinate((int)floorf(r->z)))) continue;
+		if (!find_loaded_chunk(chunk_coordinate(floor_to_int(r->x)), chunk_coordinate(floor_to_int(r->z)))) continue;
 		while (slot < MOB_MAX && mobs[slot].active) ++slot;
 		if (slot >= MOB_MAX) return;
 		m = mob_spawn(r->kind, r->x, r->y, r->z);
@@ -2224,8 +2260,8 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 	mob_count(&n);
 	angle = mob_rand() * MOB_TWO_PI;
 	dist = MOB_SPAWN_NEAR + mob_rand() * MOB_SPAWN_SPAN;
-	x = (int)floorf(px + cosf(angle) * dist);
-	z = (int)floorf(pz + sinf(angle) * dist);
+	x = floor_to_int(px + cosf(angle) * dist);
+	z = floor_to_int(pz + sinf(angle) * dist);
 	if (n.squids < MOB_SQUID_CAP && mob_rand() < 0.25f) {
 		int wy;
 		for (wy = 62; wy > 44; --wy) {
@@ -2236,7 +2272,7 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 			return;
 		}
 	}
-	if (!mob_surface(x, (int)floorf(py), z, &gy)) return;
+	if (!mob_surface(x, floor_to_int(py), z, &gy)) return;
 	lit = mob_spawn_light(x, gy, z);
 	if (lit >= MOB_LIGHT_DAY && n.passive < MOB_PASSIVE_CAP && (block_at(x, gy - 1, z) == BLOCK_GRASS || block_at(x, gy - 1, z) == BLOCK_MYCELIUM)) {
 		chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
@@ -2269,8 +2305,8 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 	for (i = 0; i < pack; ++i) {
 		int mx = x, mz = z, my = gy;
 		if (i > 0) {
-			mx += (int)floorf(mob_rand() * 9.0f) - 4;
-			mz += (int)floorf(mob_rand() * 9.0f) - 4;
+			mx += floor_to_int(mob_rand() * 9.0f) - 4;
+			mz += floor_to_int(mob_rand() * 9.0f) - 4;
 			if (!mob_surface(mx, gy, mz, &my)) continue;
 			lit = mob_spawn_light(mx, my, mz);
 			if (passive_kind && (lit < MOB_LIGHT_DAY || block_at(mx, my - 1, mz) != block_at(x, gy - 1, z))) continue;
@@ -2442,6 +2478,7 @@ static void mob_drops(Mob *m)
 		break;
 	}
 	case MOB_GIANT: xp = 5; break;
+	case MOB_SQUID: mob_drop(m, ITEM_DYE_BLACK, 1 + mob_rand_int(3 + m->looting)); xp = 1 + mob_rand_int(3); break;
 	case MOB_WITHER: mob_drop(m, ITEM_NETHER_STAR, 1); xp = 50; break;
 	case MOB_ENDER_DRAGON: xp = 12000; break;
 	case MOB_CREEPER: mob_drop(m, ITEM_GUNPOWDER, mob_rand_int(3)); xp = 5; break;
@@ -2545,6 +2582,7 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 		m->death_time = 0.0f;
 		m->health = 0.0f;
 		mob_drops(m);
+		if (m->by_player && mob_is_monster(m->kind)) achievement_unlock(ACH_KILL_ENEMY);
 		return 1;
 	}
 	mob_say(m, SOUND_MOB_HURT);
@@ -2627,8 +2665,8 @@ static void mob_enderman_teleport(Mob *m)
 {
 	int tries, gy;
 	for (tries = 0; tries < 8; ++tries) {
-		int x = (int)floorf(m->x + (mob_rand() - 0.5f) * 64.0f), z = (int)floorf(m->z + (mob_rand() - 0.5f) * 64.0f);
-		if (!mob_surface(x, (int)floorf(m->y), z, &gy)) continue;
+		int x = floor_to_int(m->x + (mob_rand() - 0.5f) * 64.0f), z = floor_to_int(m->z + (mob_rand() - 0.5f) * 64.0f);
+		if (!mob_surface(x, floor_to_int(m->y), z, &gy)) continue;
 		mob_say(m, SOUND_MOB_SPECIAL); /* the portal sound plays where it left and where it lands */
 		m->x = x + 0.5f;
 		m->y = (f32)gy;
@@ -2811,12 +2849,14 @@ int mobs_use_view(void)
 	}
 	if (m->kind == MOB_PIG && !mobs_is_baby(m) && hand_item() == ITEM_SADDLE) {
 		m->saddled = 1;
+		mob_say(m, SOUND_MOB_SPECIAL); /* mob.horse.leather */
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
 	if (m->kind == MOB_SHEEP && !m->sheared && !mobs_is_baby(m) && hand_item() == ITEM_SHEARS) {
 		/* EntitySheep.interact: one to three wool of its colour, and the fleece is gone until it grazes. */
 		m->sheared = 1;
+		mob_say(m, SOUND_MOB_SPECIAL); /* mob.sheep.shear */
 		hand_item_damage(1);
 		if (survival_active) spawn_entity_item(m->x, m->y + 0.8f, m->z, BLOCK_WHITE_WOOL + m->color, 1 + mob_rand_int(3));
 		return 1;
@@ -2866,10 +2906,37 @@ int mobs_attack_view(void)
 		if (!on_ground && velocity_y < 0.0f && !mobs[best].in_water) damage *= MOB_CRIT_SCALE;
 		if (fire && mobs[best].burn <= 0.0f) mobs_ignite(best, 80.0f * (f32)fire);
 		if (mob_hurt_from(&mobs[best], damage + magic, player_x, player_z, 1, 1)) {
+			if (survival_active) exhaustion += 0.3f; /* EntityPlayer.attackTargetEntityWithCurrentItem */
+			if (damage + magic >= 18.0f) achievement_unlock(ACH_OVERKILL);
 			/* each level of Knockback, and sprinting as one more: half a block a tick along the player's heading and a little up; a sprinting player slows to 0.6 and stops sprinting */
 			if (player_sprinting()) { ++knock; player_stop_sprint(); }
 			if (knock) mobs_push(best, sinf(yaw) * 0.5f * (f32)knock, 0.1f, cosf(yaw) * 0.5f * (f32)knock);
 		}
 	}
 	return 1;
+}
+
+void mobs_hurt_cell(int x, int y, int z, f32 amount)
+{
+	int i;
+	for (i = 0; i < MOB_MAX; ++i) {
+		Mob *m = &mobs[i];
+		if (m->active && fabsf(m->x - (x + 0.5f)) < 0.8f && fabsf(m->z - (z + 0.5f)) < 0.8f && m->y < y + 1.0f && m->y + mob_box_height(m) > y - 1.0f) mob_hurt(m, amount);
+	}
+}
+
+int mobs_monster_near(int x, int y, int z)
+{
+	int i;
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		if (m->active && !m->dying && mob_is_monster(m->kind) && fabsf(m->x - (x + 0.5f)) <= 8.0f && fabsf(m->y - (f32)y) <= 5.0f && fabsf(m->z - (z + 0.5f)) <= 8.0f) return 1;
+	}
+	return 0;
+}
+
+void mobs_arrow_landed(int index)
+{
+	const Mob *m = &mobs[index];
+	if (m->kind == MOB_SKELETON && m->dying && (m->x - player_x) * (m->x - player_x) + (m->z - player_z) * (m->z - player_z) >= 2500.0f) achievement_unlock(ACH_SNIPE);
 }
