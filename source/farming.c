@@ -46,7 +46,7 @@ int farm_is_crop(int block)
 
 static int farm_is_sapling(int block)
 {
-	return block >= BLOCK_OAK_SAPLING && block <= BLOCK_DARK_OAK_SAPLING;
+	return (block >= BLOCK_OAK_SAPLING && block <= BLOCK_DARK_OAK_SAPLING) || block == BLOCK_ACACIA_SAPLING;
 }
 
 /* Plants that grow by themselves and are not crops: saplings, sugar cane and cactus. */
@@ -58,7 +58,7 @@ int farm_is_grower(int block)
 /* Blocks a registered cell is kept for. */
 static int farm_ticks(int block)
 {
-	return block == BLOCK_FARMLAND || farm_is_crop(block) || farm_is_grower(block);
+	return block == BLOCK_FARMLAND || block == BLOCK_COCOA || farm_is_crop(block) || farm_is_grower(block);
 }
 
 void farm_register(int x, int y, int z)
@@ -186,6 +186,10 @@ static void tick_cell(const FarmCell *c)
 		} else if (!farm_is_crop(block_at(c->x, c->y + 1, c->z))) {
 			set_block(c->x, c->y, c->z, BLOCK_DIRT);
 		}
+	} else if (block == BLOCK_COCOA) {
+		/* BlockCocoa.updateTick: one tick in five ripens the pod a step; the age sits above the side bits */
+		int data = bdata_get(c->x, c->y, c->z);
+		if ((data >> 2) < 2 && rnd_int(5) == 0) set_age(c->x, c->y, c->z, data + 4);
 	} else if (block == BLOCK_NETHER_WART_CROP) {
 		/* BlockNetherWart.updateTick: one tick in ten ripens it a step, in any light */
 		int age = bdata_get(c->x, c->y, c->z);
@@ -213,7 +217,7 @@ static void tick_cell(const FarmCell *c)
 			return;
 		}
 		bdata_set(c->x, c->y, c->z, 0);
-		set_block(c->x, c->y + 1, c->z, (u8)block);
+		set_block(c->x, c->y + 1, c->z, (BlockId)block);
 		bdata_set(c->x, c->y + 1, c->z, 0);
 		farm_register(c->x, c->y + 1, c->z);
 	}

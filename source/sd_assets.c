@@ -59,5 +59,6 @@ int sd_asset_open_tpl(TPLFile *tpl, const char *name, void **data)
 		return 0;
 	}
 	if (data) *data = buffer;
+	GX_InvalidateTexAll(); /* the memory may have held another texture that the GPU still has cached */
 	return 1;
 }

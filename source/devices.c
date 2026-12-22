@@ -5,6 +5,7 @@
 #include "hand.h"
 #include "items.h"
 #include "lighting.h"
+#include "redstone.h"
 #include "signs.h"
 #include "sound.h"
 #include "state.h"
@@ -12,15 +13,7 @@
 #include "world_edit.h"
 #include <math.h>
 
-#define BUTTON_TICKS 20.0f /* BlockButton.tickRate of the stone button */
-#define BUTTON_MAX 16
-
-typedef struct {
-	s32 x, y, z;
-	f32 ticks; /* 0 for a free slot */
-} Button;
-
-static Button buttons[BUTTON_MAX];
+#define BUTTON_TICKS 20 /* BlockButton.tickRate of the stone button */
 
 /* Side the player looks toward: 0 west, 1 east, 2 north, 3 south. */
 static int look_side(void)
@@ -72,7 +65,7 @@ static void placed(int block)
 static void put(int x, int y, int z, int block, int data)
 {
 	bdata_set(x, y, z, (u8)data);
-	set_block(x, y, z, (u8)block);
+	set_block(x, y, z, (BlockId)block);
 }
 
 int device_place(int block)
@@ -123,7 +116,7 @@ int device_usable(int block)
 }
 
 /* Sets the open state of a door (both halves), trapdoor or fence gate. Returns 1 when it changed. */
-static int set_open(int x, int y, int z, int open)
+int device_set_open(int x, int y, int z, int open)
 {
 	int block = block_at(x, y, z), bit = is_door(block) ? 2 : 4, data;
 	if (!is_door(block) && block != BLOCK_TRAPDOOR && block != BLOCK_FENCE_GATE) return 0;
@@ -139,44 +132,18 @@ static int set_open(int x, int y, int z, int open)
 	return 1;
 }
 
-/* A pressed button powers its own cell's neighbours and those of the block it is on: what opens there follows it. */
-static void button_power(int x, int y, int z, int on)
-{
-	static const int step[6][3] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
-	int side = bdata_get(x, y, z) & 3, i;
-	int sx = x + wall_dx[side], sz = z + wall_dz[side];
-	for (i = 0; i < 6; ++i) {
-		set_open(x + step[i][0], y + step[i][1], z + step[i][2], on);
-		set_open(sx + step[i][0], y + step[i][1], sz + step[i][2], on);
-	}
-}
-
-static void button_press(int x, int y, int z)
-{
-	int i, slot = -1;
-	for (i = 0; i < BUTTON_MAX; ++i) {
-		if (buttons[i].ticks > 0.0f && buttons[i].x == x && buttons[i].y == y && buttons[i].z == z) return;
-		if (slot < 0 && buttons[i].ticks <= 0.0f) slot = i;
-	}
-	if (slot < 0) return;
-	buttons[slot] = (Button){ x, y, z, BUTTON_TICKS };
-	bdata_set(x, y, z, (u8)(bdata_get(x, y, z) | 8));
-	mark_neighbourhood_dirty(x, z);
-	button_power(x, y, z, 1);
-}
-
 void device_use(int x, int y, int z)
 {
 	int block = block_at(x, y, z), data = bdata_get(x, y, z);
 	if (block == BLOCK_STONE_BUTTON) {
-		button_press(x, y, z);
+		redstone_press_button(x, y, z, BUTTON_TICKS);
 		return;
 	}
 	if (block == BLOCK_FENCE_GATE && !(data & 4)) {
 		/* BlockFenceGate.onBlockActivated: a gate opened from behind swings the other way, away from the player */
 		if (look_side() == ((data & 3) ^ 1)) bdata_set(x, y, z, (u8)(data ^ 1));
 	}
-	set_open(x, y, z, !(data & (is_door(block) ? 2 : 4)));
+	device_set_open(x, y, z, !(data & (is_door(block) ? 2 : 4)));
 }
 
 int device_collides(int block, int x, int y, int z)
@@ -195,24 +162,4 @@ int device_supported(int block, int x, int y, int z)
 	if (block == BLOCK_TRAPDOOR || block == BLOCK_STONE_BUTTON || block == BLOCK_SIGN_WALL) return solid_at(x + wall_dx[side], y, z + wall_dz[side]);
 	if (block == BLOCK_SIGN_STANDING) return solid_at(x, y - 1, z);
 	return -1;
-}
-
-void device_update(f32 ticks)
-{
-	int i;
-	for (i = 0; i < BUTTON_MAX; ++i) {
-		Button *b = &buttons[i];
-		if (b->ticks <= 0.0f) continue;
-		b->ticks -= ticks;
-		if (b->ticks > 0.0f || block_at(b->x, b->y, b->z) != BLOCK_STONE_BUTTON) continue;
-		bdata_set(b->x, b->y, b->z, (u8)(bdata_get(b->x, b->y, b->z) & ~8));
-		mark_neighbourhood_dirty(b->x, b->z);
-		button_power(b->x, b->y, b->z, 0);
-	}
-}
-
-void device_reset(void)
-{
-	int i;
-	for (i = 0; i < BUTTON_MAX; ++i) buttons[i].ticks = 0.0f;
 }

@@ -16,6 +16,7 @@ extern const f32 face_shades[6];
 GXColor shade_colour(GXColor light, f32 shade, u32 rgb);
 void update_daylight(void);
 f32 day_phase(void); /* time of day in [0, 1): 0 dawn, 0.25 noon */
+f32 daylight_level(f32 phase); /* how bright the sky is at that time, 0 to 1 */
 void update_eye_fluid(void);
 void mark_neighbourhood_dirty(int world_x, int world_z);
 void light_relight_cell(int channel, int world_x, int y, int world_z);

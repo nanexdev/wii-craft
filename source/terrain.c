@@ -18,6 +18,7 @@
 #define NODE_STEP_XZ 4
 #define NODE_STEP_Y 8
 #define NODE_Y_COUNT (CHUNK_HEIGHT / NODE_STEP_Y + 1)
+#define NODE_Y_USED (TERRAIN_MAX_HEIGHT / NODE_STEP_Y + 1) /* heights that reach a block: terrain stops at TERRAIN_MAX_HEIGHT */
 #define OWN_NODES 5
 #define RING_NODES 7
 #define BLEND_RADIUS 2
@@ -79,6 +80,8 @@ static u8 col_valid[COL_CACHE_SIDE * COL_CACHE_SIDE];
 /* Scratch buffers. */
 static u8 cell_buf[CELL_SIDE * CELL_SIDE];
 static int cell_origin_valid, cell_origin_x, cell_origin_z;
+
+static int pending_part; /* parts done of the column that terrain_prefetch_step is working on */
 static f64 own_q[OWN_NODE_MAX];
 static f64 ring_q[RING_NODE_MAX];
 
@@ -207,6 +210,7 @@ static void ensure_noise(void)
 	memset(col_valid, 0, sizeof(col_valid));
 	cell_origin_valid = 0;
 	ring_origin_valid = 0;
+	pending_part = 0;
 }
 
 /* Maps a legacy 1.7.10 biome id to a Biome. Legacy 15 (mushroom shore) has no entry and maps to beach. */
@@ -268,39 +272,61 @@ static void blend_node(const u8 *cells, int stride, int x, int z, f32 *root, f32
 	*root = (sum_min * 4.0f - 1.0f) / 8.0f;
 }
 
-/*
- * Density column for absolute node column (nx, nz). cells is the biome window of the ring grid (stride CELL_SIDE),
- * and (i, j) is this column's index inside that window's ring grid.
- */
-static void compute_node_column(const u8 *cells, int i, int j, int nx, int nz, f64 *q)
-{
+/* A density column in the making. Its noise costs up to 56 octaves, so prefetching works on it one field at a time. */
+typedef struct {
+	int nx, nz;
 	f64 depth;
 	f64 main_v[NODE_Y_COUNT];
 	f64 min_v[NODE_Y_COUNT];
 	f64 max_v[NODE_Y_COUNT];
+} NodeColumn;
+
+#define COLUMN_PARTS 3
+
+/*
+ * Works out one part of the noise of absolute node column (nx, nz). The noise fills heights upward, and nothing above NODE_Y_USED
+ * ever becomes a block, so those samples are left out.
+ */
+static void column_part(NodeColumn *w, int part)
+{
+	int needed = 0, y;
+
+	if (part == 0) {
+		octave_populate2d(&noise_depth, &w->depth, w->nx, w->nz, 1, 1, DEPTH_FREQ, DEPTH_FREQ);
+		octave_populate(&noise_main, w->main_v, w->nx, 0, w->nz, 1, NODE_Y_USED, 1, MAIN_FREQ_XZ, MAIN_FREQ_Y, MAIN_FREQ_XZ);
+		return;
+	}
+	/* The main noise picks between the two limits, and outside 0 to 1 it takes one of them as it is. A limit that no height of this column uses is not worked out: each costs 16 octaves. */
+	for (y = 0; y < NODE_Y_USED; ++y) {
+		f64 pick = (w->main_v[y] / 10.0 + 1.0) / 2.0;
+		if (part == 1 ? !(pick > 1.0) : !(pick < 0.0)) needed = 1;
+	}
+	if (part == 1) {
+		if (needed) octave_populate(&noise_min, w->min_v, w->nx, 0, w->nz, 1, NODE_Y_USED, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
+		else memset(w->min_v, 0, sizeof(w->min_v));
+	} else {
+		if (needed) octave_populate(&noise_max, w->max_v, w->nx, 0, w->nz, 1, NODE_Y_USED, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
+		else memset(w->max_v, 0, sizeof(w->max_v));
+	}
+}
+
+/*
+ * Density of a column whose noise is complete. cells is the biome window of the ring grid (stride CELL_SIDE), and (i, j) is this
+ * column's index inside that window's ring grid.
+ */
+static void finish_node_column(const NodeColumn *w, const u8 *cells, int i, int j, f64 *q)
+{
+	f64 depth;
 	f32 root;
 	f32 var;
 	f64 d23;
 	f64 d25;
 	f64 d27;
 	f64 d29;
-	int need_min = 0, need_max = 0;
 	int y;
 
-	octave_populate2d(&noise_depth, &depth, nx, nz, 1, 1, DEPTH_FREQ, DEPTH_FREQ);
-	octave_populate(&noise_main, main_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, MAIN_FREQ_XZ, MAIN_FREQ_Y, MAIN_FREQ_XZ);
-	/* The main noise picks between the two limits, and outside 0 to 1 it takes one of them as it is. A limit that no height of this column uses is not worked out: each costs 16 octaves. */
-	for (y = 0; y < NODE_Y_COUNT; ++y) {
-		f64 pick = (main_v[y] / 10.0 + 1.0) / 2.0;
-		if (!(pick > 1.0)) need_min = 1;
-		if (!(pick < 0.0)) need_max = 1;
-	}
-	if (need_min) octave_populate(&noise_min, min_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
-	else memset(min_v, 0, sizeof(min_v));
-	if (need_max) octave_populate(&noise_max, max_v, nx, 0, nz, 1, NODE_Y_COUNT, 1, LIMIT_FREQ, LIMIT_FREQ, LIMIT_FREQ);
-	else memset(max_v, 0, sizeof(max_v));
-
 	blend_node(cells, CELL_SIDE, i, j, &root, &var);
+	depth = w->depth;
 
 	d23 = depth / 8000.0;
 	if (d23 < 0.0) {
@@ -326,7 +352,7 @@ static void compute_node_column(const u8 *cells, int i, int j, int nx, int nz, f
 	d29 = (8.5 - SEA_NODE_SHIFT) + d25 * 4.0;
 	d27 = (f64)var;
 
-	for (y = 0; y < NODE_Y_COUNT; ++y) {
+	for (y = 0; y < NODE_Y_USED; ++y) {
 		f64 d32 = ((f64)y - d29) * 12.0 * 128.0 / 256.0 / d27;
 		f64 d34;
 		f64 d36;
@@ -336,9 +362,9 @@ static void compute_node_column(const u8 *cells, int i, int j, int nx, int nz, f
 		if (d32 < 0.0) {
 			d32 *= 4.0;
 		}
-		d34 = min_v[y] / 512.0;
-		d36 = max_v[y] / 512.0;
-		d38 = (main_v[y] / 10.0 + 1.0) / 2.0;
+		d34 = w->min_v[y] / 512.0;
+		d36 = w->max_v[y] / 512.0;
+		d38 = (w->main_v[y] / 10.0 + 1.0) / 2.0;
 		d40 = clamped_lerp(d34, d36, d38) - d32;
 
 		if (y > 29) {
@@ -347,6 +373,18 @@ static void compute_node_column(const u8 *cells, int i, int j, int nx, int nz, f
 		}
 		q[y] = d40;
 	}
+	for (; y < NODE_Y_COUNT; ++y) q[y] = 0.0; /* never read */
+}
+
+static void compute_node_column(const u8 *cells, int i, int j, int nx, int nz, f64 *q)
+{
+	NodeColumn w;
+	int part;
+
+	w.nx = nx;
+	w.nz = nz;
+	for (part = 0; part < COLUMN_PARTS; ++part) column_part(&w, part);
+	finish_node_column(&w, cells, i, j, q);
 }
 
 /* Returns the cache slot holding absolute node column (nx, nz), or -1 if it is not cached. */
@@ -360,19 +398,24 @@ static int cached_column(int nx, int nz)
 	return -1;
 }
 
-/* Loads blend cells for the ring at node origin (ox, oz), skipping the load when cell_buf already holds it. */
-static void ring_cells(int ox, int oz)
+/* Loads blend cells for the ring at node origin (ox, oz). Returns 0 when cell_buf already holds it. */
+static int ring_cells(int ox, int oz)
 {
-	if (cell_origin_valid && cell_origin_x == ox && cell_origin_z == oz) return;
+	if (cell_origin_valid && cell_origin_x == ox && cell_origin_z == oz) return 0;
 	biome_cells(ox - BLEND_RADIUS, oz - BLEND_RADIUS, CELL_SIDE, CELL_SIDE, cell_buf);
 	cell_origin_x = ox;
 	cell_origin_z = oz;
 	cell_origin_valid = 1;
+	return 1;
 }
 
-/* Computes one cold density column of the ring around a chunk. Returns 0 when the whole ring is cached. */
+/*
+ * Works on the first cold density column of the ring around a chunk: its biome cells, or one part of its noise, per call. A step that
+ * does the whole column takes several milliseconds, and the frame has to keep that much free. Returns 0 when the whole ring is cached.
+ */
 int terrain_prefetch_step(int chunk_x, int chunk_z)
 {
+	static NodeColumn work;
 	int ox = chunk_x * NODE_STEP_XZ - 1;
 	int oz = chunk_z * NODE_STEP_XZ - 1;
 	int i;
@@ -386,9 +429,19 @@ int terrain_prefetch_step(int chunk_x, int chunk_z)
 			int slot;
 
 			if (cached_column(nx, nz) >= 0) continue;
-			ring_cells(ox, oz);
+			/* another chunk's column may have come first since the last call */
+			if (pending_part && (work.nx != nx || work.nz != nz)) pending_part = 0;
+			if (pending_part < COLUMN_PARTS) {
+				if (!pending_part && ring_cells(ox, oz)) return 1;
+				work.nx = nx;
+				work.nz = nz;
+				column_part(&work, pending_part++);
+				if (pending_part < COLUMN_PARTS) return 1;
+			}
+			ring_cells(ox, oz); /* the window may have moved between the parts */
 			slot = COL_SLOT(nx, nz);
-			compute_node_column(cell_buf, i, j, nx, nz, col_q[slot]);
+			finish_node_column(&work, cell_buf, i, j, col_q[slot]);
+			pending_part = 0;
 			col_nx[slot] = nx;
 			col_nz[slot] = nz;
 			col_valid[slot] = 1;
@@ -477,7 +530,7 @@ static void fill_terrain(WorldChunk *chunk, const f64 *q, int i5_first, int i5_e
 			int i11 = NODE_AT(OWN_NODES, i5 + 1, i8, 0);
 			int i12 = NODE_AT(OWN_NODES, i5 + 1, i8 + 1, 0);
 
-			for (i13 = 0; i13 < NODE_Y_COUNT - 1; ++i13) {
+			for (i13 = 0; i13 < NODE_Y_USED - 1; ++i13) { /* above, the cleared chunk is air already */
 				f64 d16 = q[i9 + i13];
 				f64 d18 = q[i10 + i13];
 				f64 d20 = q[i11 + i13];
@@ -505,9 +558,7 @@ static void fill_terrain(WorldChunk *chunk, const f64 *q, int i5_first, int i5_e
 							u8 *cell = &chunk->blocks[x][y][z];
 
 							d48 += d50;
-							if (y >= TERRAIN_MAX_HEIGHT) {
-								*cell = BLOCK_AIR;
-							} else if (d48 > 0.0) {
+							if (d48 > 0.0) {
 								*cell = BLOCK_STONE;
 							} else if (y < SEA_LEVEL) {
 								*cell = BLOCK_WATER_SOURCE;
@@ -544,14 +595,23 @@ static void generate_column(WorldChunk *chunk, int col, const BiomeDef *rule, f6
 	u8 filler = biome_filler;
 	int run = (int)(noise / 3.0 + 3.0 + jrand_next_double(&gen_rand) * 0.25);
 	int depth = -1;
+	int bedrock = 0;
 	int y;
+	u64 seed;
 
+	/* Every height draws a nextInt(5). Above 4 it cannot reach y, so only the draw is kept. The seed stays in registers, since there are 32,768 draws a chunk. */
+	seed = gen_rand.seed;
 	for (y = CHUNK_HEIGHT - 1; y >= 0; --y) {
 		u8 *cell = &chunk->blocks[col >> 4][y][col & 15];
 
 		if (y > 4) {
-			jrand_skip_int5(&gen_rand); /* nextInt(5) cannot reach y here, so only the draw is kept */
-		} else if (y <= jrand_next_int(&gen_rand, 5)) {
+			seed = jrand_seed_skip_int5(seed);
+		} else {
+			gen_rand.seed = seed;
+			bedrock = y <= jrand_next_int(&gen_rand, 5);
+			seed = gen_rand.seed;
+		}
+		if (bedrock) {
 			*cell = BLOCK_BEDROCK;
 			continue;
 		}
@@ -594,11 +654,14 @@ static void generate_column(WorldChunk *chunk, int col, const BiomeDef *rule, f6
 			--depth;
 			*cell = filler;
 			if (depth == 0 && filler == BLOCK_SAND) {
+				gen_rand.seed = seed;
 				depth = jrand_next_int(&gen_rand, 4) + (y > SEA_LEVEL ? y - SEA_LEVEL : 0);
+				seed = gen_rand.seed;
 				filler = BLOCK_SANDSTONE;
 			}
 		}
 	}
+	gen_rand.seed = seed;
 }
 
 static int column_top(const WorldChunk *chunk, int lx, int lz)

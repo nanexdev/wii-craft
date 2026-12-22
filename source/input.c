@@ -59,25 +59,26 @@ static u32 map_buttons(u32 buttons, const ButtonMap *map, int count)
 	return actions;
 }
 
-/* Z switches items. A tap takes the next one; held, the d-pad steps back and forth and no longer turns the view. In play it acts when let go,
+/* Y switches items. A tap takes the next one; held, the d-pad steps back and forth, and up changes the view. In play it acts when let go,
  * so that the combination does not step forward first; in a screen it acts at once. Returns the pad buttons the d-pad should be read without. */
 static u32 switch_items(u32 *pressed)
 {
-	static int waiting; /* Z went down in play and the d-pad has not been used with it */
+	static int waiting; /* Y went down in play and the d-pad has not been used with it */
 	u32 down = PAD_ButtonsDown(0), held = PAD_ButtonsHeld(0);
 	int playing = ui_screen == UI_GAME && !inventory_open;
-	if (down & PAD_TRIGGER_Z) {
+	if (down & PAD_BUTTON_Y) {
 		waiting = playing;
 		if (!playing) *pressed |= IN_CYCLE;
 	}
 	if (!playing) waiting = 0;
-	if (playing && (held & PAD_TRIGGER_Z)) {
+	if (playing && (held & PAD_BUTTON_Y)) {
 		if (down & PAD_BUTTON_LEFT) *pressed |= IN_CYCLE_BACK;
 		if (down & PAD_BUTTON_RIGHT) *pressed |= IN_CYCLE;
-		if (down & (PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT)) waiting = 0;
-		return PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT;
+		if (down & PAD_BUTTON_UP) *pressed |= IN_VIEW;
+		if (down & (PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT | PAD_BUTTON_UP)) waiting = 0;
+		return PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT | PAD_BUTTON_UP;
 	}
-	if (waiting && !(held & PAD_TRIGGER_Z)) {
+	if (waiting && !(held & PAD_BUTTON_Y)) {
 		waiting = 0;
 		*pressed |= IN_CYCLE;
 	}
@@ -94,11 +95,16 @@ void read_input(InputState *in)
 	const int wpad_count = sizeof(wpad_map) / sizeof(wpad_map[0]);
 	const int pad_count = sizeof(pad_map) / sizeof(pad_map[0]);
 	f32 stick_x, stick_y, look_x, look_y;
-	u32 dirs, taken, cycle = 0;
+	u32 dirs, taken, cycle = 0, look;
 	memset(in, 0, sizeof(*in));
 	taken = switch_items(&cycle);
 	in->pressed = cycle | map_buttons(WPAD_ButtonsDown(0), wpad_map, wpad_count) | map_buttons(PAD_ButtonsDown(0) & ~taken, pad_map, pad_count);
 	in->held = map_buttons(WPAD_ButtonsHeld(0), wpad_map, wpad_count) | map_buttons(PAD_ButtonsHeld(0) & ~taken, pad_map, pad_count);
+	/* in play B sneaks; in a screen it only goes back */
+	if (ui_screen == UI_GAME && !inventory_open) {
+		if (PAD_ButtonsDown(0) & PAD_BUTTON_B) in->pressed |= IN_CLIMB_DOWN;
+		if (PAD_ButtonsHeld(0) & PAD_BUTTON_B) in->held |= IN_CLIMB_DOWN;
+	}
 	if (wd->exp.type == WPAD_EXP_NUNCHUK) {
 		const struct joystick_t *stick = &wd->exp.nunchuk.js;
 		if (stick->mag > 0.18f) {
@@ -126,10 +132,12 @@ void read_input(InputState *in)
 	/* which controller was touched last, for the button hints */
 	if (PAD_ButtonsHeld(0) || stick_x != 0.0f || stick_y != 0.0f || left_down || right_down) input_gamecube = 1;
 	if (WPAD_ButtonsHeld(0)) input_gamecube = 0;
-	if (in->held & IN_LEFT) in->yaw_rate += 1.0f;
-	if (in->held & IN_RIGHT) in->yaw_rate -= 1.0f;
-	if (in->held & IN_UP) in->pitch_rate += 1.0f;
-	if (in->held & IN_DOWN) in->pitch_rate -= 1.0f;
+	/* only the Wii Remote's d-pad turns the view: the GameCube pad has the C-stick for that */
+	look = map_buttons(WPAD_ButtonsHeld(0), wpad_map, wpad_count);
+	if (look & IN_LEFT) in->yaw_rate += 1.0f;
+	if (look & IN_RIGHT) in->yaw_rate -= 1.0f;
+	if (look & IN_UP) in->pitch_rate += 1.0f;
+	if (look & IN_DOWN) in->pitch_rate -= 1.0f;
 	look_x = stick_axis(PAD_SubStickX(0));
 	look_y = stick_axis(PAD_SubStickY(0));
 	in->yaw_rate = clamp_unit(in->yaw_rate - look_x);

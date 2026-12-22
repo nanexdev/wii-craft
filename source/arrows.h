@@ -22,7 +22,7 @@ typedef struct {
 	u8 punch, flame; /* levels of the bow enchantments */
 	u8 pickup; /* ArrowPickup */
 	s8 shooter; /* mob index, or -1 for the player */
-	u8 block; /* block the arrow is stuck in */
+	BlockId block; /* block the arrow is stuck in */
 	s16 gx, gy, gz; /* cell the arrow is stuck in */
 	f32 x, y, z; /* position in blocks */
 	f32 vx, vy, vz; /* blocks per tick */
@@ -40,6 +40,8 @@ void arrows_reset(void);
 void arrows_update(f32 ticks);
 void arrows_draw(void);
 
+/* An arrow from a dispenser, along (dx, dy, dz): EntityArrow with speed 1.1 and 6 inaccuracy, which can be picked up. */
+void arrow_shoot_block(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz);
 /* Draws a bow from the hotbar. Call once per frame with the pressed and held input. */
 void bow_update(u32 pressed, u32 held, f32 ticks);
 /* Charge of the drawn bow in ticks, 0 when it is not being drawn. */

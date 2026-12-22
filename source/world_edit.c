@@ -1,9 +1,12 @@
+#include "trade.h"
+#include "redstone.h"
 #include "farming.h"
 #include "blockticks.h"
 #include "world_edit.h"
 #include "devices.h"
 #include "signs.h"
 #include "blocks.h"
+#include "decor.h"
 #include "blockdata.h"
 #include "caves.h"
 #include "gameplay.h"
@@ -16,10 +19,10 @@ static void fluid_mix(int kind, int x, int y, int z);
 
 /* Every change is stored as a world-coordinate edit, whether or not its chunk is loaded, so it survives unloading and fluid flow across chunk borders.
  * An unloaded chunk picks the edit up when it generates. A loaded chunk is updated in place. */
-static void write_block(int world_x, int y, int world_z, u8 block)
+static void write_block(int world_x, int y, int world_z, BlockId block)
 {
 	int chunk_x, chunk_z, local_x, local_z;
-	u8 old = 0;
+	BlockId old = 0;
 	WorldChunk *chunk;
 	if (y < 0 || y >= CHUNK_HEIGHT) return;
 	chunk_x = chunk_coordinate(world_x);
@@ -45,7 +48,13 @@ static void write_block(int world_x, int y, int world_z, u8 block)
 		bdata_set(world_x, y, world_z, 0);
 		if (block_at(ox, y, oz) == BLOCK_BED) write_block(ox, y, oz, BLOCK_AIR);
 	}
+	if (old != block && (is_double_plant(old) || old == BLOCK_FLOWER_POT || old == BLOCK_COCOA)) {
+		int data = bdata_get(world_x, y, world_z);
+		decor_removed(old, world_x, y, world_z, data);
+	}
+	if (old == BLOCK_PISTON_HEAD || old == BLOCK_PISTON_BASE || old == BLOCK_STICKY_PISTON_BASE) redstone_removed(old, block, world_x, y, world_z, bdata_get(world_x, y, world_z));
 	if ((block_def(old)->flags & BF_DATA) && !(block_def(block)->flags & BF_DATA)) bdata_set(world_x, y, world_z, 0);
+	if ((old == BLOCK_DISPENSER || old == BLOCK_DROPPER || old == BLOCK_HOPPER || old == BLOCK_TRAPPED_CHEST) && block != old) tile_block_removed(world_x, y, world_z);
 	if ((old == BLOCK_CHEST && block != BLOCK_CHEST) || ((old == BLOCK_FURNACE || old == BLOCK_FURNACE_LIT) && block != BLOCK_FURNACE && block != BLOCK_FURNACE_LIT)) tile_block_removed(world_x, y, world_z);
 	if ((old == BLOCK_SIGN_STANDING || old == BLOCK_SIGN_WALL) && block != BLOCK_SIGN_STANDING && block != BLOCK_SIGN_WALL) sign_removed(world_x, y, world_z);
 	mark_neighbourhood_dirty(world_x, world_z);
@@ -130,6 +139,8 @@ static int block_supported(int block, int x, int y, int z)
 {
 	int side = wall_side(block);
 	if (device_supported(block, x, y, z) >= 0) return device_supported(block, x, y, z);
+	if (decor_supported(block, x, y, z) >= 0) return decor_supported(block, x, y, z);
+	if (redstone_supported(block, x, y, z) >= 0) return redstone_supported(block, x, y, z);
 	if (block_def(block)->flags & BF_STANDS) return is_solid(block_at(x, y - 1, z));
 	if (block_def(block)->flags & BF_FLOATING) return 1; /* vines keep hanging in the air once placed */
 	if (is_plant(block) || block == BLOCK_CACTUS) return plant_can_stand(block, x, y, z);
@@ -148,13 +159,25 @@ static void break_unsupported_blocks(int x, int y, int z)
 		int block = block_at(tx, ty, tz);
 		int plant = is_plant(block) || block == BLOCK_CACTUS;
 		int door = is_door(block), device = door || block == BLOCK_TRAPDOOR || block == BLOCK_STONE_BUTTON || block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL;
+		if (redstone_is_part(block) && redstone_supported(block, tx, ty, tz) >= 0) {
+			if (redstone_supported(block, tx, ty, tz)) continue;
+			if (survival_active) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, redstone_item(block), 1);
+			write_block(tx, ty, tz, BLOCK_AIR);
+			continue;
+		}
+		if (decor_needs_ground(block)) {
+			if (block_supported(block, tx, ty, tz)) continue;
+			if (survival_active && decor_unsupported_drop(block) != BLOCK_AIR) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, decor_unsupported_drop(block), 1);
+			write_block(tx, ty, tz, BLOCK_AIR);
+			continue;
+		}
 		if (!(is_torch(block) || is_wall_sprite(block) || plant || device) || block_supported(block, tx, ty, tz)) continue;
 		/* cane and cactus left without their base fall as items */
 		if (survival_active && (block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS)) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block, 1);
 		/* what hung on a block that went falls as its item; a door drops from its lower half only */
 		if (survival_active && device && !(door && (bdata_get(tx, ty, tz) & 1))) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block == BLOCK_OAK_DOOR ? ITEM_WOODEN_DOOR : block == BLOCK_IRON_DOOR ? ITEM_IRON_DOOR : (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) ? ITEM_SIGN : block, 1);
 		if (survival_active && farm_is_crop(block)) farm_harvest(block, tx, ty, tz);
-		else if (survival_active && !device && block != BLOCK_SUGAR_CANE && block != BLOCK_CACTUS && block != BLOCK_TALL_GRASS && block != BLOCK_FERN && block != BLOCK_DEAD_BUSH) {
+		else if (survival_active && !device && block != BLOCK_SUGAR_CANE && block != BLOCK_CACTUS && block != BLOCK_TALL_GRASS && block != BLOCK_FERN && block != BLOCK_DEAD_BUSH && !(block_def(block)->flags & BF_NO_DROP)) {
 			/* torches, ladders and flowers come away as items */
 			int drop = block_def(block)->drop ? block_def(block)->drop : block;
 			spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, drop, 1);
@@ -178,7 +201,7 @@ static void grass_under_change(int x, int y, int z, int block)
 	}
 }
 
-void set_block(int world_x, int y, int world_z, u8 block)
+void set_block(int world_x, int y, int world_z, BlockId block)
 {
 	int kind, old = block_at(world_x, y, world_z);
 	write_block(world_x, y, world_z, block);
@@ -187,6 +210,8 @@ void set_block(int world_x, int y, int world_z, u8 block)
 	for (kind = 0; kind < FLUID_COUNT; ++kind) queue_fluid_neighbors(kind, world_x, y, world_z);
 	if (is_fluid(block)) fluid_mix(fluid_kind(block), world_x, y, world_z);
 	blockticks_changed(world_x, y, world_z, old, block);
+	redstone_changed(world_x, y, world_z, old, block);
+	if (block == BLOCK_MOB_SPAWNER) spawner_register(world_x, y, world_z);
 }
 
 /* Amount of one fluid kind in a block. Air, solids and the other fluid give 0. */
@@ -199,7 +224,7 @@ static const int fluid_dx[4] = { 1, -1, 0, 0 };
 
 static const int fluid_dz[4] = { 0, 0, 1, -1 };
 
-static u8 fluid_view_block[3][FLUID_VIEW_SIDE][FLUID_VIEW_SIDE];
+static BlockId fluid_view_block[3][FLUID_VIEW_SIDE][FLUID_VIEW_SIDE];
 
 static u32 fluid_view_stamp[3][FLUID_VIEW_SIDE][FLUID_VIEW_SIDE];
 

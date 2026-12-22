@@ -1,3 +1,5 @@
+#include "progress.h"
+#include "redstone.h"
 #include "achievements.h"
 #include "lighting.h"
 #include "items.h"
@@ -48,7 +50,7 @@ const ItemDef *item_def(int item)
 /* Block items keep their Block id and draw from the block atlas. */
 int is_block_item(int item)
 {
-	return item >= 0 && item < BLOCK_COUNT;
+	return is_block_id(item);
 }
 
 /* Most a single stack of this item can hold, or 0 for an unknown id. */
@@ -171,11 +173,9 @@ int hand_item(void)
 }
 
 /* The mob kind the hotbar spawn egg spawns, or -1 when the hotbar item is not an egg. */
-int hand_spawn_egg(void)
+int item_egg_kind(int item)
 {
-	const ItemStack *stack = &inventory[hotbar_selection];
-	if (!stack->count) return -1;
-	switch (stack->item) {
+	switch (item) {
 	case ITEM_SPAWN_EGG_PIG: return MOB_PIG;
 	case ITEM_SPAWN_EGG_COW: return MOB_COW;
 	case ITEM_SPAWN_EGG_SHEEP: return MOB_SHEEP;
@@ -209,6 +209,12 @@ int hand_spawn_egg(void)
 	case ITEM_SPAWN_EGG_ZOMBIE_HORSE: return MOBS_EGG_ZOMBIE_HORSE;
 	default: return -1;
 	}
+}
+
+int hand_spawn_egg(void)
+{
+	const ItemStack *stack = &inventory[hotbar_selection];
+	return stack->count ? item_egg_kind(stack->item) : -1;
 }
 
 /* Adds as much of count as fits, merging into existing stacks first. Returns the amount that did not fit. */
@@ -294,7 +300,7 @@ int inventory_take(int item)
 void consume_hand_item(void)
 {
 	ItemStack *stack = &inventory[hotbar_selection];
-	if (stack->count) --stack->count;
+	if (stack->count) { stat_item(stack->item, BY_USED, 1); --stack->count; }
 	if (!stack->count) { memset(stack, 0, sizeof *stack); }
 	selected_block = hand_block();
 }
@@ -347,6 +353,7 @@ void drop_stack(const ItemStack *stack)
 {
 	Entity *e;
 	if (!stack->count) return;
+	stat_add(STAT_DROP, stack->count);
 	e = spawn_entity(ENTITY_ITEM, player_x, player_y - 0.3f, player_z);
 	if (!e) return;
 	entity_from_stack(e, stack);
@@ -584,8 +591,12 @@ static int block_tool(int block, int *level)
 	case BLOCK_PODZOL: case BLOCK_MYCELIUM: case BLOCK_SOUL_SAND: case BLOCK_SNOW: case BLOCK_SNOW_LAYER: return TOOL_SHOVEL;
 	case BLOCK_LOG: case BLOCK_NOTEBLOCK: case BLOCK_BOOKSHELF: case BLOCK_JUKEBOX: case BLOCK_PUMPKIN: case BLOCK_OAK_FENCE:
 	case BLOCK_BROWN_MUSHROOM_BLOCK: case BLOCK_RED_MUSHROOM_BLOCK: case BLOCK_MUSHROOM_STEM: return TOOL_AXE;
+	case BLOCK_COBWEB: return TOOL_SWORD;
+	case BLOCK_DISPENSER: case BLOCK_DROPPER: case BLOCK_HOPPER: case BLOCK_RAIL: case BLOCK_POWERED_RAIL: case BLOCK_DETECTOR_RAIL: case BLOCK_ACTIVATOR_RAIL: return TOOL_PICKAXE;
+	case BLOCK_JACK_O_LANTERN: case BLOCK_COCOA: case BLOCK_NETHER_BRICK_FENCE: return block == BLOCK_NETHER_BRICK_FENCE ? TOOL_PICKAXE : TOOL_AXE;
 	default: break;
 	}
+	if (block >= BLOCK_SPRUCE_STAIRS && block <= BLOCK_DARK_OAK_STAIRS_SOUTH_TOP) return TOOL_AXE;
 	if ((block >= BLOCK_BIRCH_LOG && block <= BLOCK_DARK_OAK_LOG) || (block >= BLOCK_OAK_PLANKS && block <= BLOCK_DARK_OAK_PLANKS) ||
 		(block >= BLOCK_OAK_SLAB && block <= BLOCK_DARK_OAK_SLAB_TOP) || (block >= BLOCK_OAK_STAIRS && block <= BLOCK_OAK_STAIRS_SOUTH_TOP) ||
 		block == BLOCK_OAK_DOOR || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) return TOOL_AXE;
@@ -596,6 +607,7 @@ static int block_tool(int block, int *level)
 static f32 tool_speed(const ItemDef *def, int block, int tool)
 {
 	int leaves = block == BLOCK_LEAVES || (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES);
+	if (block == BLOCK_COBWEB && (def->tool == TOOL_SWORD || def->tool == TOOL_SHEARS)) return 15.0f;
 	if (def->tool == TOOL_SHEARS) return leaves ? 15.0f : (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL) ? 5.0f : 1.0f;
 	if (def->tool == TOOL_SWORD) return (leaves || block == BLOCK_PUMPKIN || block == BLOCK_MELON || is_cross(block) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH)) ? 1.5f : 1.0f;
 	if (def->tool && def->tool == tool) return (f32)def->speed;
@@ -609,6 +621,7 @@ static int can_harvest(int block)
 	int level, tool = block_tool(block, &level);
 	const ItemDef *def = item_def(hand_item());
 	if (!(block_def(block)->flags & BF_TOOL)) return 1;
+	if (block == BLOCK_COBWEB) return def->tool == TOOL_SWORD || def->tool == TOOL_SHEARS;
 	return def->tool && def->tool == tool && def->tier >= level;
 }
 
@@ -639,7 +652,7 @@ static int silkable(int block)
 	case BLOCK_BROWN_MUSHROOM_BLOCK: case BLOCK_RED_MUSHROOM_BLOCK: case BLOCK_LEAVES:
 		return 1;
 	default:
-		return block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES;
+		return (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES) || block == BLOCK_ENDER_CHEST || (block >= BLOCK_WHITE_STAINED_GLASS && block <= BLOCK_BLACK_STAINED_PANE);
 	}
 }
 
@@ -712,7 +725,13 @@ int block_natural_drop(int block, int *count)
 	case BLOCK_BIRCH_LEAVES: return r < 0.05f ? BLOCK_BIRCH_SAPLING : BLOCK_AIR;
 	case BLOCK_JUNGLE_LEAVES: return r < 0.025f ? BLOCK_JUNGLE_SAPLING : BLOCK_AIR;
 	case BLOCK_DARK_OAK_LEAVES: return r < 0.05f ? BLOCK_DARK_OAK_SAPLING : r < 0.055f ? ITEM_APPLE : BLOCK_AIR;
-	case BLOCK_ACACIA_LEAVES: return BLOCK_AIR;
+	case BLOCK_ACACIA_LEAVES: return r < 0.05f ? BLOCK_ACACIA_SAPLING : BLOCK_AIR;
+	case BLOCK_CAULDRON: return ITEM_CAULDRON;
+	case BLOCK_REDSTONE_WIRE: case BLOCK_REPEATER_OFF: case BLOCK_REPEATER_ON: case BLOCK_COMPARATOR_OFF: case BLOCK_COMPARATOR_ON: case BLOCK_TRIPWIRE: return redstone_item(block);
+	case BLOCK_FLOWER_POT: return ITEM_FLOWER_POT;
+	case BLOCK_ENDER_CHEST: *count = 8; return BLOCK_OBSIDIAN;
+	case BLOCK_COBWEB: return item_def(hand_item())->tool == TOOL_SHEARS ? BLOCK_COBWEB : ITEM_STRING;
+	case BLOCK_DOUBLE_TALLGRASS: case BLOCK_DOUBLE_TALLGRASS_TOP: case BLOCK_LARGE_FERN: case BLOCK_LARGE_FERN_TOP: return r < 0.125f ? ITEM_WHEAT_SEEDS : BLOCK_AIR;
 	case BLOCK_BROWN_MUSHROOM_BLOCK: *count = (int)(r * 3.0f); return *count ? BLOCK_BROWN_MUSHROOM : BLOCK_AIR;
 	case BLOCK_RED_MUSHROOM_BLOCK: *count = (int)(r * 3.0f); return *count ? BLOCK_RED_MUSHROOM : BLOCK_AIR;
 	case BLOCK_MUSHROOM_STEM: return BLOCK_AIR;
@@ -738,6 +757,7 @@ static int stack_damage(ItemStack *stack, int amount)
 		if (max <= 255 || entity_random() * (f32)max < 255.0f) ++stack->wear;
 	}
 	if (max <= 255 ? stack->wear > cap : stack->wear >= cap) {
+		stat_item(stack->item, BY_BROKEN, 1);
 		stack->count = 0;
 		memset(stack, 0, sizeof *stack);
 		tool_broke();
@@ -830,6 +850,7 @@ void break_target_block(void)
 		drop = BLOCK_AIR;
 	}
 	set_block(target_x, target_y, target_z, BLOCK_AIR);
+	stat_item(block, BY_MINED, 1);
 	spawn_break_particles(block, target_x, target_y, target_z);
 	sound_play_break(block);
 	if (survival_active) {

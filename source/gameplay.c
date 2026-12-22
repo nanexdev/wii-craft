@@ -1,3 +1,9 @@
+#include "progress.h"
+#include "trade.h"
+#include "relics.h"
+#include "redstone.h"
+#include "rails.h"
+#include "carts.h"
 #include "blockticks.h"
 #include "weather.h"
 #include "arrows.h"
@@ -8,6 +14,7 @@
 #include "gameplay.h"
 #include "brewing.h"
 #include "enchant.h"
+#include "decor.h"
 #include "devices.h"
 #include "ambience.h"
 #include "effects.h"
@@ -199,7 +206,7 @@ static void update_eating(u32 held, f32 seconds)
 }
 
 /* The face a furnace or chest shows the player: the opposite of the look direction, as a face number. */
-static int facing_to_player(void)
+int facing_to_player(void)
 {
 	if (fabsf(cosf(yaw)) > fabsf(sinf(yaw))) return cosf(yaw) > 0.0f ? 3 : 2;
 	return sinf(yaw) > 0.0f ? 4 : 5;
@@ -210,7 +217,8 @@ static int equip_armor(void)
 {
 	const ItemDef *def = item_def(hand_item());
 	ItemStack *hand = &inventory[hotbar_selection];
-	if (!def->armor_slot || armor[def->armor_slot - 1].count) return 0;
+	/* a head is set down as a block; it goes on only through the inventory */
+	if (!def->armor_slot || armor[def->armor_slot - 1].count || (hand->item >= ITEM_SKULL_CREEPER && hand->item <= ITEM_SKULL_ZOMBIE)) return 0;
 	armor[def->armor_slot - 1] = *hand;
 	armor[def->armor_slot - 1].count = 1;
 	if (survival_active) consume_hand_item();
@@ -237,7 +245,7 @@ static int note_instrument(int below)
 }
 
 /* TileEntityNote.triggerNote: sounds only with air above, and the note is kept per block. */
-static void play_note(int x, int y, int z)
+void play_note(int x, int y, int z)
 {
 	if (block_at(x, y + 1, z) != BLOCK_AIR) return;
 	sound_play_note(note_instrument(block_at(x, y - 1, z)), bdata_get(x, y, z), (f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
@@ -424,7 +432,7 @@ static int use_item_on_target(void)
 static int is_usable(int block)
 {
 	return device_usable(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST ||
-		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X;
+		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X || decor_usable(block) || redstone_usable(block);
 }
 
 /* ItemSword: holding place with a sword raises it. A block that answers a press takes the press first. */
@@ -471,6 +479,8 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 				boats_place();
 				return;
 			}
+			if (carts_place(item)) return;
+			if (relics_use_item(pressed)) return;
 			if (projectile_use(item)) return;
 			if (item == ITEM_FISHING_ROD) {
 				fishing_use();
@@ -508,6 +518,15 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 	}
 	if (use_blocks) {
 		int tb = block_at(target_x, target_y, target_z);
+		if (tb == BLOCK_MOB_SPAWNER && (pressed & IN_PLACE) && spawner_use(target_x, target_y, target_z)) return;
+		if (redstone_usable(tb)) {
+			if (pressed & IN_PLACE) redstone_use(target_x, target_y, target_z);
+			return;
+		}
+		if (decor_usable(tb)) {
+			if (pressed & IN_PLACE) decor_use(target_x, target_y, target_z);
+			return;
+		}
 		if (tb == BLOCK_BED) {
 			if (pressed & IN_PLACE) use_bed(target_x, target_y, target_z);
 			return;
@@ -552,6 +571,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 		}
 	}
 	if ((pressed & IN_PLACE) && place_delay <= 0.0f && use_item_on_target()) return;
+	if (place_delay <= 0.0f && decor_use_item(pressed)) { place_delay = PLACE_REPEAT_DELAY; return; }
 	if (!target_valid || !((pressed | held) & IN_PLACE) || place_delay > 0.0f) return;
 	if (inventory[hotbar_selection].count && (inventory[hotbar_selection].item == ITEM_FLINT_AND_STEEL || inventory[hotbar_selection].item == ITEM_FIRE_CHARGE)) {
 		if (pressed & IN_PLACE) use_flint_and_steel();
@@ -569,6 +589,9 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			return;
 		}
 	}
+	if (inventory[hotbar_selection].count && (pressed & IN_PLACE) && rail_place(hand_item())) { place_delay = PLACE_REPEAT_DELAY; return; }
+	if (inventory[hotbar_selection].count && (pressed & IN_PLACE) && redstone_place(hand_item())) { place_delay = PLACE_REPEAT_DELAY; return; }
+	if (inventory[hotbar_selection].count && decor_place(hand_item(), pressed)) { place_delay = PLACE_REPEAT_DELAY; return; }
 	{
 		int block = selected_block;
 		int below = block_at(place_x, place_y - 1, place_z);
@@ -583,7 +606,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 		if (is_flat(block) && !(is_fluid(below) && fluid_kind(below) == FLUID_WATER)) return;
 		if (place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
 			!block_overlaps_player(place_x, place_y, place_z)) {
-			set_block(place_x, place_y, place_z, (u8)block);
+			set_block(place_x, place_y, place_z, (BlockId)block);
 			/* a used anvil item carries its damage back into the world */
 			if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) { bdata_set(place_x, place_y, place_z, inventory[hotbar_selection].wear); mark_neighbourhood_dirty(place_x, place_z); }
 			if (block == BLOCK_FURNACE || block == BLOCK_CHEST) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
@@ -769,6 +792,7 @@ void player_dismount_beside(f32 x, f32 y, f32 z, f32 top)
 void player_teleport(f32 x, f32 feet, f32 z)
 {
 	boats_leave();
+	carts_leave();
 	mobs_leave();
 	player_x = x;
 	player_y = feet + PLAYER_EYE_HEIGHT;
@@ -813,6 +837,7 @@ int hurt_player_raw(f32 amount)
 		amount -= hurt_last;
 		hurt_last = full;
 	}
+	stat_add(STAT_TAKEN, (u32)(amount * 10.0f + 0.5f));
 	if (absorption > 0.0f) {
 		f32 taken = fminf(absorption, amount);
 		absorption -= taken;
@@ -915,6 +940,7 @@ void player_push(f32 vx, f32 vy, f32 vz)
 void player_reset_motion(void)
 {
 	boats_leave();
+	carts_leave();
 	mobs_leave();
 	h_vel_x = h_vel_z = 0.0f;
 	kick_x = kick_z = 0.0f;
@@ -1072,6 +1098,25 @@ static int block_underfoot(void)
 	return block;
 }
 
+/* Entity.isEntityInsideOpaqueBlock: eight points around the eyes, 0.8 of the body wide and a tenth of a block tall. */
+static int player_head_in_block(void)
+{
+	int i;
+	for (i = 0; i < 8; ++i) {
+		f32 x = player_x + ((f32)(i & 1) - 0.5f) * 0.48f;
+		f32 y = player_y + ((f32)((i >> 1) & 1) - 0.5f) * 0.1f;
+		f32 z = player_z + ((f32)((i >> 2) & 1) - 0.5f) * 0.48f;
+		if (block_suffocates(block_at(floor_to_int(x), floor_to_int(y), floor_to_int(z)))) return 1;
+	}
+	return 0;
+}
+
+/* The sneak button held, or switched on with the Toggle setting. */
+static int sneak_wanted(const InputState *in)
+{
+	return sneak_toggle ? sneak_latched : (in->held & IN_CLIMB_DOWN) != 0;
+}
+
 void update_player(const InputState *in)
 {
 	f32 forward = in->forward, strafe = in->strafe, dx, dz, feet, next_y, climb = 0.0f, speed_scale = 1.0f;
@@ -1093,7 +1138,7 @@ void update_player(const InputState *in)
 	if (climbing) {
 		if ((in->held & IN_JUMP) || forward > 0.3f) climb = CLIMB_SPEED;
 		else if (forward < -0.3f) climb = -CLIMB_IDLE_SPEED; /* 1.7.10 slides down a ladder at 0.15 */
-		else climb = (in->held & IN_CLIMB_DOWN) ? 0.0f : -CLIMB_IDLE_SPEED; /* sneaking hangs on */
+		else climb = sneak_wanted(in) ? 0.0f : -CLIMB_IDLE_SPEED; /* sneaking hangs on */
 	}
 	/* Water and lava slow the body, let it swim, and block the ground jump, as in Minecraft. Flying does not swim. */
 	fluid = body_fluid(feet);
@@ -1107,6 +1152,20 @@ void update_player(const InputState *in)
 		lava_hurt_timer -= simulation_ticks_per_frame;
 	} else {
 		lava_hurt_timer = 0.0f;
+	}
+	/* EntityLivingBase.onEntityUpdate: a head inside a full block costs a point, and the ten ticks of hurt immunity pace it. Armour does not help. */
+	{
+		static f32 wall_hurt_timer;
+		if (!spectator_mode && player_head_in_block()) {
+			wall_hurt_timer -= simulation_ticks_per_frame;
+			if (wall_hurt_timer <= 0.0f) {
+				damage_kind = DMG_GENERIC;
+				hurt_player_raw(1.0f);
+				wall_hurt_timer = 10.0f;
+			}
+		} else {
+			wall_hurt_timer = 0.0f;
+		}
 	}
 	/* Entity.onEntityUpdate: standing in fire costs a point a second and sets the player alight, lava sets it alight too, and every second alight costs a point until eight seconds pass or water puts it out. */
 	{
@@ -1132,10 +1191,11 @@ void update_player(const InputState *in)
 		}
 	}
 	/* On a boat, a pig or a horse the body does not move itself: the mount carries it. Sneaking steps off. */
-	if (boats_riding() || mobs_riding()) {
+	if (boats_riding() || mobs_riding() || carts_riding()) {
 		mobs_ride_input(in->forward, in->strafe, (in->held & IN_JUMP) != 0);
 		if (in->pressed & IN_CLIMB_DOWN) {
 			boats_dismount();
+			carts_dismount();
 			mobs_dismount();
 		}
 		if (in->pressed & (IN_CYCLE | IN_CYCLE_BACK)) {
@@ -1148,6 +1208,7 @@ void update_player(const InputState *in)
 		fall_peak = player_y;
 		sprinting = 0;
 		sneaking = 0;
+		sneak_latched = 0;
 		view_sneak_dip = 0.0f;
 		update_view_bob(0.0f);
 		return;
@@ -1165,6 +1226,7 @@ void update_player(const InputState *in)
 		last_jump_frame = video_frames;
 	}
 	if (grounded && !climbing && !swimming && !player_flying && !flight_toggled && (in->pressed & IN_JUMP)) {
+		stat_add(STAT_JUMP, 1);
 		velocity_y = JUMP_IMPULSE + (effect_amp(FX_JUMP) >= 0 ? 0.1f * (f32)(effects[FX_JUMP].amp + 1) : 0.0f);
 		grounded = 0;
 		if (sprinting) {
@@ -1182,7 +1244,10 @@ void update_player(const InputState *in)
 		sprinting = 0;
 		last_forward_tap_frame = 0;
 	}
-	sneaking = (in->held & IN_CLIMB_DOWN) != 0 && !player_flying && !spectator_mode && !swimming;
+	/* In flight the button descends and is always held, so taking off ends a switched-on sneak. */
+	if (player_flying || spectator_mode) sneak_latched = 0;
+	else if (sneak_toggle && !swimming && (in->pressed & IN_CLIMB_DOWN)) sneak_latched = !sneak_latched;
+	sneaking = sneak_wanted(in) && !player_flying && !spectator_mode && !swimming;
 	view_sneak_dip += ((sneaking && !climbing ? 0.08f : 0.0f) - view_sneak_dip) * 0.3f;
 	/* Double-tapping forward starts a sprint that lasts while forward is held. */
 	if (forward > 0.5f && !forward_was_held) {
@@ -1197,6 +1262,11 @@ void update_player(const InputState *in)
 	speed_scale *= effect_speed_scale();
 	if (blocking || eating_ticks() > 0.0f || bow_charge() > 0.0f) speed_scale *= 0.2f;
 	if (sneaking && !climbing) speed_scale *= 0.3f;
+	if (!player_flying && (block_at(floor_to_int(player_x), floor_to_int(feet + 0.2f), floor_to_int(player_z)) == BLOCK_COBWEB || block_at(floor_to_int(player_x), floor_to_int(feet + 1.2f), floor_to_int(player_z)) == BLOCK_COBWEB)) {
+		speed_scale *= 0.25f;
+		if (velocity_y < -0.02f) velocity_y = -0.02f;
+		fall_peak = player_y;
+	}
 	ground_walk = grounded && !swimming && !climbing && !player_flying;
 	if (player_flying || (grounded && !swimming) || climbing) {
 		dx = (sinf(yaw) * forward + cosf(yaw) * strafe) * MOVE_SPEED * speed_scale;

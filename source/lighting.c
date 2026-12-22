@@ -94,7 +94,7 @@ f32 day_phase(void)
 }
 
 /* Brightness follows the sun's height. Below the horizon it stays at DAYLIGHT_NIGHT. */
-static f32 daylight_level(f32 phase)
+f32 daylight_level(f32 phase)
 {
 	f32 elevation = sinf(2.0f * PI * phase);
 	f32 t = (elevation + 0.15f) / 0.3f;
@@ -354,7 +354,7 @@ static u32 light_feeds_inside(const u8 *light, const u8 *block)
 	u32 feeds = 0;
 	int dir;
 	for (dir = 0; dir < 6; ++dir) {
-		const int target = block[stride[dir]], there = light[stride[dir]];
+		const int cell = block[stride[dir]], target = cell < CELL_FIXED ? cell : cell_block(cell), there = light[stride[dir]];
 		if (sky - 1 <= there >> 4 && lamp - 1 <= (there & 15) && !(dir == 1 && sky == 15)) continue; /* already as bright, passable or not */
 		if (!light_passable(target)) continue;
 		if (sky > 1 && light_spread(LIGHT_SKY, sky, dir, target) > there >> 4) feeds |= 1u;
@@ -380,12 +380,12 @@ static void light_resolve_edges(const WorldChunk *chunk, WorldChunk *edges[4])
 /* Clears the chunk's light, then seeds sky columns and emitters. */
 static void light_seed_columns(WorldChunk *chunk)
 {
-	static u8 emission_lut[256];
+	static u8 emission_lut[BLOCK2_FIRST + 512];
 	static int emission_lut_ready;
 	int base_x = chunk->chunk_x * CHUNK_SIZE, base_z = chunk->chunk_z * CHUNK_SIZE;
 	int local_x, local_z, y;
 	if (!emission_lut_ready) {
-		for (y = 0; y < 256; ++y) emission_lut[y] = (u8)block_emission(y);
+		for (y = 0; y < BLOCK2_FIRST + 512; ++y) emission_lut[y] = (u8)block_emission(y);
 		emission_lut_ready = 1;
 	}
 	memset(chunk->light, 0, sizeof(chunk->light));

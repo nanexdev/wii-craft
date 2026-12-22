@@ -4,6 +4,7 @@
 void vertex(f32 x, f32 y, f32 z, GXColor color);
 void setup_color_pipeline(void);
 int load_block_textures(void);
+void init_texture_cache(void); /* once, after GX_Init */
 /* Camera axes and tangents for one frame. */
 typedef struct {
 	f32 fwd[3];
@@ -14,6 +15,8 @@ typedef struct {
 	f32 far; /* depth past which fog hides everything */
 	f32 plane[4][3]; /* inward normals of the right, left, top and bottom planes through the eye */
 	f32 plane_abs[4][3];
+	/* The same four planes, then the eye plane and the far limit, as half spaces: a point p from the eye is inside when half_n . p + half_d >= 0. half_inv is 1 / half_n[1], or 0 for a plane too upright to divide by. */
+	f32 half_n[6][3], half_d[6], half_inv[6];
 } ViewFrustum;
 
 _Static_assert(LAYER_OPAQUE == 0 && LAYER_TINT == 1 && LAYER_TINT_OPAQUE == 2 && MESH_CUBE_LAYERS == 3, "cube layers come first");
@@ -40,7 +43,33 @@ static inline int mesh_list(int layer, int group)
 /* Bit per slice whose list holds anything, by slot and mesh_list. Kept apart from the chunks so that the renderer can skip empty lists without touching them. */
 extern u16 mesh_list_slices[CHUNK_SLOT_COUNT][MESH_LIST_COUNT];
 
+/*
+ * Table behind the display lists of an arena. The arena holds the highest band first and, within a band, the slices in drawing order,
+ * so a band drawn whole is one run and neighbouring bands join into one. Offsets count MESH_UNITs. The first two rows share a cache
+ * line and answer for a whole band.
+ */
+typedef struct {
+	u16 start[CAVE_BANDS]; /* where each band begins */
+	u16 have[CAVE_BANDS]; /* bit per slice that holds anything in the band */
+	u16 at[CAVE_BANDS * CHUNK_SIZE + 1]; /* where each piece begins, by place in the arena */
+	u8 descends; /* 1: slice 15 comes first within a band */
+} ArenaTable;
+
+/* Bit per slice whose geometry is the one in the arena, by slot and mesh_list. A rebuilt slice has its own memory until the arena is joined again. */
+extern u16 mesh_arena_slices[CHUNK_SLOT_COUNT][MESH_LIST_COUNT];
+
+static inline const ArenaTable *mesh_arena_table(const WorldChunk *chunk, int list)
+{
+	return (const ArenaTable *)((const u8 *)chunk->cube_arena[list] + chunk->cube_arena_size[list]);
+}
+
+/* Display list of one band of a slice, wherever it lies. Its size is band_at[band + 1] - band_at[band] units, which must not be 0. */
+#define MESH_BAND_PIECES 1
+const u8 *mesh_band_piece(const WorldChunk *chunk, int list, int slice, int band);
+
 void build_view_frustum(ViewFrustum *frustum);
+/* Bit per cave band of a column of space that may lie in view. World coordinates; pad widens the column on every side. */
+u32 column_bands_in_view(const ViewFrustum *frustum, f32 x0, f32 x1, f32 z0, f32 z1, f32 pad);
 /* Whole-column test. Returns 0 for a chunk out of view, else VIEW_SEEN and a bit for each plane its slices still have to be tested against. */
 #define VIEW_SIDES 0x0Fu
 #define VIEW_DEPTH 0x10u

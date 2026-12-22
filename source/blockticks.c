@@ -230,7 +230,7 @@ static int start_fall(int x, int y, int z)
 		FallingBlock *f = &falling_blocks[i];
 		if (f->active) continue;
 		f->active = 1;
-		f->block = (u8)block;
+		f->block = (BlockId)block;
 		f->data = (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) ? bdata_get(x, y, z) : 0;
 		f->x = x;
 		f->z = z;

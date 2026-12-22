@@ -1,3 +1,8 @@
+#include "progress.h"
+#include "player_view.h"
+#include "trade.h"
+#include "relics.h"
+#include "carts.h"
 #include "achievements.h"
 #include "blockticks.h"
 #include "weather.h"
@@ -10,7 +15,7 @@
 #include "chest.h"
 #include "blockdata.h"
 #include "farming.h"
-#include "devices.h"
+#include "redstone.h"
 #include "fishing.h"
 #include "blast.h"
 #include "arrows.h"
@@ -60,6 +65,7 @@ static void init_video(void)
 	DCInvalidateRange(gx_fifo, sizeof(gx_fifo));
 	GX_Init(gx_fifo, sizeof(gx_fifo));
 	present_init();
+	init_texture_cache();
 	configure_game_viewport();
 	GX_SetDispCopyYScale(GX_GetYScaleFactor(video_mode->efbHeight, video_mode->xfbHeight));
 	GX_SetDispCopyGamma(GX_GM_1_0);
@@ -113,16 +119,22 @@ static void update_behind_death_screen(void)
 {
 	InputState none;
 	memset(&none, 0, sizeof none);
+	sneak_latched = 0; /* a switched-on sneak does not outlive the player */
 	update_player(&none);
 	spawn_settle();
 	boats_update(0.0f, 0.0f, simulation_ticks_per_frame);
+	carts_update(0.0f, simulation_ticks_per_frame);
+	relics_update(simulation_ticks_per_frame);
+	player_view_update(simulation_ticks_per_frame);
+	progress_update(simulation_ticks_per_frame);
+	spawner_update(simulation_ticks_per_frame);
 	effects_update(simulation_ticks_per_frame);
 	chest_lid_update(simulation_ticks_per_frame / 20.0f);
 	tile_update(simulation_ticks_per_frame);
 	farm_update(simulation_ticks_per_frame);
 	blockticks_update(simulation_ticks_per_frame);
 	achievements_update(simulation_ticks_per_frame);
-	device_update(simulation_ticks_per_frame);
+	redstone_update(simulation_ticks_per_frame);
 	weather_update(simulation_ticks_per_frame);
 	player_hurt_tick(simulation_ticks_per_frame);
 	hand_update(simulation_ticks_per_frame);
@@ -149,6 +161,7 @@ static void report_missing_assets(void)
 
 void draw_world_view(void)
 {
+	camera_begin();
 	update_view_matrix();
 	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
 	GX_SetCurrentMtx(GX_PNMTX0);
@@ -163,11 +176,16 @@ void draw_world_view(void)
 	draw_entities();
 	arrows_draw();
 	boats_draw();
+	carts_draw();
+	relics_draw();
+	spawner_draw();
+	player_view_draw();
 	signs_draw();
 	projectiles_draw();
 	fishing_draw();
 	draw_particles();
 	weather_draw();
+	camera_end();
 }
 
 int main(void)
@@ -230,6 +248,12 @@ int main(void)
 		update_player(&input);
 		spawn_settle();
 		boats_update(input.forward, input.strafe, simulation_ticks_per_frame);
+		if (input.pressed & IN_VIEW) view_cycle();
+		carts_update(input.forward, simulation_ticks_per_frame);
+		relics_update(simulation_ticks_per_frame);
+		player_view_update(simulation_ticks_per_frame);
+		progress_update(simulation_ticks_per_frame);
+		spawner_update(simulation_ticks_per_frame);
 		update_view_fov();
 		update_survival(simulation_ticks_per_frame / 20.0f);
 		effects_update(simulation_ticks_per_frame);
@@ -238,7 +262,7 @@ int main(void)
 		farm_update(simulation_ticks_per_frame);
 		blockticks_update(simulation_ticks_per_frame);
 		achievements_update(simulation_ticks_per_frame);
-		device_update(simulation_ticks_per_frame);
+		redstone_update(simulation_ticks_per_frame);
 		weather_update(simulation_ticks_per_frame);
 		player_hurt_tick(simulation_ticks_per_frame);
 		load_chunk_window();
@@ -262,10 +286,26 @@ int main(void)
 				hand_swing();
 			}
 			interact_with_target(input.pressed & ~IN_DESTROY, input.held & ~IN_DESTROY, simulation_ticks_per_frame / 20.0f);
+		} else if (!inventory_open && ((input.pressed | input.held) & IN_DESTROY) && carts_in_view()) {
+			if (input.pressed & IN_DESTROY) {
+				carts_attack_view();
+				hand_swing();
+			}
+			interact_with_target(input.pressed & ~IN_DESTROY, input.held & ~IN_DESTROY, simulation_ticks_per_frame / 20.0f);
+		} else if (!inventory_open && (input.pressed & IN_DESTROY) && relics_in_view()) {
+			relics_attack_view();
+			hand_swing();
+			interact_with_target(input.pressed & ~IN_DESTROY, input.held & ~IN_DESTROY, simulation_ticks_per_frame / 20.0f);
+		} else if (!inventory_open && (input.pressed & IN_PLACE) && relics_use_view()) {
+			hand_swing();
+			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else if (!inventory_open && (input.pressed & IN_PLACE) && mobs_use_view()) {
 			hand_swing();
 			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else if (!inventory_open && (input.pressed & IN_PLACE) && boats_use_view()) {
+			hand_swing();
+			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
+		} else if (!inventory_open && (input.pressed & IN_PLACE) && carts_use_view()) {
 			hand_swing();
 			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else {
@@ -288,8 +328,13 @@ int main(void)
 		render_start = gettime();
 		update_daylight();
 		draw_world_view();
-		if (option_on[OPT_DEBUG_OVERLAY]) draw_debug_overlay();
-		if (!inventory_open && !spectator_mode) draw_first_person_hand();
+		debug_overlay_us = 0;
+		if (option_on[OPT_DEBUG_OVERLAY]) {
+			u64 overlay_start = gettime();
+			draw_debug_overlay();
+			debug_overlay_us = (u32)ticks_to_microsecs(diff_ticks(overlay_start, gettime()));
+		}
+		if (!inventory_open && !spectator_mode && view_mode == VIEW_FIRST) draw_first_person_hand();
 		mark_gpu_pass(GPU_PASS_POST);
 		if (spectator_mode && inventory_open) close_inventory(); /* entering spectator mode closes an open menu */
 		begin_gui();
@@ -305,7 +350,6 @@ int main(void)
 		present_show();
 		flip_done = gettime();
 		present_submit();
-		mark_gpu_pass(GPU_PASS_COPY);
 		frame_end = gettime();
 		update_debug_stats(frame_start, update_start, world_start, render_start, wait_start, gpu_done, flip_done, frame_end);
 	}

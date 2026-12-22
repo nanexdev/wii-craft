@@ -1,3 +1,9 @@
+#include <stddef.h>
+#include "progress.h"
+#include "trade.h"
+#include "relics.h"
+#include "carts.h"
+#include "redstone.h"
 #include "blockticks.h"
 #include "achievements.h"
 #include "weather.h"
@@ -29,7 +35,7 @@
 /* Reads the settings file. A missing or short file keeps the defaults. The brightness byte follows the toggles. */
 void load_options(void)
 {
-	u8 saved[OPT_COUNT + 1 + SOUND_CATEGORY_COUNT];
+	u8 saved[OPT_COUNT + 1 + SOUND_CATEGORY_COUNT + 1]; /* the last byte is the sneak mode */
 	FILE *file = fopen(OPTIONS_FILE, "rb");
 	size_t got;
 	int i;
@@ -42,21 +48,24 @@ void load_options(void)
 		if (b >= BRIGHTNESS_SAVE_MARK && b < BRIGHTNESS_SAVE_MARK + BRIGHTNESS_LEVELS) brightness_level = b - BRIGHTNESS_SAVE_MARK;
 		else if (b < BRIGHTNESS_SAVE_MARK) brightness_level = b ? BRIGHTNESS_LEVELS - 1 : 0; /* any old step above zero was at least today's top */
 	}
-	if (got >= sizeof(saved))
+	if (got >= OPT_COUNT + 1 + SOUND_CATEGORY_COUNT)
 		for (i = 0; i < SOUND_CATEGORY_COUNT; ++i)
 			sound_set_category_volume((SoundCategory)i, saved[OPT_COUNT + 1 + i]);
+	/* 2 and 3 are a choice made since toggling became the default; 0 and 1 are older files, left at the default */
+	if (got >= sizeof(saved) && saved[sizeof(saved) - 1] >= 2) sneak_toggle = saved[sizeof(saved) - 1] == 3;
 	fclose(file);
 }
 
 int save_options(void)
 {
-	u8 saved[OPT_COUNT + 1 + SOUND_CATEGORY_COUNT];
+	u8 saved[OPT_COUNT + 1 + SOUND_CATEGORY_COUNT + 1]; /* the last byte is the sneak mode */
 	FILE *file = fopen(OPTIONS_FILE, "wb");
 	int i, ok;
 	if (!file) return 0;
 	for (i = 0; i < OPT_COUNT; ++i) saved[i] = option_on[i];
 	saved[OPT_COUNT] = BRIGHTNESS_SAVE_MARK + brightness_level;
 	for (i = 0; i < SOUND_CATEGORY_COUNT; ++i) saved[OPT_COUNT + 1 + i] = sound_get_category_volume((SoundCategory)i);
+	saved[sizeof(saved) - 1] = (u8)(2 + sneak_toggle);
 	ok = fwrite(saved, 1, sizeof(saved), file) == sizeof(saved);
 	return fclose(file) == 0 && ok;
 }
@@ -256,7 +265,7 @@ static ItemStack migrate_stack(ItemStack stack)
 	if (loaded_world_version < 9u) stack.wear = 0; /* that byte was padding */
 	if (loaded_world_version < 10u && stack.item >= 239) stack.item = (u16)(stack.item + 9); /* the table, furnaces, chest, farmland, crops and bed took ids */
 	if (loaded_world_version < 11u && stack.item >= 248) stack.item = (u16)(stack.item + 2); /* the two stems */
-	if (stack.item >= ITEM_COUNT) memset(&stack, 0, sizeof stack); /* a damaged file */
+	if (stack.item >= ITEM_COUNT && !is_block_id(stack.item)) memset(&stack, 0, sizeof stack); /* a damaged file */
 	return stack;
 }
 
@@ -305,6 +314,14 @@ static u8 *pending_mobs;
 static u32 pending_mobs_bytes;
 static int pending_mobs_stride;
 static u8 *pending_packs;
+static Progress *pending_progress;
+static Trader *pending_traders;
+static int pending_trader_count;
+static Hanging *pending_hangings;
+static MapData *pending_maps;
+static int pending_hanging_count, pending_map_count;
+static CartRecord *pending_carts;
+static int pending_cart_count;
 static u32 pending_packs_bytes;
 static u8 *pending_signs;
 static u32 pending_signs_bytes;
@@ -375,6 +392,18 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 	pending_absorption = 0.0f;
 	pending_has_weather = 0;
 	pending_boat_count = 0;
+	free(pending_carts);
+	pending_carts = NULL;
+	pending_cart_count = 0;
+	free(pending_hangings);
+	free(pending_maps);
+	free(pending_traders);
+	free(pending_progress);
+	pending_progress = NULL;
+	pending_hangings = NULL;
+	pending_maps = NULL;
+	pending_traders = NULL;
+	pending_hanging_count = pending_map_count = pending_trader_count = 0;
 	pending_pig_count = 0;
 	while (fread(&header, sizeof(header), 1, file) == 1) {
 		if (header.id == SECTION_PLAYER && header.bytes == sizeof(*player)) {
@@ -438,6 +467,30 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			pending_mobs = read_blob(file, header.bytes);
 			pending_mobs_bytes = header.bytes;
 			if (!pending_mobs) return;
+		} else if (header.id == SECTION_STATS && header.bytes == sizeof(Progress)) {
+			free(pending_progress);
+			pending_progress = (Progress *)read_blob(file, header.bytes);
+			if (!pending_progress) return;
+		} else if (header.id == SECTION_TRADERS && header.bytes <= TRADER_MAX * sizeof(Trader) && header.bytes % sizeof(Trader) == 0) {
+			free(pending_traders);
+			pending_traders = (Trader *)read_blob(file, header.bytes);
+			pending_trader_count = (int)(header.bytes / sizeof(Trader));
+			if (!pending_traders) return;
+		} else if (header.id == SECTION_HANGINGS && header.bytes <= HANGING_MAX * sizeof(Hanging) && header.bytes % sizeof(Hanging) == 0) {
+			free(pending_hangings);
+			pending_hangings = (Hanging *)read_blob(file, header.bytes);
+			pending_hanging_count = (int)(header.bytes / sizeof(Hanging));
+			if (!pending_hangings) return;
+		} else if (header.id == SECTION_MAPS && header.bytes <= MAP_MAX * sizeof(MapData) && header.bytes % sizeof(MapData) == 0) {
+			free(pending_maps);
+			pending_maps = (MapData *)read_blob(file, header.bytes);
+			pending_map_count = (int)(header.bytes / sizeof(MapData));
+			if (!pending_maps) return;
+		} else if (header.id == SECTION_CARTS && header.bytes <= CART_MAX * sizeof(CartRecord) && header.bytes % sizeof(CartRecord) == 0) {
+			free(pending_carts);
+			pending_carts = (CartRecord *)read_blob(file, header.bytes);
+			pending_cart_count = (int)(header.bytes / sizeof(CartRecord));
+			if (!pending_carts) return;
 		} else if (header.id == SECTION_PACKS && header.bytes == PACK_MAX * PACK_SLOTS * sizeof(ItemStack)) {
 			free(pending_packs);
 			pending_packs = read_blob(file, header.bytes);
@@ -532,6 +585,39 @@ int save_world(void)
 		int count = boats_pack(boats);
 		if (count) ok = write_section(file, SECTION_BOATS, boats, (u32)count * sizeof boats[0]);
 	}
+	if (ok) ok = write_section(file, SECTION_STATS, &progress, sizeof progress);
+	if (ok) {
+		Trader *records = malloc(TRADER_MAX * sizeof *records);
+		ok = records != NULL;
+		if (ok) {
+			int count = trade_pack(records);
+			if (count) ok = write_section(file, SECTION_TRADERS, records, (u32)count * sizeof records[0]);
+			free(records);
+		}
+	}
+	if (ok) {
+		static Hanging records[HANGING_MAX];
+		int count = hangings_pack(records);
+		if (count) ok = write_section(file, SECTION_HANGINGS, records, (u32)count * sizeof records[0]);
+	}
+	if (ok) {
+		MapData *records = malloc(MAP_MAX * sizeof *records);
+		ok = records != NULL;
+		if (ok) {
+			int count = maps_pack(records);
+			if (count) ok = write_section(file, SECTION_MAPS, records, (u32)count * sizeof records[0]);
+			free(records);
+		}
+	}
+	if (ok) {
+		CartRecord *records = malloc(CART_MAX * sizeof *records);
+		ok = records != NULL;
+		if (ok) {
+			int count = carts_pack(records);
+			if (count) ok = write_section(file, SECTION_CARTS, records, (u32)count * sizeof records[0]);
+			free(records);
+		}
+	}
 	if (ok) {
 		MobRecord *records = malloc((MOB_STASH_MAX + MOB_MAX) * sizeof *records);
 		ok = records != NULL;
@@ -613,12 +699,16 @@ int load_world(u32 seed)
 		if (header.edit_count) {
 			edits = malloc(header.edit_count * sizeof(BlockEdit));
 			ok = edits && fread(edits, sizeof(BlockEdit), header.edit_count, file) == header.edit_count;
+			if (ok && header.version < 14) {
+				u32 n;
+				for (n = 0; n < header.edit_count; ++n) edits[n].block = ((const u8 *)&edits[n])[offsetof(BlockEdit, y) + 1];
+			}
 		}
 		if (ok) {
 			/* a damaged edit would be written outside its chunk or name a block that does not exist */
 			u32 i, kept = 0;
 			for (i = 0; i < header.edit_count; ++i)
-				if (edits[i].y < CHUNK_HEIGHT && edits[i].block < BLOCK_COUNT) edits[kept++] = edits[i];
+				if (edits[i].y < CHUNK_HEIGHT && is_block_id(edits[i].block)) edits[kept++] = edits[i];
 			edit_capacity = header.edit_count;
 			header.edit_count = kept;
 			read_sections(file, &player, &has_player);
@@ -648,6 +738,24 @@ int load_world(u32 seed)
 	absorption = pending_absorption >= 0.0f && pending_absorption <= 20.0f ? pending_absorption : 0.0f;
 	bed_x = pending_bed[1]; bed_y = pending_bed[2]; bed_z = pending_bed[3];
 	boats_unpack((const f32 (*)[4])pending_boats, pending_boat_count);
+	carts_unpack(pending_carts, pending_cart_count);
+	hangings_unpack(pending_hangings, pending_hanging_count);
+	maps_unpack(pending_maps, pending_map_count);
+	trade_unpack(pending_traders, pending_trader_count);
+	if (pending_progress) progress = *pending_progress;
+	spawner_rescan();
+	free(pending_hangings);
+	free(pending_maps);
+	free(pending_traders);
+	free(pending_progress);
+	pending_progress = NULL;
+	pending_hangings = NULL;
+	pending_maps = NULL;
+	pending_traders = NULL;
+	pending_hanging_count = pending_map_count = pending_trader_count = 0;
+	free(pending_carts);
+	pending_carts = NULL;
+	pending_cart_count = 0;
 	{
 		int i;
 		for (i = 0; i < pending_pig_count; ++i) {
@@ -688,6 +796,7 @@ int load_world(u32 seed)
 		}
 	}
 	farm_rescan();
+	redstone_rescan();
 	yaw = isfinite(header.yaw) ? header.yaw : 0.0f;
 	pitch = isfinite(header.pitch) ? header.pitch : 0.0f;
 	selected_block = header.selected_block;

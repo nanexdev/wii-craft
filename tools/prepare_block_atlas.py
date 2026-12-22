@@ -234,11 +234,11 @@ TILE_SOURCES = (
 )
 
 # Grid of TILE_COLUMNS x TILE_ROWS (see source/common.h). Tile n is at column n % columns, row n // columns.
-TILE_COLUMNS = 16
-TILE_ROWS = 16
+TILE_COLUMNS = 32
+TILE_ROWS = 32
 
 # Each cell holds its tile TILE_REPEAT x TILE_REPEAT times (see TILE_REPEAT in source/common.h).
-TILE_REPEAT = 4
+TILE_REPEAT = 2
 TILE_CELL = TILE_SIZE * TILE_REPEAT
 
 
@@ -270,6 +270,21 @@ def main():
 	for name in ("glass.png", "glass_pane_top.png", "trapdoor.png", "door_iron_lower.png", "door_iron_upper.png", "enchanting_table_top.png", "enchanting_table_side.png", "enchanting_table_bottom.png",
 			"brewing_stand_base.png", "brewing_stand.png", "nether_wart_stage_0.png", "nether_wart_stage_1.png", "nether_wart_stage_2.png",
 			"anvil_top_damaged_1.png", "anvil_top_damaged_2.png"):
+		tiles.append(load_tile(texture_dir, name))
+	# Tiles 235 and up, in the order of their numbers in source/common.h.
+	for name in ("glass_white.png", "glass_orange.png", "glass_magenta.png", "glass_light_blue.png", "glass_yellow.png", "glass_lime.png", "glass_pink.png", "glass_gray.png", "glass_silver.png", "glass_cyan.png", "glass_purple.png", "glass_blue.png", "glass_brown.png", "glass_green.png", "glass_red.png", "glass_black.png", "glass_pane_top_white.png", "glass_pane_top_orange.png", "glass_pane_top_magenta.png", "glass_pane_top_light_blue.png", "glass_pane_top_yellow.png", "glass_pane_top_lime.png", "glass_pane_top_pink.png", "glass_pane_top_gray.png", "glass_pane_top_silver.png", "glass_pane_top_cyan.png", "glass_pane_top_purple.png", "glass_pane_top_blue.png", "glass_pane_top_brown.png", "glass_pane_top_green.png", "glass_pane_top_red.png", "glass_pane_top_black.png", "iron_bars.png", "web.png", "sapling_acacia.png", "pumpkin_face_on.png", "double_plant_sunflower_bottom.png", "double_plant_sunflower_top.png", "double_plant_sunflower_front.png", "double_plant_sunflower_back.png", "double_plant_syringa_bottom.png", "double_plant_syringa_top.png", "double_plant_rose_bottom.png", "double_plant_rose_top.png", "double_plant_paeonia_bottom.png", "double_plant_paeonia_top.png", "cake_top.png", "cake_side.png", "cake_inner.png", "cake_bottom.png", "cauldron_top.png", "cauldron_side.png", "cauldron_bottom.png", "cauldron_inner.png", "flower_pot.png", "cocoa_stage_0.png", "cocoa_stage_1.png", "cocoa_stage_2.png", "cauldron_water.png", "ender_top.png", "ender_side.png", "ender_front.png", "ender_back.png", "ender_bottom.png", "ender_inner.png", "ender_lid_inner.png", "ender_latch.png"):
+		tiles.append(load_tile(texture_dir, name))
+	# Tiles 302 and up: redstone.
+	for name in ("redstone_dust_cross.png", "redstone_torch_on.png", "redstone_torch_off.png", "lever.png", "repeater_off_rot0.png", "repeater_off_rot1.png", "repeater_off_rot2.png", "repeater_off_rot3.png", "repeater_on_rot0.png", "repeater_on_rot1.png", "repeater_on_rot2.png", "repeater_on_rot3.png", "comparator_off_rot0.png", "comparator_off_rot1.png", "comparator_off_rot2.png", "comparator_off_rot3.png", "comparator_on_rot0.png", "comparator_on_rot1.png", "comparator_on_rot2.png", "comparator_on_rot3.png", "piston_top_normal.png", "piston_top_sticky.png", "piston_bottom.png", "piston_inner.png", "piston_side_rot0.png", "piston_side_rot1.png", "piston_side_rot2.png", "piston_side_rot3.png", "dispenser_front_horizontal.png", "dispenser_front_vertical.png", "dropper_front_horizontal.png", "dropper_front_vertical.png", "hopper_outside.png", "hopper_top.png", "hopper_inside.png", "daylight_detector_top.png", "daylight_detector_side.png", "trip_wire.png", "trip_wire_source.png"):
+		tiles.append(load_tile(texture_dir, name))
+	# Tiles 341 and up: redstone wire, tinted here for four strengths.
+	for name in ("dust_cross_0.png", "dust_cross_1.png", "dust_cross_2.png", "dust_cross_3.png", "dust_line_0_h.png", "dust_line_0_v.png", "dust_line_1_h.png", "dust_line_1_v.png", "dust_line_2_h.png", "dust_line_2_v.png", "dust_line_3_h.png", "dust_line_3_v.png"):
+		tiles.append(load_tile(texture_dir, name))
+	# Tiles 353 and up: rails.
+	for name in ("rail_normal_rot0.png", "rail_normal_rot1.png", "rail_curve_rot0.png", "rail_curve_rot1.png", "rail_curve_rot2.png", "rail_curve_rot3.png", "rail_golden_rot0.png", "rail_golden_rot1.png", "rail_golden_powered_rot0.png", "rail_golden_powered_rot1.png", "rail_detector_rot0.png", "rail_detector_rot1.png", "rail_detector_powered_rot0.png", "rail_detector_powered_rot1.png", "rail_activator_rot0.png", "rail_activator_rot1.png", "rail_activator_powered_rot0.png", "rail_activator_powered_rot1.png"):
+		tiles.append(load_tile(texture_dir, name))
+	# Tiles 371 and up: mob heads, six faces each.
+	for name in ("skull_creeper_0.png", "skull_creeper_1.png", "skull_creeper_2.png", "skull_creeper_3.png", "skull_creeper_4.png", "skull_creeper_5.png", "skull_skeleton_0.png", "skull_skeleton_1.png", "skull_skeleton_2.png", "skull_skeleton_3.png", "skull_skeleton_4.png", "skull_skeleton_5.png", "skull_steve_0.png", "skull_steve_1.png", "skull_steve_2.png", "skull_steve_3.png", "skull_steve_4.png", "skull_steve_5.png", "skull_wither_0.png", "skull_wither_1.png", "skull_wither_2.png", "skull_wither_3.png", "skull_wither_4.png", "skull_wither_5.png", "skull_zombie_0.png", "skull_zombie_1.png", "skull_zombie_2.png", "skull_zombie_3.png", "skull_zombie_4.png", "skull_zombie_5.png"):
 		tiles.append(load_tile(texture_dir, name))
 	if len(tiles) > TILE_COLUMNS * TILE_ROWS:
 		raise SystemExit(f"{len(tiles)} tiles do not fit a {TILE_COLUMNS}x{TILE_ROWS} grid")

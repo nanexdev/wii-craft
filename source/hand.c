@@ -522,3 +522,5 @@ void draw_first_person_hand(void)
 	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 }
+
+f32 hand_swing_amount(void) { return swing_active ? swing_progress : 0.0f; }

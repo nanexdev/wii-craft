@@ -21,11 +21,12 @@ static inline s32 jrand_next(JavaRandom *rand, int bits)
 
 s32 jrand_next_int(JavaRandom *rand, s32 bound);
 
-/* Advances the generator exactly as nextInt(5) does when the result is not needed. Only draws that nextInt(5) would reject repeat. */
-static inline void jrand_skip_int5(JavaRandom *rand)
+/* Advances a seed exactly as nextInt(5) does when the result is not needed. Only draws that nextInt(5) would reject repeat. */
+static inline u64 jrand_seed_skip_int5(u64 seed)
 {
-	while (jrand_next(rand, 31) >= 2147483645) {
-	}
+	do seed = (seed * JRAND_MULT + JRAND_ADD) & JRAND_MASK;
+	while (seed >= 2147483645ULL << 17);
+	return seed;
 }
 f64 jrand_next_double(JavaRandom *rand);
 

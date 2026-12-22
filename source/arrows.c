@@ -132,6 +132,17 @@ void arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f32 
 	sound_play_bow(1.0f / (arrow_rand() * 0.4f + 0.8f));
 }
 
+void arrow_shoot_block(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
+{
+	Arrow *a = arrow_alloc();
+	a->shooter = -1;
+	a->pickup = ARROW_PICKUP_ANY;
+	a->x = x; a->y = y; a->z = z;
+	a->damage = 2.0f;
+	arrow_set_heading(a, dx, dy, dz, 1.1f, 6.0f);
+	sound_play_bow(1.2f);
+}
+
 /* Player shot, from the eye. power is the bow charge 0.1 to 1, the arrow gets 2 * power times 1.5. */
 static void arrow_shoot_player(f32 power, int creative_pickup)
 {

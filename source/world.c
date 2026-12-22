@@ -248,7 +248,7 @@ void reset_block_edits(void)
 
 /* Stores a block change for this world cell, replacing any earlier change to the same cell. Returns 0 if the edit list is full or out of memory,
  * in which case the change must not be applied, so the saved world and the loaded world stay the same. */
-int record_block_edit(int x, int y, int z, u8 block)
+int record_block_edit(int x, int y, int z, BlockId block)
 {
 	BlockEdit *edit;
 	BlockEdit *grown;
@@ -291,7 +291,29 @@ int record_block_edit(int x, int y, int z, u8 block)
 	return 1;
 }
 
-u8 block_at(int world_x, int y, int world_z)
+BlockId chunk_block_high(const WorldChunk *chunk, int local_x, int y, int local_z, int cell)
+{
+	const BlockId *section;
+	if (cell != CELL_EXT) return (BlockId)cell_block(cell);
+	section = chunk->ext[y >> 4];
+	return section ? section[(local_x << 8) | ((y & 15) << 4) | local_z] : BLOCK_AIR;
+}
+
+void chunk_set_block_high(WorldChunk *chunk, int local_x, int y, int local_z, BlockId block)
+{
+	const BlockDef *def = block_def(block);
+	BlockId **section = &chunk->ext[y >> 4];
+	if (def->cell) {
+		chunk->blocks[local_x][y][local_z] = def->cell;
+		return;
+	}
+	if (!*section) *section = calloc(16 * 16 * 16, sizeof(BlockId));
+	if (!*section) { chunk->blocks[local_x][y][local_z] = BLOCK_AIR; return; }
+	(*section)[(local_x << 8) | ((y & 15) << 4) | local_z] = block;
+	chunk->blocks[local_x][y][local_z] = CELL_EXT;
+}
+
+BlockId block_at(int world_x, int y, int world_z)
 {
 	int chunk_x, chunk_z, local_x, local_z;
 	WorldChunk *chunk;

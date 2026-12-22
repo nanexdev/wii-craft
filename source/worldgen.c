@@ -649,7 +649,7 @@ static void place_water_bed(WorldChunk *chunk, u8 block, u8 other, int size, int
 				if (dx * dx + dz * dz > radius * radius || lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) continue;
 				for (dy = -reach; dy <= reach; ++dy) {
 					int ly = surface + dy;
-					u8 cur = chunk_block(chunk, lx, ly, lz);
+					BlockId cur = chunk_block(chunk, lx, ly, lz);
 					if (cur == BLOCK_DIRT || cur == other) chunk_set_block(chunk, lx, ly, lz, block);
 				}
 			}
@@ -705,7 +705,7 @@ static void init_tree_flags(void)
 static int tree_flag(int block)
 {
 	if (!tree_flags_ready) init_tree_flags();
-	return tree_flags[block & 255];
+	return (unsigned)block < 256 ? tree_flags[block] : 0;
 }
 
 static int tree_is_leaf(int block) { return (tree_flag(block) & TREE_FLAG_LEAF) != 0; }
@@ -805,7 +805,7 @@ static void tree_write(int x, int y, int z, int block, int mode)
 		cell->stamp = tree_stamp;
 		tree_touch[tree_touch_count++] = (u32)index;
 	}
-	cell->block = (u8)block;
+	cell->block = (BlockId)block;
 	cell->mode = (u8)mode;
 }
 
@@ -860,7 +860,7 @@ static int tree_column_top(const WorldChunk *owner, int x, int z)
 /* Set while a sapling grows in a world already in play: the checks then read live blocks, not the generation snapshot. */
 static int tree_growing;
 
-static int tree_is_sapling(int block) { return block >= BLOCK_OAK_SAPLING && block <= BLOCK_DARK_OAK_SAPLING; }
+static int tree_is_sapling(int block) { return (block >= BLOCK_OAK_SAPLING && block <= BLOCK_DARK_OAK_SAPLING) || block == BLOCK_ACACIA_SAPLING; }
 
 static int tree_live(const WorldChunk *owner, int x, int y, int z);
 
@@ -1102,6 +1102,10 @@ static void tree_generic(WorldChunk *chunk, JavaRandom *rng, int x, int y, int z
 		}
 	}
 	if (vines) tree_canopy_vines(chunk, rng, x, top, z);
+	/* WorldGenTrees: one jungle tree in five carries cocoa under its crown. The pods sit east of the trunk, the side whose data is 0, and draw on a hash so the trees stay as they were. */
+	if (vines && wood == BLOCK_JUNGLE_LOG && h > 5 && hash3(x, y, z, 781) % 5 == 0)
+		for (i = 0; i < 2; ++i)
+			if (hash3(x, y + i, z, 782) % 3 != 0) tree_try_put(chunk, x + 1, y + h - 5 + i, z, BLOCK_COCOA);
 }
 
 /* WorldGenSwamp: a 5 to 8 block trunk under a 7 wide canopy on the top four layers, with hanging vines. */
@@ -1630,6 +1634,7 @@ int grow_sapling(int x, int y, int z)
 	case BLOCK_OAK_SAPLING: kind = TREE_OAK; break;
 	case BLOCK_SPRUCE_SAPLING: kind = TREE_TAIGA_TALL; break;
 	case BLOCK_BIRCH_SAPLING: kind = TREE_BIRCH; break;
+	case BLOCK_ACACIA_SAPLING: kind = TREE_ACACIA; break;
 	case BLOCK_JUNGLE_SAPLING: kind = TREE_JUNGLE; break;
 	case BLOCK_DARK_OAK_SAPLING: {
 		int dx, dz, found = 0;
@@ -1670,7 +1675,7 @@ int grow_sapling(int x, int y, int z)
 		if (mode == TREE_MODE_TRY && !tree_is_air_or_leaf(live) && !tree_is_plant(live) && !tree_is_sapling(live)) continue;
 		if (mode == TREE_MODE_AIR && live != BLOCK_AIR) continue;
 		if (live != block) {
-			set_block(cx, cy, cz, (u8)block);
+			set_block(cx, cy, cz, (BlockId)block);
 			if (block != BLOCK_DIRT) grown = 1;
 		}
 	}
@@ -1869,7 +1874,7 @@ static void place_column(WorldChunk *chunk, int local_x, int y, int local_z, int
 {
 	int i;
 	for (i = 0; i < height && y + i < CHUNK_HEIGHT; ++i)
-		if (chunk_block(chunk, local_x, y + i, local_z) == BLOCK_AIR) chunk_set_block(chunk, local_x, y + i, local_z, (u8)block);
+		if (chunk_block(chunk, local_x, y + i, local_z) == BLOCK_AIR) chunk_set_block(chunk, local_x, y + i, local_z, (BlockId)block);
 }
 
 /* Pumpkin patches: each 8x8 cell may hold one plus-shaped patch centred inside it, so patches never cross cells. */
@@ -2100,6 +2105,29 @@ static void place_lava_lake_source(WorldChunk *owner, int index)
 	place_lake(owner, source, &rand, BLOCK_LAVA_SOURCE, x, vanilla_y - VANILLA_Y_OFFSET, z);
 }
 
+/* The two block high plants of a column, from the biome decorators of 1.7.10: sunflowers and tall grass on open ground, and in forests a patch or two of one kind of tall flower in a chunk. */
+static int tall_plant_at(int biome, int chunk_x, int chunk_z, int local_x, int local_z, int world_x, int world_z)
+{
+	u32 roll = hash3(world_x, 0, world_z, 783) & 255u;
+	int patches, i;
+	switch (biome) {
+	case BIOME_SUNFLOWER_PLAINS: return roll < 40 ? BLOCK_SUNFLOWER : roll < 60 ? BLOCK_DOUBLE_TALLGRASS : BLOCK_AIR;
+	case BIOME_PLAINS: return roll < 6 ? BLOCK_DOUBLE_TALLGRASS : BLOCK_AIR;
+	case BIOME_SAVANNA: case BIOME_SAVANNA_PLATEAU: return roll < 45 ? BLOCK_DOUBLE_TALLGRASS : BLOCK_AIR;
+	case BIOME_MEGA_TAIGA: case BIOME_MEGA_TAIGA_HILLS: return roll < 45 ? BLOCK_LARGE_FERN : BLOCK_AIR;
+	case BIOME_FOREST: case BIOME_FOREST_HILLS: case BIOME_FLOWER_FOREST: break;
+	default: return BLOCK_AIR;
+	}
+	/* BiomeGenForest: nextInt(5) - 3 patches, two more in the flower forest */
+	patches = (int)(hash3(chunk_x, 1, chunk_z, 784) % 5u) - 3 + (biome == BIOME_FLOWER_FOREST ? 2 : 0);
+	for (i = 0; i < patches; ++i) {
+		u32 r = hash3(chunk_x, 2 + i, chunk_z, 785);
+		int dx = local_x - (int)(r & 15u), dz = local_z - (int)((r >> 4) & 15u);
+		if (dx * dx + dz * dz <= 36 && roll < 56) return ((r >> 8) % 3u) == 0 ? BLOCK_LILAC : ((r >> 8) % 3u) == 1 ? BLOCK_ROSE_BUSH : BLOCK_PEONY;
+	}
+	return BLOCK_AIR;
+}
+
 /* Surface decorations, at most one per column. Cacti on sand, plants and gourds on land. Cane is placed by place_reed_step. One local x column per decorate step. */
 static void place_plant_row(WorldChunk *chunk, const u8 biomes[CHUNK_SIZE][CHUNK_SIZE], const int tops[CHUNK_SIZE][CHUNK_SIZE], const int heights[RING_SIDE][RING_SIDE], int local_x)
 {
@@ -2121,6 +2149,14 @@ static void place_plant_row(WorldChunk *chunk, const u8 biomes[CHUNK_SIZE][CHUNK
 		if (y >= CHUNK_HEIGHT - 4) continue;
 		if (chunk_block(chunk, local_x, y, local_z) != BLOCK_AIR) continue;
 		ground = chunk_block(chunk, local_x, top, local_z);
+		if (ground == BLOCK_GRASS && chunk_block(chunk, local_x, y + 1, local_z) == BLOCK_AIR) {
+			int tall = tall_plant_at(biomes[local_x][local_z], chunk->chunk_x, chunk->chunk_z, local_x, local_z, world_x, world_z);
+			if (tall != BLOCK_AIR) {
+				chunk_set_block(chunk, local_x, y, local_z, (BlockId)tall);
+				chunk_set_block(chunk, local_x, y + 1, local_z, (BlockId)(tall + 1));
+				continue;
+			}
+		}
 		if (ground == BLOCK_SNOWY_GRASS && roll >= rule->tall_grass + rule->fern) {
 			/* snowy grass gets a partial snow layer on top, as in 1.7.10 (not a full snow block) */
 			chunk_set_block(chunk, local_x, y, local_z, (u8)BLOCK_SNOW_LAYER);

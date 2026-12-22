@@ -132,7 +132,12 @@ static void world_hash(const char *tag)
 							u32 start = m->band_start[band], size = m->list ? m->band_size[band] : 0;
 #endif
 							lists[layer] = fnv(lists[layer], &size, 4);
+#ifdef MESH_BAND_PIECES
+							(void)start;
+							if (size) lists[layer] = fnv(lists[layer], mesh_band_piece(chunk, mesh_list(layer, group), slice, band), size);
+#else
 							if (size) lists[layer] = fnv(lists[layer], (u8 *)m->list + start, size);
+#endif
 						}
 					}
 		}

@@ -1,3 +1,5 @@
+#include "progress.h"
+#include "redstone.h"
 #include "achievements.h"
 #include "keyboard.h"
 #include "names.h"
@@ -152,6 +154,79 @@ static void anvil_take(ItemStack *into)
 	work_refresh();
 }
 
+static Trader *trader;
+static int offer_at;
+
+static int pays(const ItemStack *given, const ItemStack *asked)
+{
+	return !asked->count ? !given->count : given->count && given->item == asked->item && given->count >= asked->count;
+}
+
+/* InventoryMerchant.resetRecipeAndSlots: the offer shown is tried, and from the first any offer the payment meets; the payment may sit in either place */
+static int trade_match(int *swapped)
+{
+	int i, k;
+	if (!trader) return -1;
+	for (i = offer_at; i < trader->count; ++i) {
+		const Offer *o = &trader->offers[i];
+		for (k = 0; k < 2; ++k)
+			if (o->uses < o->limit && pays(&work[k], &o->buy) && pays(&work[k ^ 1], &o->extra)) {
+				*swapped = k;
+				return i;
+			}
+		if (offer_at) break;
+	}
+	return -1;
+}
+
+static void trade_refresh(void)
+{
+	int swapped, i = trade_match(&swapped);
+	if (i < 0) clear_stack(&work[2]);
+	else work[2] = trader->offers[i].sell;
+}
+
+/* One trade: the payment goes and the offer counts a use. */
+static void trade_take(ItemStack *out)
+{
+	int swapped, i = trade_match(&swapped), k;
+	clear_stack(out);
+	if (i < 0) return;
+	*out = trader->offers[i].sell;
+	for (k = 0; k < 2; ++k) {
+		ItemStack *given = &work[k ^ swapped];
+		int cost = k ? trader->offers[i].extra.count : trader->offers[i].buy.count;
+		if (!cost) continue;
+		given->count = (u8)(given->count - cost);
+		if (!given->count) clear_stack(given);
+	}
+	trader_used(trader, i);
+	trade_refresh();
+}
+
+void container_open_trade(int id, int profession)
+{
+	trader = trader_open(id, profession);
+	if (!trader) return;
+	offer_at = 0;
+	container_open(UI_TRADE, NULL);
+}
+
+const Offer *container_offer(int *index, int *count, int *spent)
+{
+	if (container_kind != UI_TRADE || !trader || offer_at >= trader->count) return NULL;
+	*index = offer_at;
+	*count = trader->count;
+	*spent = trader->offers[offer_at].uses >= trader->offers[offer_at].limit;
+	return &trader->offers[offer_at];
+}
+
+const char *container_trade_title(void)
+{
+	static const char *const names[5] = { "Farmer", "Librarian", "Priest", "Blacksmith", "Butcher" };
+	return trader ? names[trader->profession] : "";
+}
+
 static void craft_refresh(void)
 {
 	if (!craft_w || !recipe_find(craft_grid, craft_w, craft_w, &craft_out)) clear_stack(&craft_out);
@@ -193,6 +268,13 @@ static void build_layout(void)
 		for (r = 0; r < 3; ++r)
 			for (c = 0; c < 9; ++c) add_slot(&ui_tile->slots[r * 9 + c], 8 + c * 18, 18 + r * 18, UT_NORMAL, 0, A_STORE);
 		add_inventory(85);
+	} else if (container_kind == UI_DISPENSER) {
+		for (r = 0; r < 3; ++r)
+			for (c = 0; c < 3; ++c) add_slot(&ui_tile->slots[r * 3 + c], 62 + c * 18, 17 + r * 18, UT_NORMAL, 0, A_STORE);
+		add_inventory(84);
+	} else if (container_kind == UI_HOPPER) {
+		for (c = 0; c < 5; ++c) add_slot(&ui_tile->slots[c], 44 + c * 18, 20, UT_NORMAL, 0, A_STORE);
+		add_inventory(51);
 	} else if (container_kind == UI_ENCHANT) {
 		add_slot(&work[0], 25, 47, UT_ENCHANT, 0, A_STORE);
 		/* the three offers are places for the cursor, not slots */
@@ -208,6 +290,15 @@ static void build_layout(void)
 		for (c = 0; c < 3; ++c) add_slot(&ui_tile->slots[c], 56 + c * 23, c == 1 ? 53 : 46, UT_BOTTLE, 0, A_STORE);
 		add_slot(&ui_tile->slots[BREW_INGREDIENT], 79, 17, UT_INGREDIENT, 0, A_STORE);
 		add_inventory(84);
+	} else if (container_kind == UI_TRADE) {
+		add_slot(&work[0], 36, 53, UT_NORMAL, 0, A_STORE);
+		add_slot(&work[1], 62, 53, UT_NORMAL, 0, A_STORE);
+		add_slot(&work[2], 120, 53, UT_OUT_TRADE, 0, A_OUT);
+		/* the arrows that turn through the offers */
+		add_slot(&no_stack, 16, 24, UT_ARROW, 0, A_OUT);
+		add_slot(&no_stack, 146, 24, UT_ARROW, 1, A_OUT);
+		add_inventory(84);
+		trade_refresh();
 	} else if (container_kind == UI_HORSE) {
 		add_slot(&work[0], 8, 18, UT_SADDLE, 0, A_STORE);
 		if (mobs_horse_type(horse_index) == HORSE_HORSE) add_slot(&work[1], 8, 36, UT_HORSE_ARMOR, 0, A_STORE);
@@ -316,6 +407,8 @@ void container_close(void)
 		if (ui_tile) chest_lid_set(ui_tile->x, ui_tile->y, ui_tile->z, 0);
 	}
 	if (container_kind == UI_SIGN) sign_edit_close();
+	/* a comparator reads what was put in or taken out */
+	if (ui_tile) redstone_notify(ui_tile->x, ui_tile->y, ui_tile->z);
 	container_kind = UI_NONE;
 	ui_tile = NULL;
 }
@@ -323,7 +416,7 @@ void container_close(void)
 static int accepts(const UiSlot *s, int item)
 {
 	switch (s->type) {
-	case UT_OUT_CRAFT: case UT_OUT_FURNACE: case UT_OUT_ANVIL: case UT_OPTION: case UT_NAME: return 0;
+	case UT_OUT_CRAFT: case UT_OUT_FURNACE: case UT_OUT_ANVIL: case UT_OPTION: case UT_NAME: case UT_OUT_TRADE: case UT_ARROW: return 0;
 	case UT_BOTTLE: return item == ITEM_POTION || item == ITEM_SPLASH_POTION || item == ITEM_GLASS_BOTTLE;
 	case UT_INGREDIENT: return brew_ingredient(item);
 	case UT_SADDLE: return item == ITEM_SADDLE;
@@ -368,6 +461,7 @@ static void take_craft(void)
 		return;
 	}
 	achievement_crafted(craft_out.item);
+	stat_item(craft_out.item, BY_CRAFTED, craft_out.count);
 	recipe_take(craft_grid, craft_w * craft_w);
 	craft_refresh();
 }
@@ -383,6 +477,22 @@ static void slot_click(int index, int button)
 	if (s->type == UT_OPTION) {
 		enchant_choose(s->arg);
 		work_refresh();
+		return;
+	}
+	if (s->type == UT_ARROW) {
+		int next = offer_at + (s->arg ? 1 : -1);
+		if (trader && next >= 0 && next < trader->count) offer_at = next;
+		trade_refresh();
+		return;
+	}
+	if (s->type == UT_OUT_TRADE) {
+		ItemStack made;
+		if (!work[2].count) return;
+		if (held_stack.count && !(can_merge(&held_stack, &work[2]) && held_stack.count + work[2].count <= item_stack_max(held_stack.item))) return;
+		trade_take(&made);
+		if (!held_stack.count) held_stack = made;
+		else held_stack.count = (u8)(held_stack.count + made.count);
+		selected_block = hand_block();
 		return;
 	}
 	if (s->type == UT_NAME) {
@@ -434,6 +544,7 @@ static void slot_click(int index, int button)
 	}
 	if (!held_stack.count) clear_stack(&held_stack);
 	if (s->type == UT_GRID) craft_refresh();
+	if (container_kind == UI_TRADE) trade_refresh();
 	work_refresh();
 	selected_block = hand_block();
 }
@@ -482,6 +593,16 @@ static void quick_move(int index)
 	ItemStack *st = s->stack;
 	unsigned inv = (1u << A_MAIN) | (1u << A_HOTBAR);
 	if (!st->count) return;
+	if (s->type == UT_OUT_TRADE) {
+		int guard = 64;
+		while (work[2].count && guard-- && room_for(work[2].item, work[2].count)) {
+			ItemStack made;
+			trade_take(&made);
+			move_stack(&made, inv);
+		}
+		selected_block = hand_block();
+		return;
+	}
 	if (s->type == UT_OUT_ANVIL) {
 		if (anvil_can_take() && room_for(st->item, 1)) {
 			ItemStack made;
@@ -498,6 +619,7 @@ static void quick_move(int index)
 		while (craft_out.count && guard-- && room_for(craft_out.item, craft_out.count)) {
 			ItemStack made = craft_out;
 			achievement_crafted(craft_out.item);
+			stat_item(made.item, BY_CRAFTED, made.count);
 			move_stack(&made, inv);
 			recipe_take(craft_grid, craft_w * craft_w);
 			craft_refresh();
@@ -506,7 +628,7 @@ static void quick_move(int index)
 	}
 	if (s->area == A_MAIN || s->area == A_HOTBAR) {
 		if (!is_block_item(st->item) && item_def(st->item)->armor_slot) move_stack(st, 1u << A_ARMOR);
-		if (st->count && (container_kind == UI_FURNACE || container_kind == UI_CHEST || container_kind == UI_ANVIL || container_kind == UI_BREWING || container_kind == UI_HORSE ||
+		if (st->count && (container_kind == UI_FURNACE || container_kind == UI_CHEST || container_kind == UI_ANVIL || container_kind == UI_BREWING || container_kind == UI_HORSE || container_kind == UI_TRADE || container_kind == UI_DISPENSER || container_kind == UI_HOPPER ||
 			(container_kind == UI_ENCHANT && ench_table_level(st->item, 2, 0)))) move_stack(st, 1u << A_STORE);
 		if (st->count) move_stack(st, s->area == A_MAIN ? 1u << A_HOTBAR : 1u << A_MAIN);
 	} else {
@@ -517,6 +639,7 @@ static void quick_move(int index)
 		if (s->type == UT_OUT_FURNACE) furnace_xp(before - st->count, before);
 		if (s->type == UT_GRID) craft_refresh();
 	}
+	if (container_kind == UI_TRADE) trade_refresh();
 	work_refresh();
 	selected_block = hand_block();
 }
@@ -559,11 +682,12 @@ static void drop_from_screen(void)
 		clear_stack(&held_stack);
 		return;
 	}
-	if (s->type == UT_OUT_CRAFT || s->type == UT_OUT_ANVIL || !s->stack->count) return;
+	if (s->type == UT_OUT_CRAFT || s->type == UT_OUT_ANVIL || s->type == UT_OUT_TRADE || !s->stack->count) return;
 	if (s->type == UT_OUT_FURNACE) furnace_xp(s->stack->count, s->stack->count);
 	drop_stack(s->stack);
 	clear_stack(s->stack);
 	if (s->type == UT_GRID) craft_refresh();
+	if (container_kind == UI_TRADE) trade_refresh();
 	work_refresh();
 	selected_block = hand_block();
 }

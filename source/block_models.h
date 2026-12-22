@@ -173,3 +173,110 @@ static const ModelBox brewing_model[4] = {
 	MODEL_BOX(2, 0, 1, 8, 2, 7, BREWING_BASE_TILE),
 	MODEL_BOX(2, 0, 9, 8, 2, 15, BREWING_BASE_TILE),
 };
+
+/* Blocks of block2_list.h. */
+SLAB_MODELS(stone_brick, STONEBRICK_TILE, STONEBRICK_TILE, STONEBRICK_TILE)
+SLAB_MODELS(nether_brick, NETHER_BRICK_TILE, NETHER_BRICK_TILE, NETHER_BRICK_TILE)
+SLAB_MODELS(quartz, QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_TOP_TILE)
+STAIR_MODELS(spruce, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE)
+STAIR_MODELS(birch, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE)
+STAIR_MODELS(jungle, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE)
+STAIR_MODELS(acacia, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE)
+STAIR_MODELS(dark_oak, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE)
+STAIR_MODELS(stone_brick, STONEBRICK_TILE, STONEBRICK_TILE, STONEBRICK_TILE)
+STAIR_MODELS(nether_brick, NETHER_BRICK_TILE, NETHER_BRICK_TILE, NETHER_BRICK_TILE)
+STAIR_MODELS(quartz, QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_TOP_TILE)
+
+static const ModelBox nether_fence_post_model[1] = { MODEL_BOX(6, 0, 6, 10, 16, 10, NETHER_BRICK_TILE) };
+/* Walls, iron bars and panes take their arms from the code, see model_boxes. */
+static const ModelBox cobble_wall_model[1] = { MODEL_BOX(4, 0, 4, 12, 16, 12, COBBLESTONE_TILE) };
+static const ModelBox mossy_wall_model[1] = { MODEL_BOX(4, 0, 4, 12, 16, 12, MOSSY_COBBLESTONE_TILE) };
+static const ModelBox iron_bars_model[1] = { MODEL_BOX(7, 0, 7, 9, 16, 9, IRON_BARS_TILE) };
+static const ModelBox cake_model[1] = { MODEL_BOX3(1, 0, 1, 15, 8, 15, CAKE_TOP_TILE, CAKE_SIDE_TILE, CAKE_BOTTOM_TILE) };
+/* BlockCauldron: four walls, the floor and four feet; the water is added by its level. */
+static const ModelBox cauldron_model[9] = {
+	MODEL_BOX3(0, 3, 0, 2, 16, 16, CAULDRON_TOP_TILE, CAULDRON_SIDE_TILE, CAULDRON_INNER_TILE),
+	MODEL_BOX3(14, 3, 0, 16, 16, 16, CAULDRON_TOP_TILE, CAULDRON_SIDE_TILE, CAULDRON_INNER_TILE),
+	MODEL_BOX3(2, 3, 0, 14, 16, 2, CAULDRON_TOP_TILE, CAULDRON_SIDE_TILE, CAULDRON_INNER_TILE),
+	MODEL_BOX3(2, 3, 14, 14, 16, 16, CAULDRON_TOP_TILE, CAULDRON_SIDE_TILE, CAULDRON_INNER_TILE),
+	MODEL_BOX3(2, 3, 2, 14, 4, 14, CAULDRON_INNER_TILE, CAULDRON_SIDE_TILE, CAULDRON_BOTTOM_TILE),
+	MODEL_BOX(0, 0, 0, 4, 3, 4, CAULDRON_SIDE_TILE), MODEL_BOX(12, 0, 0, 16, 3, 4, CAULDRON_SIDE_TILE),
+	MODEL_BOX(0, 0, 12, 4, 3, 16, CAULDRON_SIDE_TILE), MODEL_BOX(12, 0, 12, 16, 3, 16, CAULDRON_SIDE_TILE),
+};
+static const ModelBox flower_pot_model[1] = { MODEL_BOX3(5, 0, 5, 11, 6, 11, FLOWER_POT_TILE, FLOWER_POT_TILE, FLOWER_POT_TILE) };
+static const ModelBox cocoa_model[1] = { MODEL_BOX(6, 7, 1, 10, 12, 5, COCOA_TILE) };
+static const ModelBox jack_model[1] = {
+	{ {0, 0, 0}, {16, 16, 16}, {PUMPKIN_TOP_TILE, PUMPKIN_SIDE_TILE, PUMPKIN_TOP_TILE}, 0, 0, 1u << 2, JACK_FRONT_TILE },
+};
+static const ModelBox ender_chest_model[2] = {
+	{ {1, 0, 1}, {15, 14, 15}, {ENDER_CHEST_TILE, ENDER_CHEST_TILE + 1, ENDER_CHEST_TILE + 4}, (1u << 3) | (1u << 5), 0, 1u << 2, ENDER_CHEST_TILE + 2 },
+	{ {7, 7, 15}, {9, 11, 16}, {ENDER_CHEST_TILE + 7, ENDER_CHEST_TILE + 7, ENDER_CHEST_TILE + 7}, (1u << 3) | (1u << 5) },
+};
+static const ModelBox white_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 0) };
+static const ModelBox white_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 0, STAINED_GLASS_TILE + 0, STAINED_PANE_TOP_TILE + 0) };
+static const ModelBox white_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_WHITE_TILE) };
+static const ModelBox orange_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 1) };
+static const ModelBox orange_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 1, STAINED_GLASS_TILE + 1, STAINED_PANE_TOP_TILE + 1) };
+static const ModelBox orange_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_ORANGE_TILE) };
+static const ModelBox magenta_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 2) };
+static const ModelBox magenta_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 2, STAINED_GLASS_TILE + 2, STAINED_PANE_TOP_TILE + 2) };
+static const ModelBox magenta_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_MAGENTA_TILE) };
+static const ModelBox light_blue_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 3) };
+static const ModelBox light_blue_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 3, STAINED_GLASS_TILE + 3, STAINED_PANE_TOP_TILE + 3) };
+static const ModelBox light_blue_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_LIGHT_BLUE_TILE) };
+static const ModelBox yellow_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 4) };
+static const ModelBox yellow_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 4, STAINED_GLASS_TILE + 4, STAINED_PANE_TOP_TILE + 4) };
+static const ModelBox yellow_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_YELLOW_TILE) };
+static const ModelBox lime_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 5) };
+static const ModelBox lime_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 5, STAINED_GLASS_TILE + 5, STAINED_PANE_TOP_TILE + 5) };
+static const ModelBox lime_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_LIME_TILE) };
+static const ModelBox pink_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 6) };
+static const ModelBox pink_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 6, STAINED_GLASS_TILE + 6, STAINED_PANE_TOP_TILE + 6) };
+static const ModelBox pink_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_PINK_TILE) };
+static const ModelBox gray_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 7) };
+static const ModelBox gray_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 7, STAINED_GLASS_TILE + 7, STAINED_PANE_TOP_TILE + 7) };
+static const ModelBox gray_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_GRAY_TILE) };
+static const ModelBox silver_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 8) };
+static const ModelBox silver_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 8, STAINED_GLASS_TILE + 8, STAINED_PANE_TOP_TILE + 8) };
+static const ModelBox silver_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_SILVER_TILE) };
+static const ModelBox cyan_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 9) };
+static const ModelBox cyan_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 9, STAINED_GLASS_TILE + 9, STAINED_PANE_TOP_TILE + 9) };
+static const ModelBox cyan_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_CYAN_TILE) };
+static const ModelBox purple_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 10) };
+static const ModelBox purple_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 10, STAINED_GLASS_TILE + 10, STAINED_PANE_TOP_TILE + 10) };
+static const ModelBox purple_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_PURPLE_TILE) };
+static const ModelBox blue_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 11) };
+static const ModelBox blue_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 11, STAINED_GLASS_TILE + 11, STAINED_PANE_TOP_TILE + 11) };
+static const ModelBox blue_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_BLUE_TILE) };
+static const ModelBox brown_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 12) };
+static const ModelBox brown_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 12, STAINED_GLASS_TILE + 12, STAINED_PANE_TOP_TILE + 12) };
+static const ModelBox brown_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_BROWN_TILE) };
+static const ModelBox green_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 13) };
+static const ModelBox green_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 13, STAINED_GLASS_TILE + 13, STAINED_PANE_TOP_TILE + 13) };
+static const ModelBox green_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_GREEN_TILE) };
+static const ModelBox red_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 14) };
+static const ModelBox red_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 14, STAINED_GLASS_TILE + 14, STAINED_PANE_TOP_TILE + 14) };
+static const ModelBox red_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_RED_TILE) };
+static const ModelBox black_glass_model[1] = { MODEL_BOX(0, 0, 0, 16, 16, 16, STAINED_GLASS_TILE + 15) };
+static const ModelBox black_pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, STAINED_PANE_TOP_TILE + 15, STAINED_GLASS_TILE + 15, STAINED_PANE_TOP_TILE + 15) };
+static const ModelBox black_carpet_model[1] = { MODEL_BOX(0, 0, 0, 16, 1, 16, WOOL_BLACK_TILE) };
+
+/* Redstone. The boxes are stand-ins where the shape follows the block's data, see model_boxes. */
+static const ModelBox rs_flat_model[1] = { MODEL_BOX(0, 0, 0, 16, 2, 16, DUST_TILE) };
+static const ModelBox rs_cube_model[2] = { MODEL_BOX(0, 0, 0, 16, 16, 16, PISTON_BOTTOM_TILE), MODEL_BOX(6, 6, 0, 10, 10, 16, PISTON_INNER_TILE) };
+static const ModelBox rs_torch_model[1] = { MODEL_BOX(7, 0, 7, 9, 10, 9, RS_TORCH_ON_TILE) };
+static const ModelBox rs_torch_off_model[1] = { MODEL_BOX(7, 0, 7, 9, 10, 9, RS_TORCH_OFF_TILE) };
+static const ModelBox rs_lever_model[2] = { MODEL_BOX(5, 0, 4, 11, 3, 12, COBBLESTONE_TILE), MODEL_BOX(7, 0, 7, 9, 10, 9, LEVER_TILE) };
+static const ModelBox rs_button_model[1] = { MODEL_BOX(5, 6, 0, 11, 10, 2, PLANKS_OAK_TILE) };
+static const ModelBox rs_stone_plate_model[1] = { MODEL_BOX(1, 0, 1, 15, 1, 15, STONE_TILE) };
+static const ModelBox rs_wood_plate_model[1] = { MODEL_BOX(1, 0, 1, 15, 1, 15, PLANKS_OAK_TILE) };
+static const ModelBox rs_gold_plate_model[1] = { MODEL_BOX(1, 0, 1, 15, 1, 15, GOLD_BLOCK_TILE) };
+static const ModelBox rs_iron_plate_model[1] = { MODEL_BOX(1, 0, 1, 15, 1, 15, IRON_BLOCK_TILE) };
+static const ModelBox rs_hopper_model[3] = {
+	MODEL_BOX3(0, 10, 0, 16, 16, 16, HOPPER_TOP_TILE, HOPPER_OUTSIDE_TILE, HOPPER_INSIDE_TILE),
+	MODEL_BOX(4, 4, 4, 12, 10, 12, HOPPER_OUTSIDE_TILE),
+	MODEL_BOX(6, 0, 6, 10, 4, 10, HOPPER_OUTSIDE_TILE),
+};
+static const ModelBox rs_daylight_model[1] = { MODEL_BOX3(0, 0, 0, 16, 6, 16, DAYLIGHT_TOP_TILE, DAYLIGHT_SIDE_TILE, PLANKS_OAK_TILE) };
+static const ModelBox rs_hook_model[2] = { MODEL_BOX(5, 4, 0, 11, 12, 2, PLANKS_OAK_TILE), MODEL_BOX(7, 6, 2, 9, 8, 7, TRIPWIRE_HOOK_TILE) };
+static const ModelBox skull_model[1] = { MODEL_BOX(4, 0, 4, 12, 8, 12, SKULL_TILE) };

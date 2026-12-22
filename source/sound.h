@@ -27,6 +27,7 @@ typedef enum { SOUND_MOB_AMBIENT, SOUND_MOB_HURT, SOUND_MOB_DEATH, SOUND_MOB_STE
  * tools/prepare_sounds.py stages the files from a local Minecraft 1.7.10 install.
  */
 void sound_init(void);
+void sound_shutdown(void); /* before exit */
 /* world_busy: pass true while the world is loading, so new music waits. */
 void sound_update(int world_busy);
 u32 sound_last_work_us(void);

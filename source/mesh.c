@@ -144,6 +144,30 @@ void setup_color_pipeline(void)
 	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
 }
 
+/*
+ * Texture memory. libogc gives every texture unit a 32 KB cache out of the 1 MB there is, and the block atlas alone is 2 MB: its tiles
+ * lie so far apart that tiles of one column fall on the same lines and keep evicting each other. The atlas gets the whole lower half,
+ * and keeps it from frame to frame. The other textures share the upper half. None of them is mipmapped, RGBA8 or paletted, so the
+ * second cache of a region is never read; it is only given a place of its own.
+ */
+static GXTexRegion atlas_region, common_region, side_regions[7];
+
+static GXTexRegion *pick_texture_region(GXTexObj *object, u8 unit)
+{
+	if (unit != GX_TEXMAP0) return &side_regions[(unit - 1) % 7];
+	return object == &block_atlas_texture ? &atlas_region : &common_region;
+}
+
+void init_texture_cache(void)
+{
+	int i;
+	GX_InitTexCacheRegion(&atlas_region, GX_FALSE, 0x00000, GX_TEXCACHE_512K, 0xF8000, GX_TEXCACHE_32K);
+	GX_InitTexCacheRegion(&common_region, GX_FALSE, 0x80000, GX_TEXCACHE_128K, 0xF8000, GX_TEXCACHE_32K);
+	for (i = 0; i < 7; ++i) GX_InitTexCacheRegion(&side_regions[i], GX_FALSE, 0xA0000 + (u32)i * 0x8000, GX_TEXCACHE_32K, 0xF8000, GX_TEXCACHE_32K);
+	GX_SetTexRegionCallback(pick_texture_region);
+	GX_InvalidateTexAll();
+}
+
 int load_block_textures(void)
 {
 	if (!sd_asset_open_tpl(&block_texture_tpl, "block_tiles.tpl", NULL)) return 0;
@@ -240,7 +264,7 @@ int load_block_textures(void)
 /* Surface height at a grid corner, shared by the four cells around it so neighbouring fluid joins without walls. */
 static f32 fluid_corner_height(int kind, int corner_x, int y, int corner_z)
 {
-	u8 above[4], here[4];
+	BlockId above[4], here[4];
 	f32 sum = 0.0f;
 	int count = 0, sources = 0, i = 0, dx, dz;
 	/* Each of the four cells around the corner is read once, above and at y. */
@@ -274,27 +298,29 @@ static u8 mesh_average[5][61];
 static int mesh_tables_ready;
 static void fill_shade_light(void);
 
+#define ATLAS_SLOTS (TILE_COLUMNS * TILE_ROWS)
+
 /* atlas_u and atlas_v at 0 and 1 for every tile of the block grid [0] and the tint grid [1], so a face corner needs no division. */
-static f32 atlas_edge_u[2][256][2], atlas_edge_v[2][256][2];
+static f32 atlas_edge_u[2][ATLAS_SLOTS][2], atlas_edge_v[2][ATLAS_SLOTS][2];
 /* The same as vertex texcoords, u in the high half and v in the low half. Indexed [grid][tile][u edge * 2 + v edge]. */
-static u32 atlas_edge_uv[2][256][4];
+static u32 atlas_edge_uv[2][ATLAS_SLOTS][4];
 
 static void init_light_offsets(void);
 
 static void init_mesh_tables(void)
 {
 	int block, count, sum, tile, edge;
-	for (block = 0; block < 256; ++block) mesh_opaque[block] = (u8)is_opaque(block);
+	for (block = 0; block < 256; ++block) mesh_opaque[block] = (u8)is_opaque(cell_block(block));
 	for (count = 1; count <= 4; ++count)
 		for (sum = 0; sum <= 15 * count; ++sum) mesh_average[count][sum] = (u8)((sum + count / 2) / count);
-	for (tile = 0; tile < 256; ++tile)
+	for (tile = 0; tile < ATLAS_SLOTS; ++tile)
 		for (edge = 0; edge < 2; ++edge) {
 			atlas_edge_u[0][tile][edge] = atlas_u(tile, (f32)edge, &block_grid);
 			atlas_edge_v[0][tile][edge] = atlas_v(tile, (f32)edge, &block_grid);
 			atlas_edge_u[1][tile][edge] = atlas_u(tile, (f32)edge, &tint_grid);
 			atlas_edge_v[1][tile][edge] = atlas_v(tile, (f32)edge, &tint_grid);
 		}
-	for (tile = 0; tile < 256; ++tile)
+	for (tile = 0; tile < ATLAS_SLOTS; ++tile)
 		for (edge = 0; edge < 4; ++edge)
 			for (count = 0; count < 2; ++count)
 				atlas_edge_uv[count][tile][edge] = ((u32)tex_coord_fixed(atlas_edge_u[count][tile][edge >> 1]) << 16) | tex_coord_fixed(atlas_edge_v[count][tile][edge & 1]);
@@ -320,11 +346,18 @@ static int face_visible_in_chunk(const WorldChunk *chunk, int local_x, int y, in
 		if (!edge) return !is_fluid(own); /* fluid waits for the neighbour chunk to load */
 		neighbor = chunk_block(edge, nx & (CHUNK_SIZE - 1), ny, nz & (CHUNK_SIZE - 1));
 	}
-	if (mesh_opaque[neighbor]) return 0;
+	if (neighbor < CELL_FIXED ? mesh_opaque[neighbor] : is_opaque(neighbor)) return 0;
 	if (neighbor == own && (block_def(own)->flags & BF_CLEAR)) return 0; /* no faces between two panes of glass */
 	if (face == 0 && is_partial(neighbor)) return 0; /* snow covers the whole top of the block below */
 	return !(is_fluid(own) && is_fluid(neighbor) && fluid_kind(own) == fluid_kind(neighbor));
 }
+
+#define UPRIGHT_PLANE 0.01f /* a plane whose normal rises less than this limits no height worth dividing for */
+#define HEIGHT_NONE 1000.0f /* past any height of the world */
+
+/* Whole numbers at or past a height limit: y >= v is y >= height_ceil(v), and y <= v is y <= height_floor(v). The limits stay above -HEIGHT_NONE or below HEIGHT_NONE as noted at the callers. */
+static inline int height_ceil(f32 v) { return 1024 - (int)(1024.0f - v); }
+static inline int height_floor(f32 v) { return (int)(v + 1024.0f) - 1024; }
 
 /* Camera axes and tangents, built once per frame and shared by every chunk test. */
 void build_view_frustum(ViewFrustum *frustum)
@@ -352,6 +385,11 @@ void build_view_frustum(ViewFrustum *frustum)
 	}
 	for (i = 0; i < 4; ++i)
 		for (j = 0; j < 3; ++j) frustum->plane_abs[i][j] = fabsf(frustum->plane[i][j]);
+	for (i = 0; i < 6; ++i) {
+		for (j = 0; j < 3; ++j) frustum->half_n[i][j] = i < 4 ? frustum->plane[i][j] : i == 4 ? fwd[j] : -fwd[j];
+		frustum->half_d[i] = i == 5 ? frustum->far : 0.0f;
+		frustum->half_inv[i] = fabsf(frustum->half_n[i][1]) > UPRIGHT_PLANE ? 1.0f / frustum->half_n[i][1] : 0.0f;
+	}
 }
 
 #define SLICE_CULL_PAD 1.0f
@@ -400,28 +438,97 @@ u8 chunk_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk)
 	return (u8)(view | VIEW_SEEN);
 }
 
-/* Each slice is boxed by the height range its geometry covers, then by band: steep views tilt the side planes, so a whole-slice box admits bands far outside the view. The pad keeps faces on the box edge. */
+/*
+ * A plane cuts a column of space at one height, so the column is in view between the highest of the lower cuts and the lowest of the upper
+ * ones. That answers every band of the column at once: a box is outside a plane exactly when its nearer end lies past the cut.
+ */
+u32 column_bands_in_view(const ViewFrustum *frustum, f32 x0, f32 x1, f32 z0, f32 z1, f32 pad)
+{
+	const f32 tall = fabsf(player_y) + CHUNK_HEIGHT + pad;
+	f32 lo = -HEIGHT_NONE, hi = HEIGHT_NONE;
+	int i, first, last;
+	x0 -= player_x + pad;
+	x1 += pad - player_x;
+	z0 -= player_z + pad;
+	z1 += pad - player_z;
+	for (i = 0; i < 6; ++i) {
+		const f32 *n = frustum->half_n[i], inv = frustum->half_inv[i];
+		const f32 c = frustum->half_d[i] + n[0] * (n[0] > 0.0f ? x1 : x0) + n[2] * (n[2] > 0.0f ? z1 : z0);
+		if (inv > 0.0f) {
+			f32 cut = player_y - c * inv;
+			if (cut > lo) lo = cut;
+		} else if (inv < 0.0f) {
+			f32 cut = player_y - c * inv;
+			if (cut < hi) hi = cut;
+		} else if (c + UPRIGHT_PLANE * tall < 0.0f) return 0;
+	}
+	lo -= pad;
+	hi += pad;
+	if (lo > (f32)CHUNK_HEIGHT || hi < 0.0f) return 0;
+	first = lo <= 0.0f ? 0 : ((int)lo - 1) / CAVE_BAND_HEIGHT; /* a band that only touches the limit counts */
+	last = hi >= (f32)CHUNK_HEIGHT ? CAVE_BANDS - 1 : (int)hi / CAVE_BAND_HEIGHT;
+	if (first < 0) first = 0;
+	if (first >= CAVE_BANDS) first = CAVE_BANDS - 1;
+	if (last >= CAVE_BANDS) last = CAVE_BANDS - 1;
+	return first > last ? 0 : (0xFFu << first) & (0xFFu >> (CAVE_BANDS - 1 - last));
+}
+
+/*
+ * Each slice is boxed by the height range its geometry covers, then by band: steep views tilt the side planes, so a whole-slice box
+ * admits bands far outside the view. The pad keeps faces on the box edge. From one slice to the next every cut moves by the same
+ * amount, so a slice costs an addition per plane instead of a box test per band.
+ */
 u32 chunk_slices_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk, u8 view, u8 wanted, u8 bands[CHUNK_SIZE])
 {
-	const f32 z0 = (f32)(chunk->chunk_z * CHUNK_SIZE) - SLICE_CULL_PAD, z1 = z0 + CHUNK_SIZE + 2.0f * SLICE_CULL_PAD;
-	const u32 planes = view & (VIEW_DEPTH | VIEW_SIDES);
+	const f32 slice_width = 1.0f + 2.0f * SLICE_CULL_PAD;
+	const f32 x0 = (f32)(chunk->chunk_x * CHUNK_SIZE) - SLICE_CULL_PAD - player_x;
+	const f32 z0 = (f32)(chunk->chunk_z * CHUNK_SIZE) - SLICE_CULL_PAD - player_z, z1 = z0 + CHUNK_SIZE + 2.0f * SLICE_CULL_PAD;
+	const f32 slack = UPRIGHT_PLANE * (fabsf(player_y) + CHUNK_HEIGHT + 2.0f * SLICE_CULL_PAD);
+	f32 low_at[6], low_step[6], high_at[6], high_step[6], side_at[6], side_step[6];
+	int lows = 0, highs = 0, sides = 0;
 	u32 visible = 0;
-	int slice, band;
-	for (slice = 0; slice < CHUNK_SIZE; ++slice) {
-		int lo = chunk->slice_y_lo[slice], hi = chunk->slice_y_hi[slice];
-		u32 inside, left, slice_planes = planes;
-		f32 x0 = 0.0f, x1 = 0.0f;
-		bands[slice] = 0;
-		if (lo > hi) continue;
-		if (planes) {
-			x0 = (f32)(chunk->chunk_x * CHUNK_SIZE + slice) - SLICE_CULL_PAD;
-			x1 = x0 + 1.0f + 2.0f * SLICE_CULL_PAD;
-			slice_planes = box_in_frustum(frustum, planes, x0, x1, (f32)lo - SLICE_CULL_PAD, (f32)hi + 1.0f + SLICE_CULL_PAD, z0, z1);
-			if (slice_planes == VIEW_OUTSIDE) continue;
+	int slice, band, i;
+	for (i = 0; i < 6; ++i) {
+		const f32 *n = frustum->half_n[i], inv = frustum->half_inv[i];
+		f32 c;
+		if (!(view & (i < 4 ? 1u << i : VIEW_DEPTH))) continue;
+		c = frustum->half_d[i] + n[0] * x0 + (n[0] > 0.0f ? n[0] * slice_width : 0.0f) + n[2] * (n[2] > 0.0f ? z1 : z0);
+		if (inv > 0.0f) {
+			low_at[lows] = player_y - c * inv;
+			low_step[lows++] = -n[0] * inv;
+		} else if (inv < 0.0f) {
+			high_at[highs] = player_y - c * inv;
+			high_step[highs++] = -n[0] * inv;
+		} else {
+			side_at[sides] = c + slack;
+			side_step[sides++] = n[0];
 		}
+	}
+	for (slice = 0; slice < CHUNK_SIZE; ++slice) {
+		const int lo = chunk->slice_y_lo[slice], hi = chunk->slice_y_hi[slice];
+		f32 low = -HEIGHT_NONE, high = HEIGHT_NONE;
+		int outside = 0, from, to;
+		u32 inside, left;
+		for (i = 0; i < lows; ++i) {
+			if (low_at[i] > low) low = low_at[i];
+			low_at[i] += low_step[i];
+		}
+		for (i = 0; i < highs; ++i) {
+			if (high_at[i] < high) high = high_at[i];
+			high_at[i] += high_step[i];
+		}
+		for (i = 0; i < sides; ++i) {
+			if (side_at[i] < 0.0f) outside = 1;
+			side_at[i] += side_step[i];
+		}
+		bands[slice] = 0;
+		if (lo > hi || outside) continue;
+		from = height_ceil(low - (1.0f + SLICE_CULL_PAD)); /* the top block of a box in view is at least this high */
+		to = height_floor(high + SLICE_CULL_PAD); /* and its bottom block at most this */
+		if (hi < from || lo > to) continue;
 		visible |= 1u << slice;
 		inside = wanted & (0xFFu << (lo / CAVE_BAND_HEIGHT)) & (0xFFu >> (CAVE_BANDS - 1 - hi / CAVE_BAND_HEIGHT));
-		if (slice_planes)
+		if (from > lo || to < hi)
 			for (left = inside; left; left &= left - 1) {
 				int b0, b1;
 				band = __builtin_ctz(left);
@@ -429,7 +536,7 @@ u32 chunk_slices_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk,
 				b1 = b0 + CAVE_BAND_HEIGHT - 1;
 				if (lo > b0) b0 = lo;
 				if (hi < b1) b1 = hi;
-				if (box_in_frustum(frustum, slice_planes, x0, x1, (f32)b0 - SLICE_CULL_PAD, (f32)b1 + 1.0f + SLICE_CULL_PAD, z0, z1) == VIEW_OUTSIDE) inside &= ~(1u << band);
+				if (b1 < from || b0 > to) inside &= ~(1u << band);
 			}
 		bands[slice] = (u8)inside;
 	}
@@ -610,8 +717,9 @@ static void build_slice_masks(const WorldChunk *chunk, int local_x, u32 quads[ME
 				/* model boxes: six quads per box, all in the wall layer. Fence rails depend on neighbours, so count them as the emitter will. */
 				ModelBox boxes[FENCE_MAX_BOXES];
 				int world_x = chunk->chunk_x * CHUNK_SIZE + local_x, world_z = chunk->chunk_z * CHUNK_SIZE + local_z;
-				quads[mesh_pass(LAYER_WALL, 0, band)] += (def->flags & BF_TORCH) ? TORCH_QUADS : (def->flags & BF_CROP) ? CROP_QUADS : 6u * (u32)model_boxes(block, model_links(block, world_x, y, world_z), boxes);
-				slice_cell_layers[y][local_z] = (u16)(1u << LAYER_WALL);
+				int model_layer = def->layer == LAYER_BLEND ? LAYER_BLEND : LAYER_WALL;
+				quads[mesh_pass(model_layer, 0, band)] += (def->flags & BF_TORCH) ? TORCH_QUADS : (def->flags & BF_CROP) ? CROP_QUADS : 6u * (u32)model_boxes(block, model_links(block, world_x, y, world_z), boxes);
+				slice_cell_layers[y][local_z] = (u16)(1u << model_layer);
 				slice_cells[slice_cell_count++] = (u16)(y * CHUNK_SIZE + local_z);
 				continue;
 			}
@@ -687,9 +795,9 @@ static void store_slice_bounds(WorldChunk *chunk, int local_x)
 }
 
 const AtlasGrid block_grid = { TILE_COLUMNS, TILE_ROWS, TILE_REPEAT };
-const AtlasGrid tint_grid = { TINT_TILE_COUNT, 1, TILE_REPEAT };
+const AtlasGrid tint_grid = { TINT_TILE_COUNT, 1, TINT_REPEAT };
 /* The item atlas uses the block atlas layout: 16 by 16 tiles, not repeated. */
-const AtlasGrid item_grid = { TILE_COLUMNS, TILE_ROWS, 1 };
+const AtlasGrid item_grid = { ITEM_COLUMNS, ITEM_ROWS, 1 };
 
 /* s 0 to 1 spans copy 0 of the tile; larger s runs into later copies in the cell, so merged faces repeat it. The thousandth of a tile inset keeps GX_NEAR from reading the neighbouring tile. */
 f32 atlas_u(int tile, f32 s, const AtlasGrid *grid)
@@ -1071,7 +1179,7 @@ static void emit_cube_faces(const WorldChunk *chunk, int local_x, int layer, int
 		block = chunk_block(chunk, local_x, y, local_z);
 		if (!plain_cube(block)) continue; /* changed since the masks were built */
 		if (list_end - at < 4 * VERTEX_MAX_BYTES || list_primitive_vertices == PRIMITIVE_MAX_VERTICES) break;
-		uv = tile_uv[(u8)layer_tile(block, face, layer)];
+		uv = tile_uv[(u16)layer_tile(block, face, layer)];
 		cell = light_cell(y, local_z);
 		if (!tinted) {
 			for (i = 0; i < 4; ++i) {
@@ -1137,7 +1245,7 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 				emit_torch(block, (f32)local_x, (f32)y, (f32)local_z, light_color_at(base_x + local_x, y, base_z + local_z));
 			} else if (layer == LAYER_WALL && (block_def(block)->flags & BF_CROP)) {
 				emit_crop(block, base_x + local_x, y, base_z + local_z, (f32)local_x, (f32)y, (f32)local_z, light_color_at(base_x + local_x, y, base_z + local_z));
-			} else if (layer == LAYER_WALL) {
+			} else if (layer == LAYER_WALL || layer == LAYER_BLEND) {
 				ModelBox boxes[FENCE_MAX_BOXES];
 				int box, count = model_boxes(block, model_links(block, base_x + local_x, y, base_z + local_z), boxes);
 				for (box = 0; box < count; ++box) {
@@ -1147,6 +1255,8 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 					for (face = 0; face < 6; ++face) {
 						int tile = model_face_tile(model, face);
 						f32 st[4];
+						/* no faces between two blocks of glass of one colour */
+						if ((block_def(block)->flags & BF_CLEAR) && block_at(base_x + local_x + neighbour_offsets[face][0], y + neighbour_offsets[face][1], base_z + local_z + neighbour_offsets[face][2]) == block) continue;
 						int turned = model->rot && face == 0;
 						if (turned) {
 							/* the top face (face 0 here) samples the unturned layout of the box turned a quarter about Y */
@@ -1509,6 +1619,7 @@ static int mesh_retries;
 static SliceMesh mesh_pending[MESH_LIST_COUNT];
 
 u16 mesh_list_slices[CHUNK_SLOT_COUNT][MESH_LIST_COUNT];
+u16 mesh_arena_slices[CHUNK_SLOT_COUNT][MESH_LIST_COUNT];
 
 /* Allocates one list per layer and group for the slice, sized for every band that has quads. */
 static void allocate_pending_lists(void)
@@ -1536,75 +1647,124 @@ static void discard_pending(void)
 	memset(mesh_pending, 0, sizeof(mesh_pending));
 }
 
-/* True when p lies in the arena of a cube list. Such a slice list is freed with its arena, not on its own. */
+/* True when p lies in the arena of a list. Such a slice list is freed with its arena, not on its own. */
 static int in_cube_arena(const WorldChunk *chunk, int list, const void *p)
 {
 	const u8 *arena, *at = p;
-	if (list >= MESH_CUBE_LIST_COUNT || !chunk->cube_arena[list] || !p) return 0;
+	if (!chunk->cube_arena[list] || !p) return 0;
 	arena = chunk->cube_arena[list];
 	return at >= arena && at < arena + chunk->cube_arena_size[list];
 }
 
-/* Slices of a chunk are drawn from the side nearer the camera, so their cube arenas are laid out in that order. */
+/* Slices of a chunk are drawn from the side nearer the camera, so their arenas are laid out in that order. */
 int chunk_slices_descend(const WorldChunk *chunk)
 {
 	return player_x > (f32)(chunk->chunk_x * CHUNK_SIZE + CHUNK_SIZE / 2);
 }
 
-/* Marks the lists to join again. Slices are drawn from the side nearer the camera, so once it has crossed the chunk every list is laid out anew. */
+#define WATER_LIST (MESH_CUBE_LIST_COUNT + LAYER_WATER - MESH_CUBE_LAYERS)
+#define ARENA_TABLE_BYTES ((u32)(sizeof(ArenaTable) + MESH_UNIT - 1) & ~(MESH_UNIT - 1))
+
+/* Place of a piece in its arena: the highest band first. */
+static inline int arena_place(const ArenaTable *table, int band, int slice)
+{
+	return (CAVE_BANDS - 1 - band) * CHUNK_SIZE + (table->descends ? CHUNK_SIZE - 1 - slice : slice);
+}
+
+const u8 *mesh_band_piece(const WorldChunk *chunk, int list, int slice, int band)
+{
+	const SliceMesh *mesh = &chunk->slice_mesh[list][slice];
+	if (mesh_arena_slices[chunk - world_chunks][list] & (1u << slice)) {
+		const ArenaTable *table = mesh_arena_table(chunk, list);
+		return (const u8 *)chunk->cube_arena[list] + table->at[arena_place(table, band, slice)] * MESH_UNIT;
+	}
+	return mesh->list + mesh->band_at[band] * MESH_UNIT;
+}
+
+static inline u32 slice_band_units(const SliceMesh *mesh, int band)
+{
+	return (u32)(mesh->band_at[band + 1] - mesh->band_at[band]);
+}
+
+/* Blended water has to run from the far side to the near one, so once the camera has crossed the chunk its list is laid out anew. The other lists draw right in any order. */
 static void begin_cube_arenas(WorldChunk *chunk)
 {
 	const u8 descends = (u8)chunk_slices_descend(chunk);
-	if (chunk->arena_descends != descends) chunk->arena_stale = (1u << MESH_CUBE_LIST_COUNT) - 1;
+	if (chunk->arena_descends != descends && mesh_list_slices[chunk - world_chunks][WATER_LIST]) chunk->arena_stale |= 1u << WATER_LIST;
 	chunk->arena_descends = descends;
 }
 
 /*
- * Copies the slices of the next changed cube list into one block, in the order the chunk draws them, so adjacent slices draw as one
- * display list. A chunk that the camera later crosses still draws correctly, just one call per slice. One list per call keeps the step short.
+ * Copies the slices of the next changed list into one block, so a band of the whole chunk, and all the bands in view that follow one
+ * another, draw as one display list. One list per call keeps the step short.
  */
 static void assemble_cube_arena(WorldChunk *chunk)
 {
-	int list, slice, step;
+	const int slot = (int)(chunk - world_chunks);
+	int list, slice, step, band;
 	void *old;
-	u32 total = 0, offset = 0;
+	u32 total = 0;
 	u8 *arena = NULL;
 	begin_cube_arenas(chunk);
 	list = __builtin_ctz(chunk->arena_stale);
 	chunk->arena_stale &= chunk->arena_stale - 1;
 	old = chunk->cube_arena[list];
 	for (slice = 0; slice < CHUNK_SIZE; ++slice) total += slice_mesh_bytes(&chunk->slice_mesh[list][slice]);
+	if (total > MESH_LIST_MAX_BYTES) return; /* past what the table can count: the slices keep their own lists */
 	if (total) {
-		arena = mesh_alloc_near(total, chunk);
+		ArenaTable *table;
+		u32 unit = 0;
+		int place = 0;
+		arena = mesh_alloc_near(total + ARENA_TABLE_BYTES, chunk);
 		if (!arena) {
 			++debug_mesh_null;
 			return;
 		}
-	}
-	for (step = 0; step < CHUNK_SIZE; ++step) {
-		SliceMesh *mesh = &chunk->slice_mesh[list][chunk->arena_descends ? CHUNK_SIZE - 1 - step : step];
-		u32 used = slice_mesh_bytes(mesh);
-		if (!used) {
-			/* a build that emitted nothing may still own memory */
-			if (mesh->list && !in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
-			mesh->list = NULL;
-			continue;
+		table = (ArenaTable *)(arena + total);
+		table->descends = (u8)(chunk->arena_descends ^ (list == WATER_LIST));
+		for (band = CAVE_BANDS - 1; band >= 0; --band) {
+			u32 have = 0;
+			table->start[band] = (u16)unit;
+			for (step = 0; step < CHUNK_SIZE; ++step) {
+				const SliceMesh *mesh;
+				u32 units;
+				slice = table->descends ? CHUNK_SIZE - 1 - step : step;
+				mesh = &chunk->slice_mesh[list][slice];
+				units = slice_band_units(mesh, band);
+				table->at[place++] = (u16)unit;
+				if (!units) continue;
+				memcpy(arena + unit * MESH_UNIT, mesh_band_piece(chunk, list, slice, band), units * MESH_UNIT);
+				have |= 1u << slice;
+				unit += units;
+			}
+			table->have[band] = (u16)have;
 		}
-		memcpy(arena + offset, mesh->list, used);
-		if (!in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
-		mesh->list = arena + offset;
-		offset += used;
+		table->at[place] = (u16)unit;
+		DCStoreRange(arena, total);
 	}
-	if (arena) DCStoreRange(arena, total);
+	for (slice = 0; slice < CHUNK_SIZE; ++slice) {
+		SliceMesh *mesh = &chunk->slice_mesh[list][slice];
+		/* a build that emitted nothing may still own memory */
+		if (mesh->list && !in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
+		mesh->list = slice_mesh_bytes(mesh) ? arena : NULL;
+	}
 	retire_mesh_list(old);
 	chunk->cube_arena[list] = arena;
 	chunk->cube_arena_size[list] = total;
+	mesh_arena_slices[slot][list] = 0xFFFFu;
 }
 
 /* True when a rebuilt list came out byte for byte the same, as most do when light or one block changes. */
-static int same_list(const SliceMesh *a, const SliceMesh *b)
+static int same_list(const WorldChunk *chunk, int list, int slice, const SliceMesh *built)
 {
-	return a->bands == b->bands && !memcmp(a->band_at, b->band_at, sizeof(a->band_at)) && (!a->bands || !memcmp(a->list, b->list, slice_mesh_bytes(a)));
+	const SliceMesh *mesh = &chunk->slice_mesh[list][slice];
+	int band;
+	if (mesh->bands != built->bands || memcmp(mesh->band_at, built->band_at, sizeof(mesh->band_at))) return 0;
+	for (band = 0; band < CAVE_BANDS; ++band) {
+		u32 units = slice_band_units(mesh, band);
+		if (units && memcmp(mesh_band_piece(chunk, list, slice, band), built->list + built->band_at[band] * MESH_UNIT, units * MESH_UNIT)) return 0;
+	}
+	return 1;
 }
 
 static void commit_pending(void)
@@ -1614,15 +1774,16 @@ static void commit_pending(void)
 	int list;
 	for (list = 0; list < MESH_LIST_COUNT; ++list) {
 		SliceMesh *mesh = &mesh_chunk->slice_mesh[list][mesh_local_x], *pending = &mesh_pending[list];
-		if (same_list(mesh, pending)) {
+		if (same_list(mesh_chunk, list, mesh_local_x, pending)) {
 			mesh_free(pending->list);
 			continue;
 		}
 		if (!in_cube_arena(mesh_chunk, list, mesh->list)) retire_mesh_list(mesh->list);
 		*mesh = *pending;
+		mesh_arena_slices[slot][list] &= (u16)~bit;
 		if (mesh->bands) mesh_list_slices[slot][list] |= bit;
 		else mesh_list_slices[slot][list] &= (u16)~bit;
-		if (list < MESH_CUBE_LIST_COUNT) mesh_chunk->arena_stale |= 1u << list;
+		mesh_chunk->arena_stale |= 1u << list;
 	}
 	memset(mesh_pending, 0, sizeof(mesh_pending));
 }
@@ -1636,7 +1797,7 @@ void cancel_slice_mesh(const WorldChunk *chunk)
 	discard_pending();
 }
 
-/* Retires every list of an unloading chunk. Cube slices lie in their arenas, which are retired once each. */
+/* Retires every list of an unloading chunk. Joined slices lie in their arenas, which are retired once each. */
 void retire_chunk_lists(WorldChunk *chunk)
 {
 	int list, slice;
@@ -1646,13 +1807,14 @@ void retire_chunk_lists(WorldChunk *chunk)
 			if (!in_cube_arena(chunk, list, mesh->list)) retire_mesh_list(mesh->list);
 			memset(mesh, 0, sizeof(*mesh));
 		}
-	for (list = 0; list < MESH_CUBE_LIST_COUNT; ++list) {
+	for (list = 0; list < MESH_LIST_COUNT; ++list) {
 		retire_mesh_list(chunk->cube_arena[list]);
 		chunk->cube_arena[list] = NULL;
 		chunk->cube_arena_size[list] = 0;
 	}
 	chunk->arena_stale = 0;
 	memset(mesh_list_slices[chunk - world_chunks], 0, sizeof(mesh_list_slices[0]));
+	memset(mesh_arena_slices[chunk - world_chunks], 0, sizeof(mesh_arena_slices[0]));
 }
 
 /* Mesh steps -3 to -1 prepare masks, light and tint. Steps from 0 build one non-empty pass per call. */
@@ -1721,7 +1883,7 @@ static const char *mesh_step_name(void)
 {
 	static const char *const names[LAYER_COUNT] = {
 		"MESH OPAQUE", "MESH TINT", "MESH TINT OPAQUE", "MESH CUTOUT", "MESH LAVA",
-		"MESH LAVA FLOW", "MESH WATER", "MESH WALL", "MESH VINE"
+		"MESH LAVA FLOW", "MESH WATER", "MESH WALL", "MESH VINE", "MESH BLEND"
 	};
 	int pass = mesh_step;
 	if (pass == -3) return "MESH MASKS";
@@ -1865,7 +2027,7 @@ int process_world_jobs(u32 budget_us)
 		step_name = world_job_name(job);
 		int remeshing = job == JOB_MESH && next->mesh_ready;
 		if (job == JOB_PREFETCH) {
-			/* One cold node column per step keeps each budget check short. */
+			/* One part of a cold node column per step keeps each budget check short. */
 			if (!terrain_prefetch_step(next->chunk_x, next->chunk_z)) next->columns_ready = 1;
 		} else if (job == JOB_TERRAIN) {
 			generate_chunk_terrain(next);
@@ -1884,7 +2046,7 @@ int process_world_jobs(u32 budget_us)
 			/* One band of air search per step, so a chunk's search never holds up a frame for long. */
 			cave_update_step(next);
 		} else if (!mesh_chunk && !next->slice_dirty) {
-			/* Every slice is built: join each cube list into one block, so adjacent slices draw in one call. */
+			/* Every slice is built: join each list into one block, so whole bands draw in one call. */
 			step_name = "MESH ARENA";
 			assemble_cube_arena(next);
 		} else {
@@ -1914,7 +2076,10 @@ int process_world_jobs(u32 budget_us)
 		current_job = job;
 		step_us = (u32)ticks_to_microsecs(step_ticks);
 		if (budget_us) job_cost_us[job] = step_us > job_cost_us[job] ? step_us : job_cost_us[job] - job_cost_us[job] / 16;
-		if (step_us > debug_world_call_peak_us) debug_world_call_peak_us = step_us;
+		if (step_us > debug_world_call_peak_us) {
+			debug_world_call_peak_us = step_us;
+			debug_world_call_peak_stage = step_name;
+		}
 		if (step_us > debug_step_peak_us) {
 			debug_step_peak_us = step_us;
 			debug_step_peak_stage = step_name;

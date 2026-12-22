@@ -27,6 +27,7 @@ void wait_for_world_chunks(const char *text); /* the loading screen, until the c
 void run_menu_frame(const InputState *in);
 void present_init(void);
 void present_submit(void);
+void present_mark_pass(int pass); /* a token in the GPU's queue at the end of a GPU_PASS, or GPU_PASS_START before the first; read back as debug_gpu_pass_us */
 void present_wait_frame(void);
 void present_wait_gpu(void);
 void present_show(void);

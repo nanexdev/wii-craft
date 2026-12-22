@@ -1,4 +1,7 @@
 #include <math.h>
+#include "render.h"
+#include "relics.h"
+#include "carts.h"
 #include "weather.h"
 #include "boats.h"
 #include "signs.h"
@@ -545,6 +548,8 @@ static int silverfish_section(const MobPart *part)
 static TPLFile mob_tpl[MOB_TEXTURE_COUNT];
 static GXTexObj mob_tex[MOB_TEXTURE_COUNT];
 
+static int player_load_textures(void);
+
 int mobs_load_textures(void)
 {
 	int i;
@@ -554,7 +559,7 @@ int mobs_load_textures(void)
 		GX_InitTexObjFilterMode(&mob_tex[i], GX_NEAR, GX_NEAR);
 		GX_InitTexObjWrapMode(&mob_tex[i], GX_CLAMP, GX_CLAMP);
 	}
-	return arrows_load_textures() && boats_load_textures() && signs_load_textures() && weather_load_textures();
+	return arrows_load_textures() && boats_load_textures() && carts_load_textures() && relics_load_textures() && player_load_textures() && signs_load_textures() && weather_load_textures();
 }
 
 /* Vertex format and TEV setup for lit, textured mob boxes. */
@@ -1621,6 +1626,29 @@ void mobs_draw_portrait(int index, f32 x, f32 y, f32 z, f32 unit_x, f32 unit_y)
 	portrait = 0;
 }
 
+/* RenderSpawner: the mob at 0.4375 of its size, turning, inside the cage. */
+void mobs_draw_miniature(int kind, f32 x, f32 y, f32 z, f32 turn)
+{
+	Mob copy;
+	Mtx view, place, scale, spin;
+	memset(&copy, 0, sizeof copy);
+	copy.active = 1;
+	copy.kind = (u8)kind;
+	copy.size = 1;
+	copy.health = 1.0f;
+	guMtxScale(scale, 0.4375f, 0.4375f, 0.4375f);
+	guMtxRotRad(spin, 'y', turn);
+	guMtxConcat(spin, scale, place);
+	guMtxTransApply(place, place, x, y, z);
+	guMtxConcat(view_matrix, place, view);
+	setup_mob_pipeline();
+	GX_LoadPosMtxImm(view, GX_PNMTX0);
+	portrait = 1;
+	draw_mob_inner(&copy);
+	portrait = 0;
+	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+}
+
 void mobs_draw(void)
 {
 	int i, pipeline = 0;
@@ -1664,4 +1692,200 @@ void mobs_draw(void)
 		GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
 		GX_SetZCompLoc(GX_TRUE);
 	}
+}
+
+/* ---- the player, ModelBiped with RenderPlayer's armour and held item ---- */
+
+enum { PL_HEAD, PL_HAT, PL_BODY, PL_RIGHT_ARM, PL_LEFT_ARM, PL_RIGHT_LEG, PL_LEFT_LEG, PL_PARTS };
+static const MobPart player_parts[PL_PARTS] = {
+	{ {0, 0, 0}, {-4, -8, -4}, {8, 8, 8}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, -8, -4}, {8, 8, 8}, {32, 0}, MA_NONE, 0, 0, 0.5f, {0} },
+	{ {0, 0, 0}, {-4, 0, -2}, {8, 12, 4}, {16, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-5, 2, 0}, {-3, -2, -2}, {4, 12, 4}, {40, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {5, 2, 0}, {-1, -2, -2}, {4, 12, 4}, {40, 16}, MA_NONE, 0, 0, 0.0f, {0}, 1 },
+	{ {-1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0}, 1 },
+};
+static TPLFile armor_tpl;
+static GXTexObj armor_tex;
+
+static int player_load_textures(void)
+{
+	if (!sd_asset_open_tpl(&armor_tpl, "armor.tpl", NULL)) return 0;
+	if (TPL_GetTexture(&armor_tpl, 0, &armor_tex) < 0) return 0;
+	GX_InitTexObjFilterMode(&armor_tex, GX_NEAR, GX_NEAR);
+	GX_InitTexObjWrapMode(&armor_tex, GX_CLAMP, GX_CLAMP);
+	return 1;
+}
+
+/* ModelBiped.setRotationAngles */
+static void player_pose(const PlayerPose *p, MobPart *parts)
+{
+	f32 phase = p->walk * 0.6662f, amt = p->walk_amount, sway_z = cosf(p->age * 0.09f) * 0.05f + 0.05f, sway_x = sinf(p->age * 0.067f) * 0.05f;
+	MobPart *ra = &parts[PL_RIGHT_ARM], *la = &parts[PL_LEFT_ARM], *rl = &parts[PL_RIGHT_LEG], *ll = &parts[PL_LEFT_LEG];
+	memcpy(parts, player_parts, sizeof player_parts);
+	parts[PL_HEAD].rot[0] = -p->head_pitch;
+	parts[PL_HEAD].rot[1] = p->head_turn;
+	ra->rot[0] = cosf(phase + MOB_PI) * 2.0f * amt * 0.5f;
+	la->rot[0] = cosf(phase) * 2.0f * amt * 0.5f;
+	rl->rot[0] = cosf(phase) * 1.4f * amt;
+	ll->rot[0] = cosf(phase + MOB_PI) * 1.4f * amt;
+	if (p->riding) {
+		ra->rot[0] -= MOB_PI / 5.0f;
+		la->rot[0] -= MOB_PI / 5.0f;
+		rl->rot[0] = ll->rot[0] = -MOB_PI * 2.0f / 5.0f;
+		rl->rot[1] = MOB_PI / 10.0f;
+		ll->rot[1] = -MOB_PI / 10.0f;
+	}
+	if (p->held) ra->rot[0] = ra->rot[0] * 0.5f - MOB_PI / 10.0f * (p->blocking ? 3.0f : 1.0f);
+	if (p->blocking) ra->rot[1] = -0.5235988f;
+	if (p->swing > 0.0f) {
+		f32 s = p->swing, f = 1.0f - s, turn = sinf(sqrtf(s) * MOB_PI * 2.0f) * 0.2f, down, up;
+		parts[PL_BODY].rot[1] = turn;
+		ra->pivot[2] = sinf(turn) * 5.0f;
+		ra->pivot[0] = -cosf(turn) * 5.0f;
+		la->pivot[2] = -sinf(turn) * 5.0f;
+		la->pivot[0] = cosf(turn) * 5.0f;
+		ra->rot[1] += turn;
+		la->rot[1] += turn;
+		la->rot[0] += turn;
+		f *= f;
+		f *= f;
+		down = sinf((1.0f - f) * MOB_PI);
+		up = sinf(s * MOB_PI) * -(parts[PL_HEAD].rot[0] - 0.7f) * 0.75f;
+		ra->rot[0] -= down * 1.2f + up;
+		ra->rot[1] += turn * 2.0f;
+		ra->rot[2] = sinf(s * MOB_PI) * -0.4f;
+	}
+	if (p->sneaking) {
+		parts[PL_BODY].rot[0] = 0.5f;
+		ra->rot[0] += 0.4f;
+		la->rot[0] += 0.4f;
+		rl->pivot[2] = ll->pivot[2] = 4.0f;
+		rl->pivot[1] = ll->pivot[1] = 9.0f;
+		parts[PL_HEAD].pivot[1] = 1.0f;
+	}
+	ra->rot[2] += sway_z;
+	la->rot[2] -= sway_z;
+	ra->rot[0] += sway_x;
+	la->rot[0] -= sway_x;
+	if (p->aiming) {
+		ra->rot[0] = la->rot[0] = -MOB_HALF_PI + parts[PL_HEAD].rot[0] + sway_x;
+		ra->rot[1] = -0.1f + parts[PL_HEAD].rot[1];
+		la->rot[1] = 0.5f + parts[PL_HEAD].rot[1];
+		ra->rot[2] = sway_z;
+		la->rot[2] = -sway_z;
+	}
+	parts[PL_HAT] = parts[PL_HEAD];
+	memcpy(parts[PL_HAT].uv, player_parts[PL_HAT].uv, sizeof parts[PL_HAT].uv);
+	parts[PL_HAT].grow = 0.5f;
+}
+
+/* RenderPlayer.renderEquippedItems: the arm, the hand offset, then the pose of the kind of thing held. */
+static void draw_player_held(const PlayerPose *p, const Mob *m, const MobModel *model, const MobPart *arm, GXColor light)
+{
+	HeldCtx h;
+	FlatItem src;
+	int block = is_block_item(p->held) && entity_item_is_cube(p->held);
+	int tool = !block && (item_def(p->held)->durability && !item_def(p->held)->armor_slot);
+	h.mob = m;
+	h.model = model;
+	h.ms = sinf(m->body_yaw);
+	h.mc = cosf(m->body_yaw);
+	xf_identity(&h.xf);
+	xf_translate(&h.xf, arm->pivot[0] * MOB_UNIT, arm->pivot[1] * MOB_UNIT, arm->pivot[2] * MOB_UNIT);
+	xf_rotate(&h.xf, 2, arm->rot[2]);
+	xf_rotate(&h.xf, 1, arm->rot[1]);
+	xf_rotate(&h.xf, 0, arm->rot[0]);
+	xf_translate(&h.xf, -0.0625f, 0.4375f, 0.0625f);
+	if (block) {
+		static const f32 middle[3] = { 0.0f, 0.0f, 0.0f };
+		f32 at[3];
+		xf_translate(&h.xf, 0.0f, 0.1875f, -0.3125f);
+		held_point(&h, middle, at);
+		draw_cargo_block(p->held, at[0], at[1], at[2], 0.35f, m->body_yaw + 0.785f, 0);
+		return;
+	}
+	if (tool) {
+		xf_translate(&h.xf, 0.0f, 0.1875f, 0.0f);
+		xf_scale(&h.xf, 0.625f, -0.625f, 0.625f);
+		xf_rotate(&h.xf, 0, -100.0f * MOB_PI / 180.0f);
+		xf_rotate(&h.xf, 1, 45.0f * MOB_PI / 180.0f);
+	} else {
+		xf_translate(&h.xf, 0.25f, 0.1875f, -0.1875f);
+		xf_scale(&h.xf, 0.375f, 0.375f, 0.375f);
+		xf_rotate(&h.xf, 2, 60.0f * MOB_PI / 180.0f);
+		xf_rotate(&h.xf, 0, -90.0f * MOB_PI / 180.0f);
+		xf_rotate(&h.xf, 2, 20.0f * MOB_PI / 180.0f);
+	}
+	xf_scale(&h.xf, 1.5f, 1.5f, 1.5f);
+	xf_rotate(&h.xf, 1, 50.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 2, 335.0f * MOB_PI / 180.0f);
+	xf_translate(&h.xf, -0.9375f, -0.0625f, 0.0f);
+	flat_item_source(&src, p->held, light);
+	flat_item_stack(&src, p->held, p->held_wear, p->held_ench, GX_VTXFMT6, held_point, &h, 0);
+}
+
+/* The parts of a list picked by bit, in one batch from the texture bound. */
+static void player_batch(const Mob *m, const MobModel *model, const MobPart *parts, unsigned mask, const GXColor colours[6])
+{
+	int i, boxes = 0;
+	for (i = 0; i < PL_PARTS; ++i) boxes += (int)((mask >> i) & 1u);
+	if (!boxes) return;
+	GX_Begin(GX_QUADS, GX_VTXFMT6, boxes * 24);
+	for (i = 0; i < PL_PARTS; ++i)
+		if (mask & (1u << i)) emit_part(m, model, &parts[i], 0.9375f, sinf(m->body_yaw), cosf(m->body_yaw), colours);
+	GX_End();
+}
+
+void draw_player_model(const PlayerPose *p)
+{
+	/* what each worn piece covers, how far it stands off the skin, and which of its two layers it is cut from */
+	static const struct { unsigned mask; f32 grow; u8 layer; } pieces[4] = {
+		{ 1u << PL_HEAD, 1.0f, 0 },
+		{ 1u << PL_BODY | 1u << PL_RIGHT_ARM | 1u << PL_LEFT_ARM, 1.0f, 0 },
+		{ 1u << PL_BODY | 1u << PL_RIGHT_LEG | 1u << PL_LEFT_LEG, 0.5f, 1 },
+		{ 1u << PL_RIGHT_LEG | 1u << PL_LEFT_LEG, 1.0f, 0 }
+	};
+	static const MobModel body = { player_parts, PL_PARTS, 0, 0, 32, 24, 0 }, worn = { player_parts, PL_PARTS, 0, 0, 320, 24, 0 };
+	GXColor light = light_color_at(floor_to_int(p->x), floor_to_int(p->y + 0.5f), floor_to_int(p->z)), colours[6];
+	MobPart parts[PL_PARTS], armour[PL_PARTS];
+	Mob m;
+	int f, i, k;
+	memset(&m, 0, sizeof m);
+	m.kind = MOB_ZOMBIE;
+	m.x = p->x;
+	m.y = p->sneaking ? p->y - 0.125f : p->y;
+	m.z = p->z;
+	m.body_yaw = p->body_yaw;
+	mob_scale_y = 0.9375f;
+	mob_offset_y = 0.0f;
+	mob_roll = 0.0f;
+	for (f = 0; f < 6; ++f) colours[f] = shade_colour(light, face_shades[face_shade[f]], 0xFFFFFF);
+	player_pose(p, parts);
+	setup_mob_pipeline();
+	if (!p->invisible) {
+		GX_LoadTexObj(&skin_texture, GX_TEXMAP0);
+		player_batch(&m, &body, parts, (1u << PL_PARTS) - 1u, colours);
+	}
+	for (i = 0; i < 4; ++i) {
+		if (p->armour[i] < 0) continue;
+		memcpy(armour, parts, sizeof armour);
+		for (k = 0; k < PL_PARTS; ++k) {
+			armour[k].grow = pieces[i].grow;
+			armour[k].uv[1] = (s16)(armour[k].uv[1] + (p->armour[i] * 2 + pieces[i].layer) * 32);
+		}
+		GX_LoadTexObj(&armor_tex, GX_TEXMAP0);
+		player_batch(&m, &worn, armour, pieces[i].mask, colours);
+	}
+	if (p->head_block) {
+		static const f32 centre[3] = { 0.0f, -4.0f, 0.0f };
+		f32 at[3];
+		mob_point(&m, &body, 0.9375f, sinf(m.body_yaw), cosf(m.body_yaw), centre, at);
+		draw_cargo_block(p->head_block, at[0], at[1] + 0.25f, at[2], 1.15f, p->body_yaw - p->head_turn, 0);
+		setup_mob_pipeline();
+	}
+	if (p->held) draw_player_held(p, &m, &body, &parts[PL_RIGHT_ARM], light);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetZCompLoc(GX_TRUE);
 }

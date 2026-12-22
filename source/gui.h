@@ -36,3 +36,8 @@ void draw_hud(void);
 void draw_achievement_toast(void);
 void draw_inventory_screen(void);
 void draw_status_message(void);
+/* The achievement tree and the statistics lists, over the paused world. */
+void draw_achievements_screen(void);
+void draw_stats_screen(void);
+/* The held map: parchment with the survey on it and the holder's place, as a fraction across and down, turned the way they look. */
+void gui_map(GXTexObj *tex, f32 x, f32 y, f32 size, f32 at_x, f32 at_y, f32 heading);

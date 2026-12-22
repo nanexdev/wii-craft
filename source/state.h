@@ -35,6 +35,8 @@ extern u8 option_on[OPT_COUNT];
 extern f32 view_bob_side, view_bob_dip, view_bob_roll, view_bob_tilt;
 extern u8 brightness_level;
 extern int fullbright; /* creative only, like spectator mode it lasts until the world is left */
+extern int sneak_toggle; /* the sneak button switches sneaking on and off instead of being held */
+extern int sneak_latched; /* sneaking is switched on, only with sneak_toggle */
 extern u32 debug_fps;
 extern u32 debug_chunk_updates, chunk_update_count;
 extern u32 debug_chunks_done, chunk_done_count;
@@ -57,6 +59,10 @@ extern u32 debug_sheet_chunks, debug_bands_before, debug_bands_after;
 extern u32 debug_layer_calls[LAYER_COUNT], debug_layer_kb[LAYER_COUNT];
 extern u32 debug_mesh_fail, debug_mesh_null;
 extern u32 debug_gpu_pass_us[GPU_PASS_COUNT];
+extern u32 debug_gpu_us, debug_gpu_peak_us; /* start to end of a frame on the GPU, which works beside the CPU */
+extern u32 debug_spike_part_us; /* time of the part named by debug_spike_name */
+extern const char *debug_world_call_peak_stage; /* the step behind debug_world_call_peak_us */
+extern u32 debug_overlay_us; /* CPU time of the overlay itself, not part of debug_render_us */
 extern u32 debug_world_budget_us;
 extern u32 debug_world_call_peak_us;
 extern u32 debug_update_peak_us, debug_world_peak_us, debug_render_peak_us, debug_gpu_wait_peak_us;

@@ -1,4 +1,6 @@
 #include <string.h>
+#include "progress.h"
+#include "relics.h"
 #include "achievements.h"
 #include "input.h"
 #include "gui.h"
@@ -73,34 +75,6 @@ int font_text_width(const char *text)
 	return width;
 }
 
-/* x and y in GUI units. */
-static void font_vertex(f32 x, f32 y, f32 u, f32 v)
-{
-	GX_Position3f32(-overlay_half_width + x * GUI_SCALE * overlay_scale_x,
-		overlay_half_height - y * GUI_SCALE * overlay_scale_y, -overlay_depth);
-	GX_TexCoord2f32(u, v);
-}
-
-/* Each glyph is a quad cut from its 8x8 cell, only as wide as its ink. */
-static void draw_font_text(const char *text, f32 x, f32 y)
-{
-	for (; *text; ++text) {
-		u8 character = (u8)*text;
-		f32 width = (f32)font_widths[character];
-		f32 u0 = (f32)((character & 15) * FONT_CELL) / FONT_SIZE;
-		f32 v0 = (f32)((character >> 4) * FONT_CELL) / FONT_SIZE;
-		f32 u1 = u0 + width / FONT_SIZE;
-		f32 v1 = v0 + (f32)FONT_CELL / FONT_SIZE;
-		if (width > 0.0f) {
-			font_vertex(x, y, u0, v0);
-			font_vertex(x + width, y, u1, v0);
-			font_vertex(x + width, y + FONT_CELL, u1, v1);
-			font_vertex(x, y + FONT_CELL, u0, v1);
-		}
-		x += (f32)font_advance(character);
-	}
-}
-
 static void overlay_vertex(f32 x, f32 y, GXColor color)
 {
 	GX_Position3f32(-overlay_half_width + x * overlay_scale_x,
@@ -129,37 +103,114 @@ static void facing_names(f32 look_yaw, const char **name, const char **towards)
 	}
 }
 
-/* Translucent black box behind one line of text, in GUI units. */
-static void draw_debug_box(f32 x, f32 y, f32 width)
+/*
+ * The overlay's text is made into display lists a few times a second and only called in between, so that watching the frame time costs
+ * little of it. Vertices are in GUI units, and a matrix places them on the screen. Each column has two sets of lists: the GPU may still
+ * be reading the one before.
+ */
+#define DEBUG_REFRESH_FRAMES 16
+#define DEBUG_POS_SCALE 4.0f /* positions have two fractional bits */
+#define DEBUG_LINES_MAX (DEBUG_LEFT_LINES > DEBUG_RIGHT_LINES ? DEBUG_LEFT_LINES : DEBUG_RIGHT_LINES)
+#define DEBUG_BOX_BYTES 32u /* four vertices: x, y, colour */
+#define DEBUG_GLYPH_BYTES 24u /* four vertices: x, y, u, v */
+
+typedef struct {
+	u8 *memory[2];
+	u8 *boxes, *glyphs; /* the lists being shown */
+	u32 box_bytes, glyph_bytes;
+	int set;
+} DebugColumn;
+
+static DebugColumn debug_columns[2];
+
+static u8 *debug_put16(u8 *at, int value)
 {
-	GXColor shade = { 0, 0, 0, 128 };
-	draw_overlay_quad((x - 1.0f) * GUI_SCALE, (y - 1.0f) * GUI_SCALE, (width + 2.0f) * GUI_SCALE, (FONT_CELL + 2.0f) * GUI_SCALE, shade);
+	at[0] = (u8)(value >> 8);
+	at[1] = (u8)value;
+	return at + 2;
 }
 
-/* Draws one column. Empty lines keep their place but get no box. Right columns align to the right edge. */
-static void draw_debug_column(char lines[][DEBUG_LINE_LEN], int count, int right_aligned, f32 gui_width)
+/* Opens a list of quads. What is left of its last 32 bytes stays zero, which the GPU skips. */
+static u8 *debug_open_list(u8 *at, u32 vertices, u32 vertex_bytes, u32 *bytes)
 {
-	f32 x[DEBUG_LEFT_LINES > DEBUG_RIGHT_LINES ? DEBUG_LEFT_LINES : DEBUG_RIGHT_LINES];
-	int line, boxes = 0, glyphs = 0;
+	*bytes = (3 + vertices * vertex_bytes + 31) & ~31u;
+	memset(at, 0, *bytes);
+	at[0] = GX_QUADS | GX_VTXFMT7;
+	return debug_put16(at + 1, (int)vertices);
+}
+
+/* Lays out one column. Empty lines keep their place but get no box. Right columns align to the right edge. */
+static void build_debug_column(DebugColumn *column, char lines[][DEBUG_LINE_LEN], int count, int right_aligned, f32 gui_width)
+{
+	const u32 room = ((3 + (u32)count * DEBUG_BOX_BYTES + 31) & ~31u) + ((3 + (u32)count * DEBUG_LINE_LEN * DEBUG_GLYPH_BYTES + 31) & ~31u);
+	f32 x[DEBUG_LINES_MAX];
+	int line, corner, boxes = 0, glyphs = 0;
+	u8 *at;
+	column->set ^= 1;
+	if (!column->memory[column->set]) column->memory[column->set] = mem2_alloc(room);
+	column->boxes = column->memory[column->set];
+	if (!column->boxes) return;
 	for (line = 0; line < count; ++line) {
-		int width = font_text_width(lines[line]);
-		x[line] = right_aligned ? gui_width - DEBUG_MARGIN - (f32)width : (f32)DEBUG_MARGIN;
-		if (lines[line][0]) {
-			++boxes;
-			glyphs += font_glyph_count(lines[line]);
+		x[line] = right_aligned ? gui_width - DEBUG_MARGIN - (f32)font_text_width(lines[line]) : (f32)DEBUG_MARGIN;
+		if (!lines[line][0]) continue;
+		++boxes;
+		glyphs += font_glyph_count(lines[line]);
+	}
+	at = debug_open_list(column->boxes, (u32)boxes * 4, DEBUG_BOX_BYTES / 4, &column->box_bytes);
+	for (line = 0; line < count; ++line) {
+		const f32 y = (f32)(DEBUG_MARGIN + line * DEBUG_LINE_STEP) - 1.0f, width = (f32)font_text_width(lines[line]) + 2.0f;
+		if (!lines[line][0]) continue;
+		for (corner = 0; corner < 4; ++corner) {
+			at = debug_put16(at, (int)((x[line] - 1.0f + (corner == 1 || corner == 2 ? width : 0.0f)) * DEBUG_POS_SCALE));
+			at = debug_put16(at, (int)((y + (corner >= 2 ? FONT_CELL + 2.0f : 0.0f)) * DEBUG_POS_SCALE));
+			at[0] = at[1] = at[2] = 0; /* translucent black behind the text */
+			at[3] = 128;
+			at += 4;
 		}
 	}
-	setup_color_pipeline();
-	GX_Begin(GX_QUADS, GX_VTXFMT2, (u16)(boxes * 4));
-	for (line = 0; line < count; ++line)
-		if (lines[line][0]) draw_debug_box(x[line], (f32)(DEBUG_MARGIN + line * DEBUG_LINE_STEP), (f32)font_text_width(lines[line]));
-	GX_End();
-	setup_font_pipeline();
-	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(glyphs * 4));
-	for (line = 0; line < count; ++line)
-		draw_font_text(lines[line], x[line], (f32)(DEBUG_MARGIN + line * DEBUG_LINE_STEP));
-	GX_End();
+	column->glyphs = column->boxes + column->box_bytes;
+	at = debug_open_list(column->glyphs, (u32)glyphs * 4, DEBUG_GLYPH_BYTES / 4, &column->glyph_bytes);
+	for (line = 0; line < count; ++line) {
+		const int y = DEBUG_MARGIN + line * DEBUG_LINE_STEP;
+		const char *text;
+		int left = (int)(x[line] * DEBUG_POS_SCALE);
+		for (text = lines[line]; *text; ++text) {
+			const u8 character = (u8)*text;
+			const int width = font_widths[character];
+			if (width) for (corner = 0; corner < 4; ++corner) {
+				const int right = corner == 1 || corner == 2, below = corner >= 2;
+				at = debug_put16(at, left + (right ? width * (int)DEBUG_POS_SCALE : 0));
+				at = debug_put16(at, (y + (below ? FONT_CELL : 0)) * (int)DEBUG_POS_SCALE);
+				*at++ = (u8)((character & 15) * FONT_CELL + (right ? width : 0));
+				*at++ = (u8)((character >> 4) * FONT_CELL + (below ? FONT_CELL : 0));
+			}
+			left += font_advance(character) * (int)DEBUG_POS_SCALE;
+		}
+	}
+	DCStoreRange(column->boxes, column->box_bytes + column->glyph_bytes);
 }
+
+static void draw_debug_columns(void)
+{
+	Mtx place = { { 0.0f } };
+	int i;
+	place[0][0] = GUI_SCALE * overlay_scale_x;
+	place[0][3] = -overlay_half_width;
+	place[1][1] = -GUI_SCALE * overlay_scale_y;
+	place[1][3] = overlay_half_height;
+	place[2][3] = -overlay_depth;
+	GX_LoadPosMtxImm(place, GX_PNMTX0);
+	GX_SetVtxAttrFmt(GX_VTXFMT7, GX_VA_POS, GX_POS_XY, GX_S16, 2);
+	GX_SetVtxAttrFmt(GX_VTXFMT7, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT7, GX_VA_TEX0, GX_TEX_ST, GX_U8, 7); /* the font is 128 texels across */
+	setup_color_pipeline();
+	for (i = 0; i < 2; ++i)
+		if (debug_columns[i].boxes) GX_CallDispList(debug_columns[i].boxes, debug_columns[i].box_bytes);
+	setup_font_pipeline();
+	for (i = 0; i < 2; ++i)
+		if (debug_columns[i].boxes) GX_CallDispList(debug_columns[i].glyphs, debug_columns[i].glyph_bytes);
+}
+_Static_assert(FONT_SIZE == 128, "overlay texture coordinates count texels of 128");
 
 /* Wii memory regions: MEM1 is 24 MB, MEM2 is 64 MB. Arena space that libogc reserves is counted as used. */
 #define MEM1_BASE 0x80000000u
@@ -183,34 +234,15 @@ static u32 mem2_bytes_used(void)
 	return (arena_lo - MEM2_BASE) + (MEM2_BASE + MEM2_BYTES - arena_hi) + (u32)mem2_pool_used();
 }
 
-void draw_debug_overlay(void)
+static void write_debug_left(f32 gui_width)
 {
 	static char left[DEBUG_LEFT_LINES][DEBUG_LINE_LEN];
-	static char right[DEBUG_RIGHT_LINES][DEBUG_LINE_LEN];
-	Mtx identity;
-	f32 gui_width = (f32)viewport_width / GUI_SCALE;
-	f32 feet_y = player_y - PLAYER_EYE_HEIGHT;
-	int block_x = floor_to_int(player_x), block_y = floor_to_int(feet_y), block_z = floor_to_int(player_z);
-	int chunk_x = chunk_coordinate(block_x), chunk_z = chunk_coordinate(block_z);
-	const WorldChunk *column = find_chunk(chunk_x, chunk_z);
-	int sky = light_level_at(LIGHT_SKY, block_x, block_y, block_z);
-	int block_light = light_level_at(LIGHT_BLOCK, block_x, block_y, block_z);
-	int light;
-	const char *facing, *towards, *biome = "None";
-	u32 loaded = 0, rendered = 0, days;
+	u32 loaded = 0, rendered = 0, mem1 = mem1_bytes_used(), mem2 = mem2_bytes_used();
 	int slot;
-	u32 mem1 = mem1_bytes_used(), mem2 = mem2_bytes_used();
-	if (sky < 0) sky = 0;
-	if (block_light < 0) block_light = 0;
-	light = sky > block_light ? sky : block_light;
-	if (column) biome = biome_def(column_biome(column, block_x, block_z))->name;
-	facing_names(yaw, &facing, &towards);
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
 		if (world_chunks[slot].valid) ++loaded;
 		if (chunk_drawable[slot]) ++rendered;
 	}
-	days = (u32)(ticks_to_millisecs(diff_ticks(day_epoch, gettime())) / DAY_LENGTH_MS);
-
 	snprintf(left[0], DEBUG_LINE_LEN, "Minecraft " MINECRAFT_VERSION);
 	snprintf(left[1], DEBUG_LINE_LEN, "%u fps, %u chunk updates", debug_fps, debug_chunk_updates);
 	snprintf(left[2], DEBUG_LINE_LEN, "C: %u/%u. E: 0/0. P: 0. T: 0", rendered, loaded);
@@ -222,10 +254,10 @@ void draw_debug_overlay(void)
 	snprintf(left[8], DEBUG_LINE_LEN, "Renderer: GX (Flipper)");
 	snprintf(left[9], DEBUG_LINE_LEN, "GEN MS/S L:%u M:%u R:%u", debug_job_ms_per_sec[JOB_LIGHT], debug_job_ms_per_sec[JOB_MESH], debug_remesh_ms_per_sec);
 	snprintf(left[10], DEBUG_LINE_LEN, "CPU %u PCT", debug_cpu_busy);
-	snprintf(left[11], DEBUG_LINE_LEN, "WORLD %u US (MAX %u)", debug_world_us, debug_world_peak_us);
+	snprintf(left[11], DEBUG_LINE_LEN, "WORLD %u US (MAX %u) ROOM %u", debug_world_us, debug_world_peak_us, debug_world_budget_us);
 	snprintf(left[12], DEBUG_LINE_LEN, "UPDATE %u US (MAX %u)", debug_update_us, debug_update_peak_us);
-	snprintf(left[13], DEBUG_LINE_LEN, "RENDER %u US (MAX %u)", debug_render_us, debug_render_peak_us);
-	snprintf(left[14], DEBUG_LINE_LEN, "GPU WAIT %u US (MAX %u)", debug_gpu_wait_us, debug_gpu_wait_peak_us);
+	snprintf(left[13], DEBUG_LINE_LEN, "RENDER CPU %u US (MAX %u) OVERLAY %u", debug_render_us, debug_render_peak_us, debug_overlay_us);
+	snprintf(left[14], DEBUG_LINE_LEN, "GPU %u US (MAX %u) WAIT %u (MAX %u)", debug_gpu_us, debug_gpu_peak_us, debug_gpu_wait_us, debug_gpu_wait_peak_us);
 	snprintf(left[15], DEBUG_LINE_LEN, "FALL %.2f", (double)velocity_y);
 	snprintf(left[16], DEBUG_LINE_LEN, "STEP MAX %u US (%s)", debug_step_peak_us, debug_step_peak_stage);
 	snprintf(left[17], DEBUG_LINE_LEN, "NEW CHUNKS/S %u.%u", debug_first_chunks_tenths / 10, debug_first_chunks_tenths % 10);
@@ -235,9 +267,28 @@ void draw_debug_overlay(void)
 	snprintf(left[22], DEBUG_LINE_LEN, "UPD PART:%u AMB:%u FIRE:%u FLUID:%u", debug_update_stage_us[UPD_PARTICLES], debug_update_stage_us[UPD_AMBIENCE], debug_update_stage_us[UPD_FIRE], debug_update_stage_us[UPD_FLUID]);
 	snprintf(left[23], DEBUG_LINE_LEN, "MAX ENT:%u MOB:%u PATH:%u SHOT:%u", debug_update_stage_peak_us[UPD_ENTITIES], debug_update_stage_peak_us[UPD_MOBS], debug_update_stage_peak_us[UPD_PATH], debug_update_stage_peak_us[UPD_SHOTS]);
 	snprintf(left[24], DEBUG_LINE_LEN, "MAX PART:%u AMB:%u FIRE:%u FLUID:%u", debug_update_stage_peak_us[UPD_PARTICLES], debug_update_stage_peak_us[UPD_AMBIENCE], debug_update_stage_peak_us[UPD_FIRE], debug_update_stage_peak_us[UPD_FLUID]);
-	snprintf(left[25], DEBUG_LINE_LEN, "SPIKE %u US: %s", debug_spike_us, debug_spike_name);
+	snprintf(left[25], DEBUG_LINE_LEN, "SPIKE %u US: %s %u US", debug_spike_us, debug_spike_name, debug_spike_part_us);
 	snprintf(left[20], DEBUG_LINE_LEN, "GPU POST US P:%u G:%u COPY:%u", debug_gpu_pass_us[GPU_PASS_POST], debug_gpu_pass_us[GPU_PASS_GUI], debug_gpu_pass_us[GPU_PASS_COPY]);
+	build_debug_column(&debug_columns[0], left, DEBUG_LEFT_LINES, 0, gui_width);
+}
 
+static void write_debug_right(f32 gui_width)
+{
+	static char right[DEBUG_RIGHT_LINES][DEBUG_LINE_LEN];
+	f32 feet_y = player_y - PLAYER_EYE_HEIGHT;
+	int block_x = floor_to_int(player_x), block_y = floor_to_int(feet_y), block_z = floor_to_int(player_z);
+	int chunk_x = chunk_coordinate(block_x), chunk_z = chunk_coordinate(block_z);
+	const WorldChunk *column = find_chunk(chunk_x, chunk_z);
+	int sky = light_level_at(LIGHT_SKY, block_x, block_y, block_z);
+	int block_light = light_level_at(LIGHT_BLOCK, block_x, block_y, block_z);
+	int light;
+	const char *facing, *towards, *biome = "None";
+	u32 days = (u32)(ticks_to_millisecs(diff_ticks(day_epoch, gettime())) / DAY_LENGTH_MS);
+	if (sky < 0) sky = 0;
+	if (block_light < 0) block_light = 0;
+	light = sky > block_light ? sky : block_light;
+	if (column) biome = biome_def(column_biome(column, block_x, block_z))->name;
+	facing_names(yaw, &facing, &towards);
 	snprintf(right[0], DEBUG_LINE_LEN, "XYZ: %.3f / %.3f / %.3f", (double)player_x, (double)feet_y, (double)player_z);
 	snprintf(right[1], DEBUG_LINE_LEN, "Block: %d %d %d", block_x, block_y, block_z);
 	snprintf(right[2], DEBUG_LINE_LEN, "Chunk: %d %d %d in %d %d", block_x - chunk_x * CHUNK_SIZE, block_y, block_z - chunk_z * CHUNK_SIZE, chunk_x, chunk_z);
@@ -250,21 +301,32 @@ void draw_debug_overlay(void)
 	else snprintf(right[8], DEBUG_LINE_LEN, "TARGET NONE");
 	snprintf(right[9], DEBUG_LINE_LEN, "HELD %s", placeable_block_name(selected_block));
 	snprintf(right[10], DEBUG_LINE_LEN, "SHEETS %u BANDS %u KEPT %u", debug_sheet_chunks, debug_bands_before, debug_bands_after);
+	build_debug_column(&debug_columns[1], right, DEBUG_RIGHT_LINES, 1, gui_width);
+}
 
+void draw_debug_overlay(void)
+{
+	static u32 last_left, last_right;
+	const f32 gui_width = (f32)viewport_width / GUI_SCALE;
+	/* the two columns are redone in different frames */
+	if (!debug_columns[0].boxes || video_frames - last_left >= DEBUG_REFRESH_FRAMES) {
+		write_debug_left(gui_width);
+		last_left = video_frames;
+	} else if (!debug_columns[1].boxes || video_frames - last_right >= DEBUG_REFRESH_FRAMES) {
+		write_debug_right(gui_width);
+		last_right = video_frames;
+	}
 	overlay_depth = 2.0f;
 	overlay_half_height = overlay_depth * tanf(view_fov * PI / 360.0f);
 	overlay_half_width = overlay_half_height * display_aspect;
 	overlay_scale_x = 2.0f * overlay_half_width / viewport_width;
 	overlay_scale_y = 2.0f * overlay_half_height / viewport_height;
-	guMtxIdentity(identity);
-	GX_LoadPosMtxImm(identity, GX_PNMTX0);
 	GX_SetCurrentMtx(GX_PNMTX0);
 	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
 	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
 	GX_SetColorUpdate(GX_TRUE);
 	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
-	draw_debug_column(left, DEBUG_LEFT_LINES, 0, gui_width);
-	draw_debug_column(right, DEBUG_RIGHT_LINES, 1, gui_width);
+	draw_debug_columns();
 	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
 	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
 	GX_SetCurrentMtx(GX_PNMTX0);
@@ -277,7 +339,7 @@ static u32 span_us(u64 start, u64 end)
 	return (u32)ticks_to_microsecs(diff_ticks(start, end));
 }
 
-/* Keeps the largest value seen since boot. */
+/* Keeps the largest value seen. The peaks on the overlay start over every 300 frames. */
 static void track_peak(u32 value, u32 *peak)
 {
 	if (value > *peak) *peak = value;
@@ -337,7 +399,8 @@ void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 
 		if (++peak_frames >= 300) {
 			peak_frames = 0;
 			memset(debug_update_stage_peak_us, 0, sizeof(debug_update_stage_peak_us));
-			debug_update_peak_us = 0;
+			debug_update_peak_us = debug_world_peak_us = debug_render_peak_us = 0;
+			debug_gpu_wait_peak_us = debug_gpu_peak_us = 0;
 		}
 		for (stage = 0; stage < UPD_COUNT; ++stage) {
 			debug_update_stage_us[stage] = stage_us[stage];
@@ -348,6 +411,7 @@ void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 
 	debug_world_us = span_us(world_start, render_start);
 	debug_gpu_wait_us = span_us(wait_start, gpu_done);
 	debug_render_us = span_us(render_start, wait_start) + span_us(flip_done, frame_end);
+	debug_render_us -= debug_overlay_us < debug_render_us ? debug_overlay_us : debug_render_us;
 	nonworld_us = span_us(frame_start, world_start) + span_us(render_start, wait_start) + span_us(flip_done, frame_end);
 	cpu_us = nonworld_us + debug_world_us;
 	debug_cpu_busy = cpu_us * 100 / frame_budget_us;
@@ -356,7 +420,7 @@ void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 
 		static u32 spike_age;
 		if (++spike_age > 1200) {
 			spike_age = 0;
-			debug_spike_us = 0;
+			debug_spike_us = debug_spike_part_us = 0;
 			debug_spike_name = "NONE";
 		}
 		if (cpu_us > frame_budget_us + frame_budget_us / 2 && cpu_us > debug_spike_us / 2) {
@@ -370,9 +434,16 @@ void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 
 					worst = names[stage];
 				}
 			if (sound_last_work_us() > worst_us) { worst_us = sound_last_work_us(); worst = "SOUND"; }
-			if (debug_world_us > worst_us) { worst_us = debug_world_us; worst = "WORLD JOBS"; }
+			{
+				/* everything before the update: the player, crops, weather, chunks coming and going */
+				u32 player_us = span_us(frame_start, update_start), sound_us = sound_last_work_us();
+				player_us -= sound_us < player_us ? sound_us : player_us;
+				if (player_us > worst_us) { worst_us = player_us; worst = "PLAYER"; }
+			}
+			if (debug_world_us > worst_us) { worst_us = debug_world_us; worst = debug_world_call_peak_us > debug_world_us / 2 ? debug_world_call_peak_stage : "WORLD JOBS"; }
 			if (debug_render_us > worst_us) { worst_us = debug_render_us; worst = "RENDER"; }
 			debug_spike_us = cpu_us;
+			debug_spike_part_us = worst_us;
 			debug_spike_name = worst;
 			spike_age = 0;
 		}
@@ -382,6 +453,7 @@ void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 
 	track_peak(debug_world_us, &debug_world_peak_us);
 	track_peak(debug_render_us, &debug_render_peak_us);
 	track_peak(debug_gpu_wait_us, &debug_gpu_wait_peak_us);
+	track_peak(debug_gpu_us, &debug_gpu_peak_us);
 	fps_window_frames++;
 	elapsed_us = ticks_to_microsecs(diff_ticks(fps_window_start, frame_end));
 	if (elapsed_us >= 1000000) {
@@ -869,8 +941,8 @@ static const char *const wii_control_lines[] = {
 };
 
 static const char *const gc_control_lines[] = {
-	"Left stick: move", "C-stick or D-pad: look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "Z (+ D-pad): switch item",
-	"X: inventory", "Y: sneak, climb down", "In inventory: Z halves,", "Y quick move, click drops", "R (light): destroy", "L (light): place", "Start: pause menu"
+	"Left stick: move", "C-stick: look", "A: jump (select in menus)", "A twice: fly (creative)", "B: sneak; back in menus", "Y (+ D-pad): switch item",
+	"Y + D-pad up: view", "X: inventory", "In inventory: Y halves,", "Z quick move, click drops", "R (light): destroy", "L (light): place", "Start: pause menu"
 };
 
 /* Controller photo with its button list for the selected tab. */
@@ -1361,6 +1433,131 @@ static void draw_underwater_overlay(f32 gui_width, f32 gui_height)
 }
 
 /* GuiAchievement: the panel drops in at the top right, stays, and goes back up over three seconds. */
+static void draw_tile(int tile, f32 x, f32 y, f32 w, f32 h, GXColor shade)
+{
+	gui_bind(&block_atlas_texture);
+	gui_quad(x, y, w, h, atlas_u(tile, 0.0f, &block_grid), atlas_v(tile, 0.0f, &block_grid), atlas_u(tile, w / 16.0f, &block_grid), atlas_v(tile, h / 16.0f, &block_grid), shade);
+}
+
+/* GuiAchievements: the tree over a ground of blocks that goes from grass down to bedrock, inside the window's frame. */
+void draw_achievements_screen(void)
+{
+	static const int ground[5] = { BLOCK_SAND, BLOCK_DIRT, BLOCK_STONE, BLOCK_STONE, BLOCK_BEDROCK };
+	f32 gui_width = (f32)viewport_width / GUI_SCALE, wx = floorf((gui_width - 256.0f) * 0.5f), wy = 2.0f, vx = wx + 16.0f, vy = wy + 17.0f;
+	const f32 vw = 224.0f, vh = 155.0f;
+	GXColor dim = { 110, 110, 110, 255 }, black = { 0, 0, 0, 255 }, done = { 0, 160, 0, 255 }, open = { 90, 200, 90, 255 }, grey = { 70, 70, 70, 255 }, title = { 64, 64, 64, 255 }, cursor = { 255, 255, 255, 110 }, panel = { 0, 0, 0, 200 }, red = { 255, 128, 128, 255 }, green = { 140, 255, 140, 255 }, light = { 190, 190, 190, 255 };
+	const char *name, *about;
+	int icon, col, row, parent, i, at_col, at_row;
+	f32 ox, oy;
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	achievement_info(achievement_cursor, &name, &about, &icon, &at_col, &at_row, &parent);
+	/* the chosen one is held in the middle */
+	ox = vx + vw * 0.5f - 11.0f - (f32)(at_col * 24);
+	oy = vy + vh * 0.5f - 11.0f - (f32)(at_row * 24);
+	{
+		int scroll_x = (at_col + 40) * 24, scroll_y = (at_row + 40) * 24, first_x = scroll_x / 16, first_y = scroll_y / 16, tx, ty;
+		for (ty = 0; ty <= (int)vh / 16; ++ty)
+			for (tx = 0; tx <= (int)vw / 16; ++tx) {
+				f32 x = vx + (f32)(tx * 16 - scroll_x % 16), y = vy + (f32)(ty * 16 - scroll_y % 16);
+				int deep = (first_y + ty - 52) / 6, noise = ((first_x + tx) * 7 + (first_y + ty) * 13) % 11;
+				deep = deep < 0 ? 0 : deep > 4 ? 4 : deep;
+				draw_tile(block_def(noise == 0 && deep >= 2 ? BLOCK_COAL_ORE : ground[deep])->tile[0], x, y, 16.0f, 16.0f, dim);
+			}
+	}
+	/* lines from each to the one it needs, clipped to the view */
+	for (i = 0; i < ACH_COUNT; ++i) {
+		const char *pname, *pabout;
+		int picon, pcol, prow, pparent, k;
+		GXColor line;
+		achievement_info(i, &name, &about, &icon, &col, &row, &parent);
+		if (parent < 0) continue;
+		achievement_info(parent, &pname, &pabout, &picon, &pcol, &prow, &pparent);
+		line = achievement_earned(i) ? done : achievement_earned(parent) ? open : black;
+		for (k = 0; k < 2; ++k) {
+			f32 ax = ox + 11.0f + (f32)(pcol * 24), ay = oy + 11.0f + (f32)(prow * 24), bx = ox + 11.0f + (f32)(col * 24), by = oy + 11.0f + (f32)(row * 24);
+			f32 x0 = k ? bx : fminf(ax, bx), x1 = k ? bx + 1.0f : fmaxf(ax, bx) + 1.0f, y0 = k ? fminf(ay, by) : ay, y1 = k ? fmaxf(ay, by) + 1.0f : ay + 1.0f;
+			x0 = fmaxf(x0, vx); x1 = fminf(x1, vx + vw); y0 = fmaxf(y0, vy); y1 = fminf(y1, vy + vh);
+			if (x1 > x0 && y1 > y0) draw_gui_box(x0, y0, x1 - x0, y1 - y0, line);
+		}
+	}
+	for (i = 0; i < ACH_COUNT; ++i) {
+		f32 x, y;
+		int special;
+		achievement_info(i, &name, &about, &icon, &col, &row, &parent);
+		x = ox + (f32)(col * 24) - 2.0f;
+		y = oy + (f32)(row * 24) - 2.0f;
+		if (x < vx - 10.0f || y < vy - 10.0f || x > vx + vw - 16.0f || y > vy + vh - 16.0f) continue;
+		special = i == ACH_DIAMONDS || i == ACH_FLY_PIG || i == ACH_SNIPE || i == ACH_ON_A_RAIL || i == ACH_OVERKILL || i == ACH_KILL_WITHER;
+		gui_bind(&achievement_texture);
+		gui_sprite(x, y, 26.0f, 26.0f, special ? 26.0f : 0.0f, 202.0f, 26.0f, 26.0f, 256.0f, 256.0f, achievement_earned(i) ? MENU_WHITE : parent < 0 || achievement_earned(parent) ? dim : grey);
+		draw_hud_item(icon, x + 5.0f, y + 5.0f);
+		if (i == achievement_cursor) draw_gui_box(x + 3.0f, y + 3.0f, 20.0f, 20.0f, cursor);
+	}
+	gui_bind(&achievement_texture);
+	gui_sprite(wx, wy, 256.0f, 202.0f, 0.0f, 0.0f, 256.0f, 202.0f, 256.0f, 256.0f, MENU_WHITE);
+	gui_text("Achievements", wx + 15.0f, wy + 5.0f, title);
+	achievement_info(achievement_cursor, &name, &about, &icon, &col, &row, &parent);
+	draw_gui_box(wx + 8.0f, wy + 202.0f, 240.0f, 33.0f, panel);
+	gui_text(name, wx + 13.0f, wy + 204.0f, MENU_WHITE);
+	gui_text(about, wx + 13.0f, wy + 214.0f, light);
+	if (achievement_earned(achievement_cursor)) gui_text("Taken!", wx + 13.0f, wy + 224.0f, green);
+	else if (parent >= 0 && !achievement_earned(parent)) {
+		char needs[64];
+		const char *pname, *pabout;
+		int picon, pcol, prow, pparent;
+		achievement_info(parent, &pname, &pabout, &picon, &pcol, &prow, &pparent);
+		snprintf(needs, sizeof needs, "Requires '%s'", pname);
+		gui_text(needs, wx + 13.0f, wy + 224.0f, red);
+	}
+}
+
+/* GuiStats: General, Blocks, Items and Mobs, with sixteen rows in view. */
+void draw_stats_screen(void)
+{
+	static const char *const tabs[STATS_TABS] = { "General", "Blocks", "Items", "Mobs" };
+	static const char *const heads[2] = { "Mined  Crafted  Used", "Crafted  Used  Broke" };
+	f32 gui_width = (f32)viewport_width / GUI_SCALE, x = floorf((gui_width - 260.0f) * 0.5f);
+	GXColor back = { 0, 0, 0, 180 }, stripe = { 255, 255, 255, 14 }, grey = { 160, 160, 160, 255 }, yellow = { 255, 255, 0, 255 };
+	int i, n, rows = stats_rows(stats_tab);
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	draw_gui_box(x - 6.0f, 4.0f, 272.0f, 230.0f, back);
+	gui_text("Statistics", x, 8.0f, MENU_WHITE);
+	for (i = 0; i < STATS_TABS; ++i) gui_text(tabs[i], x + 90.0f + i * 45.0f, 8.0f, i == stats_tab ? yellow : grey);
+	if (stats_tab == STATS_BLOCKS || stats_tab == STATS_ITEMS) gui_text(heads[stats_tab == STATS_ITEMS], x + 130.0f, 22.0f, grey);
+	if (!rows) gui_text("Nothing yet", x, 40.0f, grey);
+	for (n = 0; n < 16 && stats_scroll + n < rows; ++n) {
+		f32 y = 34.0f + n * 12.0f;
+		char value[24];
+		if (n & 1) draw_gui_box(x - 2.0f, y - 2.0f, 264.0f, 12.0f, stripe);
+		if (stats_tab == STATS_GENERAL) {
+			const char *name = stats_general_row(stats_scroll + n, value, sizeof value);
+			gui_text(name, x, y, MENU_WHITE);
+			gui_text(value, x + 260.0f - (f32)font_text_width(value), y, MENU_WHITE);
+		} else if (stats_tab == STATS_MOBS) {
+			int kind = stats_mob_row(stats_scroll + n);
+			char line[64];
+			snprintf(line, sizeof line, "%s: killed %u, killed you %u", stats_mob_name(kind), (unsigned)progress.killed[kind], (unsigned)progress.killed_by[kind]);
+			gui_text(line, x, y, MENU_WHITE);
+		} else {
+			const ItemStat *s = stats_item_row(stats_tab, stats_scroll + n);
+			ItemStack stack;
+			char label[64];
+			static const u8 columns[2][3] = { { BY_MINED, BY_CRAFTED, BY_USED }, { BY_CRAFTED, BY_USED, BY_BROKEN } };
+			memset(&stack, 0, sizeof stack);
+			stack.item = s->item;
+			stack.count = 1;
+			stack_display_name(&stack, label, sizeof label);
+			label[20] = 0;
+			gui_text(label, x, y, MENU_WHITE);
+			for (i = 0; i < 3; ++i) {
+				snprintf(value, sizeof value, "%u", (unsigned)s->count[columns[stats_tab == STATS_ITEMS][i]]);
+				gui_text(value, x + 160.0f + i * 45.0f - (f32)font_text_width(value), y, MENU_WHITE);
+			}
+		}
+	}
+	gui_text("Left/Right: page   Up/Down: scroll   Back: close", x, 226.0f, grey);
+}
+
 void draw_achievement_toast(void)
 {
 	const char *name;
@@ -1404,6 +1601,22 @@ static void draw_held_name(f32 gui_width, f32 top)
 	gui_text_centered(name, gui_width * 0.5f, top - (survival_active ? 37.0f : 23.0f), white); /* GuiIngame: 59 up from the bottom, 45 with no bars */
 }
 
+void gui_map(GXTexObj *tex, f32 x, f32 y, f32 size, f32 at_x, f32 at_y, f32 heading)
+{
+	GXColor edge = { 150, 120, 80, 255 }, paper = { 214, 190, 150, 255 }, mark = { 255, 255, 255, 255 }, rim = { 20, 20, 20, 255 };
+	f32 mx = x + at_x * size, my = y + at_y * size, dx = sinf(heading), dy = cosf(heading);
+	int i;
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	draw_gui_box(x - 6.0f, y - 6.0f, size + 12.0f, size + 12.0f, edge);
+	draw_gui_box(x - 4.0f, y - 4.0f, size + 8.0f, size + 8.0f, paper);
+	gui_bind(tex);
+	gui_quad(x, y, size, size, 0.0f, 0.0f, 1.0f, 1.0f, MENU_WHITE);
+	/* the pointer: a dot with a tail the way the holder faces, north up */
+	draw_gui_box(mx - 2.0f, my - 2.0f, 4.0f, 4.0f, rim);
+	draw_gui_box(mx - 1.0f, my - 1.0f, 2.0f, 2.0f, mark);
+	for (i = 1; i <= 3; ++i) draw_gui_box(mx + dx * (f32)i * 1.5f - 0.75f, my + dy * (f32)i * 1.5f - 0.75f, 1.5f, 1.5f, i == 3 ? rim : mark);
+}
+
 void draw_hud(void)
 {
 	f32 gui_width = (f32)viewport_width / GUI_SCALE;
@@ -1424,6 +1637,7 @@ void draw_hud(void)
 	}
 	draw_hotbar_row(left, top, survival_active);
 	draw_held_name(gui_width, top);
+	if (inventory[hotbar_selection].count && inventory[hotbar_selection].item == ITEM_MAP) relics_draw_map(gui_width - 116.0f, floorf(gui_height * 0.5f) - 70.0f, 104.0f);
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	if (survival_active) {
 		gui_bind(&hud_icons_texture);
@@ -1570,9 +1784,9 @@ static void draw_container_hints(f32 gui_width, f32 gui_height)
 	line[0] = 0;
 	if (held && !output) strcat(line, "A Place  ");
 	else if (here) strcat(line, "A Take  ");
-	if (held && !output) strcat(line, input_gamecube ? "Z Place One  " : "1 Place One  ");
-	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "Z Half  " : "1 Half  ");
-	if (!held && here) strcat(line, input_gamecube ? "Y Quick Move  " : "Z Quick Move  ");
+	if (held && !output) strcat(line, input_gamecube ? "Y Place One  " : "1 Place One  ");
+	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "Y Half  " : "1 Half  ");
+	if (!held && here) strcat(line, input_gamecube ? "Z Quick Move  " : "Z Quick Move  ");
 	if (held || (here && s->type != UT_OUT_CRAFT)) strcat(line, input_gamecube ? "R-click Drop  " : "+ Drop  ");
 	strcat(line, "B Exit");
 	width = (f32)font_text_width(line);
@@ -1654,7 +1868,7 @@ static void draw_keyboard(f32 gui_width, f32 gui_height, GXColor board, GXColor 
 		if (key_row == KEY_ROWS && c == key_column) draw_gui_box(x, y, w - 1.0f, 17.0f, light);
 		gui_text(labels[actions[c]], x + floorf((w - (f32)font_text_width(labels[actions[c]])) * 0.5f), y + 4.0f, MENU_WHITE);
 	}
-	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  Z Delete" : "A Type  2 Shift  1 Delete", done_hint);
+	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  Y Delete" : "A Type  2 Shift  1 Delete", done_hint);
 	gui_text(hint, cx - floorf((f32)font_text_width(hint) * 0.5f), gui_height - 20.0f, MENU_WHITE);
 }
 
@@ -1851,10 +2065,10 @@ static void draw_name_tag(void)
 
 static void draw_container_screen(void)
 {
-	static const u16 origin[10][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256}, {256, 0} };
+	static const u16 origin[13][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256}, {256, 0}, {768, 384}, {768, 467}, {0, 424} };
 	GXColor dim = { 16, 16, 16, 190 }, light = { 255, 255, 255, 110 }, label = { 64, 64, 64, 255 };
 	f32 gui_width = (f32)viewport_width / GUI_SCALE, gui_height = (f32)viewport_height / GUI_SCALE;
-	f32 panel_h = container_kind == UI_CHEST ? 168.0f : 166.0f;
+	f32 panel_h = container_kind == UI_CHEST ? 168.0f : container_kind == UI_HOPPER ? 133.0f : 166.0f;
 	f32 px = floorf((gui_width - 176.0f) * 0.5f), py = floorf((gui_height - panel_h) * 0.5f);
 	f32 ox = (f32)origin[container_kind][0], oy = (f32)origin[container_kind][1];
 	const TileEntity *te = container_tile();
@@ -1883,6 +2097,29 @@ static void draw_container_screen(void)
 		if (mobs_pack_slots(container_horse_index())) gui_sprite(px + 79.0f, py + 17.0f, 90.0f, 54.0f, 144.0f, 168.0f, 90.0f, 54.0f, 1024.0f, 512.0f, MENU_WHITE);
 		draw_horse_portrait(px + 51.0f, py + 60.0f);
 		gui_bind(&container_texture);
+	} else if (container_kind == UI_TRADE) {
+		int index, count, spent;
+		const Offer *offer = container_offer(&index, &count, &spent);
+		gui_sprite(px, py, 176.0f, 84.0f, ox, oy, 176.0f, 84.0f, 1024.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py + 84.0f, 176.0f, 82.0f, 256.0f, 84.0f, 176.0f, 82.0f, 1024.0f, 512.0f, MENU_WHITE);
+		if (offer) {
+			/* GuiMerchant: the buttons grey out at either end, and a spent offer is crossed out */
+			gui_sprite(px + 17.0f, py + 23.0f, 12.0f, 19.0f, index > 0 ? 176.0f : 200.0f, 443.0f, 12.0f, 19.0f, 1024.0f, 512.0f, MENU_WHITE);
+			gui_sprite(px + 147.0f, py + 23.0f, 12.0f, 19.0f, index < count - 1 ? 176.0f : 200.0f, 424.0f, 12.0f, 19.0f, 1024.0f, 512.0f, MENU_WHITE);
+			if (spent) {
+				gui_sprite(px + 83.0f, py + 21.0f, 28.0f, 21.0f, 176.0f, 464.0f, 28.0f, 21.0f, 1024.0f, 512.0f, MENU_WHITE);
+				gui_sprite(px + 83.0f, py + 49.0f, 28.0f, 21.0f, 176.0f, 464.0f, 28.0f, 21.0f, 1024.0f, 512.0f, MENU_WHITE);
+			}
+			draw_slot_stack(&offer->buy, px + 36.0f, py + 24.0f, 1);
+			if (offer->extra.count) draw_slot_stack(&offer->extra, px + 62.0f, py + 24.0f, 1);
+			draw_slot_stack(&offer->sell, px + 120.0f, py + 24.0f, 1);
+		}
+		gui_bind(&container_texture);
+	} else if (container_kind == UI_DISPENSER || container_kind == UI_HOPPER) {
+		/* their own top over the inventory half of the crafting table's panel */
+		f32 top = container_kind == UI_HOPPER ? 44.0f : 83.0f, from = container_kind == UI_HOPPER ? 77.0f : 83.0f;
+		gui_sprite(px, py, 176.0f, top, ox, oy, 176.0f, top, 1024.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py + top, 176.0f, 166.0f - from, 256.0f, from, 176.0f, 166.0f - from, 1024.0f, 512.0f, MENU_WHITE);
 	} else {
 		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 1024.0f, 512.0f, MENU_WHITE);
 	}
@@ -1910,6 +2147,12 @@ static void draw_container_screen(void)
 	else if (container_kind == UI_FURNACE) gui_text("Furnace", px + (176.0f - (f32)font_text_width("Furnace")) * 0.5f, py + 6.0f, label);
 	else if (container_kind == UI_CHEST) gui_text("Chest", px + 8.0f, py + 6.0f, label);
 	else if (container_kind == UI_HORSE) gui_text(mobs_horse_title(container_horse_index()), px + 8.0f, py + 6.0f, label);
+	else if (container_kind == UI_TRADE) gui_text(container_trade_title(), px + (176.0f - (f32)font_text_width(container_trade_title())) * 0.5f, py + 6.0f, label);
+	else if (container_kind == UI_HOPPER) gui_text("Item Hopper", px + 8.0f, py + 6.0f, label);
+	else if (container_kind == UI_DISPENSER && te) {
+		const char *title = block_at(te->x, te->y, te->z) == BLOCK_DROPPER ? "Dropper" : "Dispenser";
+		gui_text(title, px + (176.0f - (f32)font_text_width(title)) * 0.5f, py + 6.0f, label);
+	}
 	if (container_kind != UI_INVENTORY) gui_text("Inventory", px + 8.0f, py + panel_h - 94.0f, label);
 	/* an empty armor slot shows the outline of what goes there, from the icons beside the inventory panel */
 	gui_bind(&container_texture);
@@ -1924,6 +2167,11 @@ static void draw_container_screen(void)
 		draw_slot_stack(&held_stack, px + ui_slots[ui_cursor].x + 4.0f, py + ui_slots[ui_cursor].y + 4.0f, 1);
 	} else if (ui_slots[ui_cursor].stack->count) {
 		draw_item_tooltip(ui_slots[ui_cursor].stack, px + ui_slots[ui_cursor].x + 14.0f, py + ui_slots[ui_cursor].y - 12.0f, gui_width);
+	} else if (ui_slots[ui_cursor].type == UT_ARROW) {
+		/* on an arrow, what the shown offer sells can be read before paying for it */
+		int index, count, spent;
+		const Offer *offer = container_offer(&index, &count, &spent);
+		if (offer) draw_item_tooltip(&offer->sell, px + 134.0f, py + 12.0f, gui_width);
 	}
 }
 

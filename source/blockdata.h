@@ -10,7 +10,8 @@ u8 *bdata_pack(u32 *bytes);
 void bdata_unpack(const u8 *data, u32 bytes);
 
 /* Block entities: chest and furnace contents, with the furnace fire and cook clocks. */
-enum { TILE_CHEST = 1, TILE_FURNACE = 2, TILE_BREWING = 3 };
+enum { TILE_CHEST = 1, TILE_FURNACE = 2, TILE_BREWING = 3, TILE_DISPENSER = 4, TILE_HOPPER = 5 };
+int tile_slot_count(int type);
 #define TILE_SLOTS 27
 #define TILE_MAX 128
 typedef struct {

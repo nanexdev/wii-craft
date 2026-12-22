@@ -205,10 +205,13 @@
 #define RENDER_PASS_MASK 0xFFu
 
 /* Block atlas tile order must match tools/prepare_block_atlas.py. Grid of 16 px tiles, row by row, 256 tiles max. */
-#define TILE_COLUMNS 16
-#define TILE_ROWS 16
-/* Each atlas cell holds its tile repeated TILE_REPEAT by TILE_REPEAT times, so merged faces can tile it without fract(). */
-#define TILE_REPEAT 4
+#define TILE_COLUMNS 32 /* the block atlas */
+#define TILE_ROWS 32
+#define ITEM_COLUMNS 16 /* the item atlas */
+#define ITEM_ROWS 32
+/* Each cell of the block atlas holds its tile TILE_REPEAT by TILE_REPEAT times, which keeps a neighbouring tile off its edges. */
+#define TILE_REPEAT 2
+#define TINT_REPEAT 4 /* the tint atlas, see tools/prepare_tint_textures.py */
 
 #define DIRT_TILE 0
 
@@ -371,6 +374,64 @@
 #define BREWING_BASE_TILE 228
 #define BREWING_STAND_TILE 229
 #define NETHER_WART_TILE 230
+/* later blocks, see block2_list.h */
+#define STAINED_GLASS_TILE 235
+#define STAINED_PANE_TOP_TILE 251
+#define IRON_BARS_TILE 267
+#define COBWEB_TILE 268
+#define SAPLING_ACACIA_TILE 269
+#define JACK_FRONT_TILE 270
+#define SUNFLOWER_BOTTOM_TILE 271
+#define SUNFLOWER_TOP_TILE 272
+#define SUNFLOWER_FRONT_TILE 273
+#define SUNFLOWER_BACK_TILE 274
+#define LILAC_BOTTOM_TILE 275
+#define LILAC_TOP_TILE 276
+#define ROSE_BUSH_BOTTOM_TILE 277
+#define ROSE_BUSH_TOP_TILE 278
+#define PEONY_BOTTOM_TILE 279
+#define PEONY_TOP_TILE 280
+#define CAKE_TOP_TILE 281
+#define CAKE_SIDE_TILE 282
+#define CAKE_INNER_TILE 283
+#define CAKE_BOTTOM_TILE 284
+#define CAULDRON_TOP_TILE 285
+#define CAULDRON_SIDE_TILE 286
+#define CAULDRON_BOTTOM_TILE 287
+#define CAULDRON_INNER_TILE 288
+#define FLOWER_POT_TILE 289
+#define COCOA_TILE 290
+#define CAULDRON_WATER_TILE 293
+#define ENDER_CHEST_TILE 294
+#define DUST_TILE 341 /* four strengths of the cross */
+#define DUST_LINE_TILE 345 /* four strengths, along x then along z */
+#define RS_TORCH_ON_TILE 303
+#define RS_TORCH_OFF_TILE 304
+#define LEVER_TILE 305
+#define REPEATER_OFF_TILE 306
+#define REPEATER_ON_TILE 310
+#define COMPARATOR_OFF_TILE 314
+#define COMPARATOR_ON_TILE 318
+#define PISTON_TOP_TILE 322
+#define PISTON_STICKY_TILE 323
+#define PISTON_BOTTOM_TILE 324
+#define PISTON_INNER_TILE 325
+#define PISTON_SIDE_TILE 326
+#define DISPENSER_FRONT_TILE 330
+#define DROPPER_FRONT_TILE 332
+#define HOPPER_OUTSIDE_TILE 334
+#define HOPPER_TOP_TILE 335
+#define HOPPER_INSIDE_TILE 336
+#define DAYLIGHT_TOP_TILE 337
+#define DAYLIGHT_SIDE_TILE 338
+#define TRIPWIRE_TILE 339
+#define TRIPWIRE_HOOK_TILE 340
+#define RAIL_TILE 353 /* along z, then along x */
+#define RAIL_CURVE_TILE 355 /* south-east, south-west, north-west, north-east */
+#define GOLDEN_RAIL_TILE 359 /* off along z and x, then powered */
+#define DETECTOR_RAIL_TILE 363
+#define ACTIVATOR_RAIL_TILE 367
+#define SKULL_TILE 371 /* per head: top, bottom, front, back, right, left */
 #define FIRE_TILE 159 /* the first frame of the fire, for the inventory icon; the block itself draws from fire_strip.tpl */
 #define FIRE_MAX 192 /* fire blocks drawn at once */
 
@@ -481,8 +542,10 @@
 #define MUSHROOM_BLOCK_STEM_TILE 158
 
 /* Grass tint atlas order must match tools/prepare_tint_textures.py */
-#define TINT_TILE_COUNT 11 /* grass, grass overlay, tall grass, fern, four leaf tiles, vine, lily pad, glass, side by side */
+#define TINT_TILE_COUNT 15 /* grass, grass overlay, tall grass, fern, four leaf tiles, vine, lily pad, glass, side by side */
 #define GLASS_TINT_TILE 10
+#define DOUBLE_GRASS_TINT_TILE 11 /* bottom, then top */
+#define DOUBLE_FERN_TINT_TILE 13
 
 #define GRASS_TOP_TILE 0
 
@@ -554,6 +617,13 @@ enum { UPD_ENTITIES, UPD_MOBS, UPD_PATH, UPD_SHOTS, UPD_PARTICLES, UPD_AMBIENCE,
 
 #define LAVA_LIGHT 15 /* block light emitted by lava */
 
+/* A block id. The ids of block_list.h fit the one byte a chunk cell has; those of block2_list.h start above every item id and are kept beside the cells, see world.h. */
+typedef u16 BlockId;
+#define BLOCK2_FIRST 1024
+#define CELL_FIXED 250 /* cells from here up stand for a block2_list.h id: 250 to 254 for one opaque cube each, 255 for any other */
+#define CELL_EXT 255
+#define EXT_SECTIONS (CHUNK_HEIGHT / 16)
+
 /* Block and item ids. Generated from block_list.h, in table order. */
 typedef enum {
 #define BLOCK_ENTRY(id, def) BLOCK_##id,
@@ -561,6 +631,16 @@ typedef enum {
 #undef BLOCK_ENTRY
 	BLOCK_COUNT
 } Block;
+_Static_assert(BLOCK_COUNT <= CELL_FIXED, "block_list.h is full, add to block2_list.h");
+
+typedef enum {
+	BLOCK2_BEFORE_FIRST = BLOCK2_FIRST - 1,
+#define BLOCK_ENTRY(id, def) BLOCK_##id,
+#include "block2_list.h"
+#undef BLOCK_ENTRY
+	BLOCK2_END
+} Block2;
+#define BLOCK2_COUNT (BLOCK2_END - BLOCK2_FIRST)
 
 /* Item ids. Block items keep their Block id; other items follow from ITEM_FIRST, one per line in item_list.h. */
 typedef enum {
@@ -594,6 +674,8 @@ typedef enum {
 #define BF_SLAB (1u << 18) /* slab item: its top half is placed under a block, see shape_for_placement */
 #define BF_STAIRS (1u << 19) /* stairs item: its eight variants follow it in facing and half order */
 #define BF_CROP (1u << 21) /* crop: four crossed planes, tile from the growth age in block data */
+#define BF_PANE (1u << 24) /* a thin post with arms toward what it joins: glass panes and iron bars */
+#define BF_WALLBLOCK (1u << 25) /* cobblestone wall */
 #define BF_DATA (1u << 22) /* the cell keeps a data byte (facing, age, moisture) in the block data table, cleared when the block goes */
 #define BF_CLEAR (1u << 23) /* full cube that light passes through, hiding only the faces between two of its kind: glass */
 #define BF_DOOR (1u << 20) /* door half: 16 variants follow the item, see block_list.h. Lower half needs solid ground and opens on place. */
@@ -602,13 +684,14 @@ typedef enum {
 typedef struct {
 	u8 min[3];
 	u8 max[3];
-	u8 tile[3];
+	u16 tile[3];
 	u8 flip;
 	u8 rot; /* 1: the top face samples its texture turned a quarter, as the anvil's X-aligned form does */
 	u8 front_mask; /* faces (bit per face) that use front_tile instead of the side tile: furnace and chest fronts */
-	u8 front_tile;
+	u16 front_tile;
 	u8 chest; /* CHEST_PART_*: the faces take the chest's own tiles, see chest_face_tile. 0 for every other box */
 	u8 turn; /* a chest's facing, a face number: its texels turn with it */
+	const u16 *faces; /* six tiles in face order, in place of all the above, or NULL */
 } ModelBox;
 enum { CHEST_PART_BODY = 1, CHEST_PART_OPEN, CHEST_PART_LID, CHEST_PART_LATCH };
 
@@ -619,15 +702,16 @@ typedef struct {
 	u8 layer; /* RenderLayer for fluids, cross sprites and wall sprites */
 	u8 fluid; /* FluidKind */
 	u8 level; /* fluid amount, 8 for a source */
-	u8 tile[3]; /* atlas tiles: top, side, bottom */
+	u16 tile[3]; /* atlas tiles: top, side, bottom */
 	u8 tint; /* TINT_KIND */
-	u8 tint_tile[2]; /* tint atlas tile for face 0 and for the other faces */
+	u16 tint_tile[2]; /* tint atlas tile for face 0 and for the other faces */
 	u8 tint_faces; /* bit per face drawn in the tint layer */
 	u8 tint_opaque_faces; /* subset of tint_faces with no alpha test, drawn in LAYER_TINT_OPAQUE */
 	u8 skip_opaque; /* bit per face not drawn in the opaque layer */
 	u8 wall_side; /* side of a wall sprite: 0 west, 1 east, 2 north, 3 south */
-	u8 wall_variant; /* wall item: first wall variant id */
-	u8 drop; /* block left behind when broken, 0 for itself */
+	BlockId wall_variant; /* wall item: first wall variant id */
+	BlockId drop; /* block left behind when broken, 0 for itself */
+	u8 cell; /* block2_list.h: the fixed cell byte of an opaque cube, 0 for CELL_EXT */
 	u8 xp; /* experience orbs when broken */
 	u8 emission; /* block light, 0 to 15 */
 	u8 model_count; /* boxes in model, 0 for none */
@@ -646,7 +730,7 @@ typedef enum {
 
 typedef enum { FLUID_WATER, FLUID_LAVA, FLUID_COUNT } FluidKind;
 
-typedef enum { LAYER_OPAQUE, LAYER_TINT, LAYER_TINT_OPAQUE, LAYER_CUTOUT, LAYER_LAVA, LAYER_LAVA_FLOW, LAYER_WATER, LAYER_WALL, LAYER_VINE, LAYER_COUNT } RenderLayer;
+typedef enum { LAYER_OPAQUE, LAYER_TINT, LAYER_TINT_OPAQUE, LAYER_CUTOUT, LAYER_LAVA, LAYER_LAVA_FLOW, LAYER_WATER, LAYER_WALL, LAYER_VINE, LAYER_BLEND, LAYER_COUNT } RenderLayer; /* LAYER_BLEND: stained glass, drawn over the world without writing depth */
 
 /*
  * The cube layers (the first MESH_CUBE_LAYERS) draw with back faces culled, but the GPU still transforms every vertex of a
@@ -719,13 +803,14 @@ typedef struct {
 	u8 wall_top[4][CHUNK_SIZE]; /* solid run from y = 0 per outer wall column (+x, -x, +z, -z), see caves.c */
 	u8 sheet_top; /* top of the highest layer solid across the whole chunk, 0 if none, see caves.c */
 	SliceMesh slice_mesh[MESH_LIST_COUNT][CHUNK_SIZE]; /* indexed by mesh_list(layer, group) */
-	void *cube_arena[MESH_CUBE_LIST_COUNT]; /* all slices of a cube list in order, see mesh.c */
-	u32 cube_arena_size[MESH_CUBE_LIST_COUNT];
-	u32 arena_stale; /* bit per cube list with a slice committed since its arena was last joined */
-	u8 arena_descends; /* slice order the arenas were laid out in */
+	void *cube_arena[MESH_LIST_COUNT]; /* all slices of a list, band by band, then an ArenaTable, see mesh.c */
+	u32 cube_arena_size[MESH_LIST_COUNT]; /* bytes of display list, without the table */
+	u32 arena_stale; /* bit per list with a slice committed since its arena was last joined */
+	u8 arena_descends; /* side the camera was on when an arena was last joined; the water list depends on it */
 	u8 mesh_y_lo, mesh_y_hi; /* range over every slice that has geometry, hi below lo when none has */
 	u8 slice_y_lo[CHUNK_SIZE], slice_y_hi[CHUNK_SIZE]; /* geometry height range per slice, for culling */
 	u8 blocks[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE] __attribute__((aligned(32))); /* read a word at a time */
+	BlockId *ext[EXT_SECTIONS]; /* ids of the CELL_EXT cells, one array per 16 layers, made when first needed */
 	/* High nibble is sky light, low nibble is block light, both 0-15. */
 	u8 light[CHUNK_SIZE][CHUNK_HEIGHT][CHUNK_SIZE] __attribute__((aligned(32)));
 	/* Lowest y of the full-strength sky light that fills each column down from the top, CHUNK_HEIGHT when the top is blocked. Set when light starts. */
@@ -735,7 +820,7 @@ typedef struct {
 	/* Pre-carve surface per column and ring heights, kept from the terrain stage for the decorate stage. */
 	int tops[CHUNK_SIZE][CHUNK_SIZE];
 	/* Block at each column's top, snapshotted when carving ends. Tree root ground reads it so shape never depends on decorated neighbours. */
-	u8 root_block[CHUNK_SIZE][CHUNK_SIZE];
+	BlockId root_block[CHUNK_SIZE][CHUNK_SIZE];
 	/* Terrain scratch kept between cursor steps: chunk random seed, legacy biome ids and surface noise per column. */
 	u64 rng_seed;
 	u8 legacy_biome[CHUNK_SIZE * CHUNK_SIZE];
@@ -747,7 +832,7 @@ typedef struct {
 	s32 x;
 	s32 z;
 	u8 y;
-	u8 block;
+	BlockId block; /* worlds before version 14 had a single byte here, right after y */
 } BlockEdit;
 
 typedef struct {
@@ -848,7 +933,7 @@ enum {
 	IN_SELECT = 1u << 4, IN_BACK = 1u << 5, IN_JUMP = 1u << 6, IN_DESTROY = 1u << 7,
 	IN_PLACE = 1u << 8, IN_CYCLE = 1u << 9, IN_CLIMB_DOWN = 1u << 10, IN_DEBUG = 1u << 11,
 	IN_SAVE = 1u << 12, IN_PAUSE = 1u << 13, IN_INVENTORY = 1u << 14,
-	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18, IN_CYCLE_BACK = 1u << 19
+	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18, IN_CYCLE_BACK = 1u << 19, IN_VIEW = 1u << 20
 };
 
 /* Survival rules: items, hearts, hunger, mining time and dropped items. Creative and adventure skip them. */
@@ -1037,7 +1122,7 @@ typedef struct {
 } SectionHeader;
 
 /* Section ids. A chest or other block entity adds its own id here with its own payload. */
-enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16, SECTION_PETS = 17, SECTION_LEASHED_PETS = 18, SECTION_PACKS = 19 };
+enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16, SECTION_PETS = 17, SECTION_LEASHED_PETS = 18, SECTION_PACKS = 19, SECTION_CARTS = 20, SECTION_HANGINGS = 21, SECTION_MAPS = 22, SECTION_TRADERS = 23, SECTION_STATS = 24 };
 
 /* Button edges and held bits, plus movement and look rates in -1..1. */
 typedef struct {
@@ -1071,7 +1156,7 @@ typedef struct {
 #define DEBUG_LEFT_LINES 26
 
 /* Pass slots for the per-pass GPU timing, filled only while the debug overlay is on. */
-enum { GPU_PASS_OPAQUE, GPU_PASS_TINT, GPU_PASS_CUTOUT, GPU_PASS_LAVA, GPU_PASS_SKY, GPU_PASS_WATER, GPU_PASS_POST, GPU_PASS_GUI, GPU_PASS_COPY, GPU_PASS_COUNT };
+enum { GPU_PASS_OPAQUE, GPU_PASS_TINT, GPU_PASS_CUTOUT, GPU_PASS_LAVA, GPU_PASS_SKY, GPU_PASS_WATER, GPU_PASS_POST, GPU_PASS_GUI, GPU_PASS_COPY, GPU_PASS_COUNT, GPU_PASS_START = GPU_PASS_COUNT, GPU_PASS_IDLE };
 
 #define DEBUG_RIGHT_LINES 11
 
@@ -1090,7 +1175,7 @@ enum { GPU_PASS_OPAQUE, GPU_PASS_TINT, GPU_PASS_CUTOUT, GPU_PASS_LAVA, GPU_PASS_
 #define OPTIONS_FILE WORLD_DIRECTORY "/options.cfg"
 
 /* Version 6 adds sections after the block edits. Version 5 has none. */
-#define WORLD_VERSION 13u /* 13: stacks carry a name number. 12: doors keep their state in block data, their old ids went to new blocks; stacks carry enchantments. 11: the pumpkin and melon stems took ids, moving item ids up by two. 10: nine blocks (table, furnaces, chest, farmland, crops, bed) took ids, moving item ids up. 9: stacks carry a wear byte (older saves had padding there). 8: the fire block took an id, moving every item id up by one */
+#define WORLD_VERSION 14u /* 14: block edits carry two byte ids. 13: stacks carry a name number. 12: doors keep their state in block data, their old ids went to new blocks; stacks carry enchantments. 11: the pumpkin and melon stems took ids, moving item ids up by two. 10: nine blocks (table, furnaces, chest, farmland, crops, bed) took ids, moving item ids up. 9: stacks carry a wear byte (older saves had padding there). 8: the fire block took an id, moving every item id up by one */
 #define WORLD_VERSION_SETTINGS 5u
 
 #define WORLD_MAX_EDITS (1u << 18)
@@ -1136,7 +1221,7 @@ typedef struct {
 } SavedWorld;
 
 /* Screens. The world only updates and renders while ui_screen is UI_GAME. */
-enum { UI_GAME, UI_TITLE, UI_SELECT_WORLD, UI_CREATE_WORLD, UI_PAUSE, UI_CONTROLS, UI_OPTIONS, UI_SOUND_OPTIONS, UI_DEATH, UI_DEATH_QUIT };
+enum { UI_GAME, UI_TITLE, UI_SELECT_WORLD, UI_CREATE_WORLD, UI_PAUSE, UI_CONTROLS, UI_OPTIONS, UI_SOUND_OPTIONS, UI_DEATH, UI_DEATH_QUIT, UI_ACHIEVEMENTS, UI_STATS };
 
 /* Settings toggles on the options screen. Each one's work is skipped while it is off. */
 enum {
@@ -1150,7 +1235,7 @@ enum {
 	ACT_NONE, ACT_SINGLEPLAYER, ACT_UNAVAILABLE, ACT_QUIT, ACT_PLAY_WORLD, ACT_OPEN_CREATE, ACT_TO_TITLE, ACT_TO_SELECT,
 	ACT_NAME_FIELD, ACT_SEED_FIELD, ACT_MORE_OPTIONS, ACT_GAME_MODE, ACT_DIFFICULTY, ACT_CREATE_NOW, ACT_RESUME, ACT_SAVE_GAME, ACT_SAVE_QUIT,
 	ACT_OPEN_CONTROLS, ACT_CONTROLS_TAB, ACT_CONTROLS_DONE, ACT_DELETE_WORLD, ACT_BIOME_PRESET,
-	ACT_OPEN_OPTIONS, ACT_OPTION_TOGGLE, ACT_SPECTATOR_TOGGLE, ACT_BRIGHTNESS, ACT_FULLBRIGHT_TOGGLE, ACT_OPTIONS_DONE,
+	ACT_OPEN_OPTIONS, ACT_OPTION_TOGGLE, ACT_SPECTATOR_TOGGLE, ACT_BRIGHTNESS, ACT_FULLBRIGHT_TOGGLE, ACT_SNEAK_TOGGLE, ACT_VIEW_CYCLE, ACT_OPEN_ACHIEVEMENTS, ACT_OPEN_STATS, ACT_OPTIONS_DONE,
 	ACT_OPEN_SOUND_OPTIONS, ACT_SOUND_VOLUME, ACT_SOUND_OPTIONS_DONE, ACT_RESPAWN, ACT_DEATH_TITLE, ACT_DEATH_QUIT
 };
 

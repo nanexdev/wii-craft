@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <asndlib.h>
+#include <ogc/lwp.h>
+#include <ogc/semaphore.h>
 #include <ogc/cache.h>
 #include "blocks.h"
 #include "mobs.h"
@@ -104,9 +106,40 @@ static int sound_ready;
 static int music_wanted;
 static const char *const *music_files;
 static int music_file_count;
-static s16 *music_buffer[2];
-static int music_fill;
-static stb_vorbis *music_stream;
+
+/*
+ * The sound thread. Opening an Ogg file takes tens of milliseconds: the card has to be searched, the decoder built, and for a clip
+ * the end of the file looked up. Decoding takes a few more. None of that may hold up a frame, so it runs in a thread below the
+ * game's priority, which gets the CPU only while the game sleeps until the next picture.
+ *
+ * The game can interrupt the thread anywhere, but never the other way round. The thread touches files, decoders and the buffers
+ * handed to it, nothing else: voices, clip tables and the MEM2 pool, which has no lock, belong to the game.
+ */
+#define SOUND_THREAD_PRIORITY 40 /* the game runs at GAME_THREAD_PRIORITY */
+#define GAME_THREAD_PRIORITY 64 /* what libogc starts main with */
+#define SOUND_THREAD_STACK (96 * 1024)
+#define compiler_barrier() __asm__ __volatile__("" : : : "memory") /* one core: the order of writes only has to survive the compiler */
+static u8 sound_thread_stack[SOUND_THREAD_STACK] ATTRIBUTE_ALIGN(32);
+static lwp_t sound_thread;
+static sem_t sound_wake;
+static volatile int sound_quit;
+static int sound_threaded; /* 0 when the thread could not start: its work is then done a step per frame */
+
+/*
+ * Music goes through a ring of decoded chunks. The thread adds at music_written and the game hands them to the voice at music_read.
+ * The game starts a track from IDLE; the thread moves it on to PLAYING and ENDED. music_cancel asks the thread to drop the track
+ * whatever it is doing, and only when it is 0 again does the state count.
+ */
+enum { TRACK_IDLE, TRACK_OPEN, TRACK_PLAYING, TRACK_ENDED };
+#define MUSIC_RING 16 /* 0.7 seconds of a 22 kHz track */
+#define MUSIC_RING_HELD 3 /* chunks behind music_read that the voice may still be playing */
+#define MUSIC_PREFILL 4 /* chunks to have before the voice starts */
+static s16 *music_buffer; /* MUSIC_RING chunks */
+static int music_frames[MUSIC_RING];
+static volatile u32 music_written, music_read;
+static volatile int music_state, music_cancel;
+static char music_path[96];
+static stb_vorbis *music_stream; /* the thread's */
 static u32 music_rate;
 static u64 music_next_start;
 static int music_last_index = -1;
@@ -151,21 +184,6 @@ void sound_set_category_volume(SoundCategory category, u8 volume)
 		if (category == SOUND_CATEGORY_MASTER || voice_category[voice] == category) update_voice_volume(voice);
 }
 
-/* Decodes up to one chunk of stereo 16-bit frames into dst. Returns the frame count, 0 at end of track. */
-static int music_decode(s16 *dst)
-{
-	int frames = stb_vorbis_get_samples_short_interleaved(music_stream, 2, dst, MUSIC_CHUNK_FRAMES * 2);
-	if (frames > 0) DCFlushRange(dst, (u32)frames * 4);
-	return frames;
-}
-
-/* Closes the Ogg stream, which also closes its file. */
-static void music_release_source(void)
-{
-	if (music_stream) stb_vorbis_close(music_stream);
-	music_stream = NULL;
-}
-
 /* Xorshift random number, seeded from the clock. Used for track order and sound variants. */
 static u32 sound_random(void)
 {
@@ -190,13 +208,6 @@ static void music_wait(void)
 	music_next_start = gettime() + millisecs_to_ticks(gap_ms);
 }
 
-/* Closes the current track and waits before the next one starts. */
-static void music_close_track(void)
-{
-	music_release_source();
-	music_wait();
-}
-
 /* Random track from the current list. Never picks the track that just played, so it does not repeat back to back. */
 static int music_pick_index(void)
 {
@@ -208,67 +219,100 @@ static int music_pick_index(void)
 	return index;
 }
 
-/* Opens a random track from the current list and starts the voice with its first chunk. */
-static void music_open_track(void)
+static s16 *music_chunk(u32 index)
+{
+	return music_buffer + (index % MUSIC_RING) * MUSIC_CHUNK_FRAMES * 2;
+}
+
+/* Sound thread. Closes the Ogg stream, which also closes its file. */
+static void music_release_source(void)
+{
+	if (music_stream) stb_vorbis_close(music_stream);
+	music_stream = NULL;
+}
+
+/* Sound thread. Opens the track at music_path. Returns 0 when it cannot be played. */
+static int music_open_source(void)
 {
 	int error = 0;
-	int frames;
 	stb_vorbis_info info;
-	FILE *file = fopen(music_files[music_pick_index()], "rb");
-	if (!file) {
-		music_wait();
-		return;
-	}
+	FILE *file = fopen(music_path, "rb");
+	if (!file) return 0;
 	/* stb_vorbis owns the file from here and closes it on failure or on close. */
 	setvbuf(file, NULL, _IOFBF, MUSIC_IO_BUFFER);
 	music_stream = stb_vorbis_open_file(file, 1, &error, NULL);
-	if (!music_stream) {
-		music_wait();
-		return;
-	}
+	if (!music_stream) return 0;
 	info = stb_vorbis_get_info(music_stream);
-	if (info.channels < 1 || info.sample_rate < 1) {
-		music_close_track();
-		return;
-	}
 	music_rate = (u32)info.sample_rate;
-	frames = music_decode(music_buffer[0]);
-	if (frames <= 0) {
-		music_close_track();
-		return;
-	}
-	ASND_SetVoice(SOUND_MUSIC_VOICE, VOICE_STEREO_16BIT, (s32)music_rate, 0,
-		music_buffer[0], frames * 4, scaled_volume(MUSIC_VOLUME, music_category()), scaled_volume(MUSIC_VOLUME, music_category()), NULL);
-	voice_base_volume[SOUND_MUSIC_VOICE] = MUSIC_VOLUME;
-	voice_category[SOUND_MUSIC_VOICE] = music_category();
-	music_fill = 1;
+	if (info.channels >= 1 && info.sample_rate >= 1) return 1;
+	music_release_source();
+	return 0;
 }
 
-/* Decodes the next chunk into the free buffer and queues it, or ends the track at end of file. */
-static void music_queue_chunk(void)
+/* Sound thread. One step of the music: drop, open or one chunk. Returns 0 when there is nothing to do. */
+static int music_work(void)
 {
-	int frames = music_decode(music_buffer[music_fill]);
-	if (frames <= 0) {
-		music_close_track();
-		return;
+	int frames;
+	if (music_cancel) {
+		music_release_source();
+		music_written = music_read = 0;
+		music_state = TRACK_IDLE;
+		compiler_barrier();
+		music_cancel = 0;
+		return 1;
 	}
-	ASND_AddVoice(SOUND_MUSIC_VOICE, music_buffer[music_fill], frames * 4);
-	music_fill ^= 1;
+	if (music_state == TRACK_OPEN) {
+		int opened = music_open_source();
+		compiler_barrier();
+		music_state = opened ? TRACK_PLAYING : TRACK_ENDED;
+		return 1;
+	}
+	if (music_state != TRACK_PLAYING || music_written - music_read >= MUSIC_RING - MUSIC_RING_HELD) return 0;
+	frames = stb_vorbis_get_samples_short_interleaved(music_stream, 2, music_chunk(music_written), MUSIC_CHUNK_FRAMES * 2);
+	if (frames <= 0) {
+		music_release_source();
+		music_state = TRACK_ENDED;
+		return 1;
+	}
+	DCFlushRange(music_chunk(music_written), (u32)frames * 4);
+	music_frames[music_written % MUSIC_RING] = frames;
+	compiler_barrier();
+	music_written = music_written + 1;
+	return 1;
 }
 
-/* Restarts the music voice after it ran dry. libasnd stops a voice with no queued buffer, and nothing else would refill it. This happens during any call longer than one chunk, such as a save or a texture load. Plays the next decoded chunk, so the music resumes at once. */
-static void music_restart_voice(void)
+/* Asks the sound thread for a random track from the current list. */
+static void music_open_track(void)
 {
-	int frames = music_decode(music_buffer[music_fill]);
-	if (frames <= 0) {
-		music_close_track();
-		return;
+	snprintf(music_path, sizeof music_path, "%s", music_files[music_pick_index()]);
+	music_written = music_read = 0;
+	compiler_barrier();
+	music_state = TRACK_OPEN;
+}
+
+/* Hands decoded chunks to the voice. A voice that ran dry, or has not begun, starts once a few chunks are there: libasnd stops a voice with nothing queued. */
+static void music_feed_voice(void)
+{
+	const int ended = music_state == TRACK_ENDED;
+	u32 ready = music_written - music_read;
+	if (ASND_StatusVoice(SOUND_MUSIC_VOICE) == SND_UNUSED) {
+		const int volume = scaled_volume(MUSIC_VOLUME, music_category());
+		if (!ready && ended) { /* played to the end, or the file could not be opened */
+			music_state = TRACK_IDLE;
+			music_wait();
+			return;
+		}
+		if (ready < MUSIC_PREFILL && !ended) return;
+		ASND_SetVoice(SOUND_MUSIC_VOICE, VOICE_STEREO_16BIT, (s32)music_rate, 0, music_chunk(music_read), music_frames[music_read % MUSIC_RING] * 4, volume, volume, NULL);
+		voice_base_volume[SOUND_MUSIC_VOICE] = MUSIC_VOLUME;
+		voice_category[SOUND_MUSIC_VOICE] = music_category();
+		music_read = music_read + 1;
+		--ready;
 	}
-	ASND_SetVoice(SOUND_MUSIC_VOICE, VOICE_STEREO_16BIT, (s32)music_rate, 0,
-		music_buffer[music_fill], frames * 4, scaled_volume(MUSIC_VOLUME, music_category()), scaled_volume(MUSIC_VOLUME, music_category()), NULL);
-	voice_base_volume[SOUND_MUSIC_VOICE] = MUSIC_VOLUME;
-	voice_category[SOUND_MUSIC_VOICE] = music_category();
-	music_fill ^= 1;
+	if (ready && ASND_TestVoiceBufferReady(SOUND_MUSIC_VOICE)) {
+		ASND_AddVoice(SOUND_MUSIC_VOICE, music_chunk(music_read), music_frames[music_read % MUSIC_RING] * 4);
+		music_read = music_read + 1;
+	}
 }
 
 /* Decodes the button click from sd:/wii-blocks/sounds/click.ogg into RAM once at startup; it is no longer linked into the program. */
@@ -427,7 +471,13 @@ static int material_for_block(int block)
 		return MAT_SAND;
 	if (block == BLOCK_SNOW || block == BLOCK_SNOW_LAYER)
 		return MAT_SNOW;
-	if (block == BLOCK_CACTUS || (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL))
+	if (is_double_plant(block) || block == BLOCK_ACACIA_SAPLING)
+		return MAT_GRASS;
+	if (block >= BLOCK_WHITE_STAINED_GLASS && block <= BLOCK_BLACK_STAINED_PANE)
+		return MAT_GLASS;
+	if ((block >= BLOCK_SPRUCE_STAIRS && block <= BLOCK_DARK_OAK_STAIRS_SOUTH_TOP) || block == BLOCK_JACK_O_LANTERN || block == BLOCK_COCOA || block == BLOCK_FLOWER_POT)
+		return block == BLOCK_FLOWER_POT ? MAT_STONE : MAT_WOOD;
+	if (block == BLOCK_CACTUS || block == BLOCK_CAKE || (block >= BLOCK_WHITE_CARPET && block <= BLOCK_BLACK_CARPET) || (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL))
 		return MAT_CLOTH;
 	if (block == BLOCK_ICE || block == BLOCK_PACKED_ICE || block == BLOCK_GLOWSTONE || block == BLOCK_GLASS || block == BLOCK_GLASS_PANE || block == BLOCK_REDSTONE_LAMP_OFF || block == BLOCK_REDSTONE_LAMP_ON)
 		return MAT_GLASS;
@@ -555,18 +605,14 @@ static void sfx_play_pan(int hint, const SfxClip *clip, u32 rate_percent, int vo
 	voice_category[voice] = category;
 }
 
+static void start_sound_thread(void);
+
 void sound_init(void)
 {
 	int i;
-	music_buffer[0] = memalign(32, MUSIC_CHUNK_FRAMES * 4);
-	music_buffer[1] = memalign(32, MUSIC_CHUNK_FRAMES * 4);
-	if (!music_buffer[0] || !music_buffer[1]) {
-		free(music_buffer[0]);
-		free(music_buffer[1]);
-		music_buffer[0] = NULL;
-		music_buffer[1] = NULL;
-		return;
-	}
+	music_buffer = mem2_alloc(MUSIC_RING * MUSIC_CHUNK_FRAMES * 4);
+	if (!music_buffer) music_buffer = memalign(32, MUSIC_RING * MUSIC_CHUNK_FRAMES * 4);
+	if (!music_buffer) return;
 	ASND_Init();
 	ASND_Pause(0);
 	click_build();
@@ -612,6 +658,7 @@ void sound_init(void)
 	sfx_load_set(&sfx_bowhit, "random", "bowhit");
 	sfx_load_set(&sfx_explode, "random", "explode");
 	sound_ready = 1;
+	start_sound_thread();
 }
 
 /* Plays the button click on its own voice, so it never cuts off the music. */
@@ -625,24 +672,23 @@ void sound_play_click(void)
 	voice_category[SOUND_CLICK_VOICE] = SOUND_CATEGORY_MASTER;
 }
 
-/* Call once per frame. Keeps the music voice fed with decoded audio. world_busy is true while the world is loading: a new track waits until the terrain near the player is ready, so decoding does not compete with world creation. */
+/* Call once per frame. Keeps the music voice fed with the audio the sound thread has decoded. world_busy is true while the world is loading: a new track waits until the terrain near the player is ready, so decoding does not compete with world creation. */
 static void mob_load_step(void);
+static int sound_thread_step(void);
 
 void sound_update(int world_busy)
 {
 	u64 start = gettime();
-	if (sound_ready && music_wanted != MUSIC_NONE) {
-		if (!music_stream) {
+	if (sound_ready && music_wanted != MUSIC_NONE && !music_cancel) {
+		if (music_state == TRACK_IDLE) {
 			if (!world_busy && gettime() >= music_next_start) music_open_track();
-		} else if (ASND_StatusVoice(SOUND_MUSIC_VOICE) == SND_UNUSED) {
-			music_restart_voice();
-		} else {
-			/* fill every free buffer slot, so one long frame cannot leave the voice with nothing queued */
-			int slot;
-			for (slot = 0; slot < 2 && music_stream && ASND_TestVoiceBufferReady(SOUND_MUSIC_VOICE); ++slot) music_queue_chunk();
-		}
+		} else if (music_state != TRACK_OPEN) music_feed_voice();
 	}
 	if (sound_ready && !world_busy) mob_load_step();
+	if (sound_ready) {
+		if (sound_threaded) LWP_SemPost(sound_wake);
+		else sound_thread_step();
+	}
 	sound_work_us = (u32)ticks_to_microsecs(diff_ticks(start, gettime()));
 }
 
@@ -889,9 +935,8 @@ static const int mob_event_voices[SOUND_MOB_EVENT_COUNT] = { SOUND_MOB_AMBIENT_V
 static const int mob_event_volumes[SOUND_MOB_EVENT_COUNT] = { MOB_AMBIENT_VOLUME, MOB_HURT_VOLUME, MOB_DEATH_VOLUME, MOB_STEP_VOLUME, MOB_ATTACK_VOLUME, MOB_ATTACK_VOLUME, MOB_HURT_VOLUME, MOB_DEATH_VOLUME, MOB_ATTACK_VOLUME, MOB_STEP_VOLUME };
 
 /*
- * A mob kind's clips are decoded in the background of the frame loop, one clip per sound_update(), starting when a mob of the
- * kind spawns. Opening and decoding the files all at once froze the game for a moment, because every probe of the SD card is
- * slow. Until a clip has loaded the kind is simply silent. The kinds least recently heard are dropped again when the mob
+ * A mob kind's clips are opened and decoded by the sound thread, one after another, starting when a mob of the kind spawns.
+ * Until a clip has loaded the kind is simply silent. The kinds least recently heard are dropped again when the mob
  * clips hold more than MOB_PCM_BUDGET bytes of MEM2, so a world with every kind of mob in it cannot grow without bound.
  */
 #define MOB_PCM_BUDGET (3u * 1024u * 1024u)
@@ -946,88 +991,140 @@ void sound_mob_prefetch(int kind)
 	mob_load_queue[mob_load_queued++] = (u8)kind;
 }
 
-/* A clip being decoded a slice at a time. Decoding a whole clip in one frame took several milliseconds, which showed as a hitch each time a new kind of mob appeared. */
+/*
+ * The clip being loaded. The state says whose it is: the sound thread works in OPEN, DECODE and DROP, and leaves OPENED, DECODED or
+ * FAILED for the game, which reserves the memory and files the clip away.
+ */
+enum { CLIP_IDLE, CLIP_OPEN, CLIP_OPENED, CLIP_DECODE, CLIP_DROP, CLIP_DECODED, CLIP_FAILED };
 static struct {
-	stb_vorbis *vorbis;
+	volatile int state;
+	char path[96];
+	stb_vorbis *vorbis; /* the thread's */
 	short *pcm;
 	u32 frames, done;
 	int channels, rate;
 } mob_job;
 
-#define MOB_DECODE_SLICE_FRAMES 1024
-#define MOB_DECODE_BUDGET_US 800
+#define MOB_DECODE_SLICE_FRAMES 1024 /* the music gets its turn between slices */
 
-static void mob_job_abort(void)
+static void clip_hand_over(int state)
+{
+	compiler_barrier();
+	mob_job.state = state;
+}
+
+/* Sound thread. Closes the clip's file and gives the job back. */
+static void clip_close(int state)
 {
 	if (mob_job.vorbis) stb_vorbis_close(mob_job.vorbis);
-	if (mob_job.pcm) mem2_free(mob_job.pcm);
-	memset(&mob_job, 0, sizeof(mob_job));
+	mob_job.vorbis = NULL;
+	clip_hand_over(state);
 }
 
-/* Opens the clip and reserves its PCM. Returns 0 when the file is missing or unusable. */
-static int mob_job_open(const char *path)
+/* Sound thread. One step of the clip: opening it, or a slice of decoding. Returns 0 when there is nothing to do. */
+static int clip_work(void)
 {
 	stb_vorbis_info info;
-	int error = 0;
-	u32 bytes;
-	mob_job.vorbis = stb_vorbis_open_filename(path, &error, NULL);
-	if (!mob_job.vorbis) return 0;
-	info = stb_vorbis_get_info(mob_job.vorbis);
-	mob_job.channels = info.channels;
-	mob_job.rate = (int)info.sample_rate;
-	mob_job.frames = stb_vorbis_stream_length_in_samples(mob_job.vorbis);
-	if (mob_job.frames == 0 || mob_job.channels < 1 || mob_job.channels > 2 || mob_job.rate < 1) {
-		mob_job_abort();
-		return 0;
-	}
-	bytes = mob_job.frames * (u32)mob_job.channels * 2u;
-	mob_job.pcm = mem2_alloc(bytes);
-	if (!mob_job.pcm) {
-		mob_job_abort();
-		return 0;
-	}
-	return 1;
-}
-
-/* Decodes slices until the time budget is spent. Returns 1 once the whole clip is in memory. */
-static int mob_job_decode(void)
-{
-	u64 start = gettime();
-	while (mob_job.done < mob_job.frames) {
-		u32 want = mob_job.frames - mob_job.done;
-		int got;
-		if (want > MOB_DECODE_SLICE_FRAMES) want = MOB_DECODE_SLICE_FRAMES;
-		got = stb_vorbis_get_samples_short_interleaved(mob_job.vorbis, mob_job.channels, mob_job.pcm + (size_t)mob_job.done * (u32)mob_job.channels, (int)(want * (u32)mob_job.channels));
-		if (got <= 0) {
-			mob_job.frames = mob_job.done; /* the file ended early */
-			break;
+	u32 want;
+	int error = 0, got;
+	switch (mob_job.state) {
+	case CLIP_OPEN:
+		mob_job.done = mob_job.frames = 0;
+		mob_job.vorbis = stb_vorbis_open_filename(mob_job.path, &error, NULL);
+		if (mob_job.vorbis) {
+			info = stb_vorbis_get_info(mob_job.vorbis);
+			mob_job.channels = info.channels;
+			mob_job.rate = (int)info.sample_rate;
+			mob_job.frames = stb_vorbis_stream_length_in_samples(mob_job.vorbis);
 		}
-		mob_job.done += (u32)got;
-		if (ticks_to_microsecs(diff_ticks(start, gettime())) >= MOB_DECODE_BUDGET_US) return mob_job.done >= mob_job.frames;
+		if (mob_job.frames == 0 || mob_job.channels < 1 || mob_job.channels > 2 || mob_job.rate < 1) clip_close(CLIP_FAILED);
+		else clip_hand_over(CLIP_OPENED);
+		return 1;
+	case CLIP_DECODE:
+		want = mob_job.frames - mob_job.done;
+		if (want > MOB_DECODE_SLICE_FRAMES) want = MOB_DECODE_SLICE_FRAMES;
+		got = want ? stb_vorbis_get_samples_short_interleaved(mob_job.vorbis, mob_job.channels, mob_job.pcm + (size_t)mob_job.done * (u32)mob_job.channels, (int)(want * (u32)mob_job.channels)) : 0;
+		if (got > 0) {
+			mob_job.done += (u32)got;
+			return 1;
+		}
+		mob_job.frames = mob_job.done; /* all of it, or the file ended early */
+		if (mob_job.frames) DCFlushRange(mob_job.pcm, mob_job.frames * (u32)mob_job.channels * 2u);
+		clip_close(CLIP_DECODED);
+		return 1;
+	case CLIP_DROP:
+		clip_close(CLIP_FAILED);
+		return 1;
+	default:
+		return 0;
 	}
-	return 1;
 }
 
-/* Loads the next clip of the kind at the head of the queue, a slice of decoding per call. */
+/* One piece of the thread's work. Music first: it is the one that must not run dry. */
+static int sound_thread_step(void)
+{
+	return music_work() || clip_work();
+}
+
+static void *sound_thread_main(void *unused)
+{
+	(void)unused;
+	while (!sound_quit) {
+		LWP_SemWait(sound_wake);
+		while (!sound_quit && sound_thread_step()) {}
+	}
+	music_release_source();
+	if (mob_job.vorbis) clip_close(CLIP_FAILED);
+	return NULL;
+}
+
+/* Before the program ends: lets the sound thread finish its step and close its files, so nothing is reading the card any more. */
+void sound_shutdown(void)
+{
+	if (!sound_threaded) return;
+	ASND_StopVoice(SOUND_MUSIC_VOICE);
+	sound_quit = 1;
+	LWP_SemPost(sound_wake);
+	LWP_JoinThread(sound_thread, NULL);
+	sound_threaded = 0;
+	sound_ready = 0;
+}
+
+/* Once, after the clips that are loaded at startup. */
+static void start_sound_thread(void)
+{
+	if (LWP_SemInit(&sound_wake, 0, 1) < 0) return;
+	LWP_SetThreadPriority(LWP_GetSelf(), GAME_THREAD_PRIORITY);
+	sound_threaded = LWP_CreateThread(&sound_thread, sound_thread_main, NULL, sound_thread_stack, sizeof sound_thread_stack, SOUND_THREAD_PRIORITY) >= 0;
+}
+
+/* Moves the loading of the kind at the head of the queue on, whenever the sound thread has given the job back. */
 static void mob_load_step(void)
 {
+	const int state = mob_job.state;
 	int kind, e, v;
 	SfxSet *set;
-	char path[96];
-	if (mob_load_queued <= 0) return;
+	if (mob_load_queued <= 0 || state == CLIP_OPEN || state == CLIP_DECODE || state == CLIP_DROP) return;
+	if (state == CLIP_OPENED) {
+		mob_job.pcm = mem2_alloc(mob_job.frames * (u32)mob_job.channels * 2u);
+		clip_hand_over(mob_job.pcm ? CLIP_DECODE : CLIP_DROP);
+		return;
+	}
 	kind = mob_load_queue[0];
 	e = mob_load_event[kind];
 	v = mob_load_variant[kind];
 	set = &sfx_mob[kind][e];
-	if (!mob_job.vorbis) {
-		snprintf(path, sizeof path, SFX_DIRECTORY "/mob/%s/%s%d.ogg", mob_sound_names[kind], mob_sound_events[e], v);
-		if (v <= MOB_SFX_VARIANTS && mob_job_open(path)) return; /* decoding starts on the next call, so opening is a frame of its own */
-	} else {
-		if (!mob_job_decode()) return;
+	mob_job.state = CLIP_IDLE;
+	if (state == CLIP_IDLE) {
+		if (v <= MOB_SFX_VARIANTS) {
+			snprintf(mob_job.path, sizeof mob_job.path, SFX_DIRECTORY "/mob/%s/%s%d.ogg", mob_sound_names[kind], mob_sound_events[e], v);
+			clip_hand_over(CLIP_OPEN);
+			return;
+		}
+	} else if (state == CLIP_DECODED) {
 		if (mob_job.frames > 0) {
 			SfxClip *clip = &set->clip[set->count];
 			u32 bytes = mob_job.frames * (u32)mob_job.channels * 2u;
-			DCFlushRange(mob_job.pcm, bytes);
 			clip->pcm = mob_job.pcm;
 			clip->frames = mob_job.frames;
 			clip->rate = (u32)mob_job.rate;
@@ -1036,11 +1133,11 @@ static void mob_load_step(void)
 			++set->count;
 			mob_kind_bytes[kind] += bytes;
 			mob_pcm_bytes += bytes;
-			mob_job_abort();
 			mob_load_variant[kind] = (u8)(v + 1);
 			if (v + 1 <= MOB_SFX_VARIANTS) return;
 		} else {
-			mob_job_abort();
+			mem2_free(mob_job.pcm);
+			mob_job.pcm = NULL;
 		}
 	}
 	/* this event is finished (no more variants, or the file is missing): move to the next */
@@ -1127,7 +1224,7 @@ void sound_play_mob_step(int mob_kind, int block)
 static void music_halt(void)
 {
 	if (sound_ready) ASND_StopVoice(SOUND_MUSIC_VOICE);
-	music_release_source();
+	if (music_state != TRACK_IDLE) music_cancel = 1;
 	music_next_start = 0;
 }
 

@@ -40,3 +40,5 @@ void player_reset_motion(void);
 void set_spectator_mode(int on);
 void update_view_fov(void);
 void place_player(f32 x, f32 z);
+int facing_to_player(void); /* the face number of the side turned to the player, for placing furnaces and chests */
+void play_note(int x, int y, int z); /* a note block sounds */

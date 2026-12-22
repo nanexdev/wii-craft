@@ -3,13 +3,20 @@
 
 /* Block table, defined in blocks.c. */
 extern const BlockDef block_defs[BLOCK_COUNT];
+extern const BlockDef block2_defs[];
 
 /* Unknown ids return the air entry. Inline because the per-voxel predicates below run in the mesh and light loops. */
 static inline const BlockDef *block_def(int block)
 {
-	if (block < 0 || block >= BLOCK_COUNT) return &block_defs[BLOCK_AIR];
-	return &block_defs[block];
+	if ((unsigned)block < BLOCK_COUNT) return &block_defs[block];
+	if ((unsigned)(block - BLOCK2_FIRST) < (unsigned)BLOCK2_COUNT) return &block2_defs[block - BLOCK2_FIRST];
+	return &block_defs[BLOCK_AIR];
 }
+
+static inline int is_block_id(int id) { return (unsigned)id < BLOCK_COUNT || (unsigned)(id - BLOCK2_FIRST) < (unsigned)BLOCK2_COUNT; }
+
+/* The id a cell byte stands for when it is not itself the id: the opaque cubes of block2_list.h. CELL_EXT gives air. */
+int cell_block(int cell);
 
 /* Fluids */
 static inline int is_fluid(int block) { return (block_def(block)->flags & BF_FLUID) != 0; }
@@ -28,8 +35,17 @@ static inline int is_cross(int block) { return (block_def(block)->flags & BF_CRO
 int is_sprite(int block);
 static inline int is_model(int block) { return block_def(block)->model_count != 0; }
 /* Most boxes a model cell can have: a fence post and two rails for each side. */
-#define FENCE_MAX_BOXES 9
+#define FENCE_MAX_BOXES 12
 static inline int is_fence(int block) { return (block_def(block)->flags & BF_FENCE) != 0; }
+static inline int is_pane(int block) { return (block_def(block)->flags & BF_PANE) != 0; }
+static inline int is_wall_block(int block) { return (block_def(block)->flags & BF_WALLBLOCK) != 0; }
+/* The two block high plants of block2_list.h, lower and upper half in turn. */
+static inline int is_double_plant(int block) { return block >= BLOCK_SUNFLOWER && block <= BLOCK_PEONY_TOP; }
+static inline int double_plant_upper(int block) { return is_double_plant(block) && ((block - BLOCK_SUNFLOWER) & 1); }
+static inline int is_leaves(int block) { return block == BLOCK_LEAVES || (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES); }
+/* What a flower pot can hold: its data is one more than the place in this table. */
+#define POT_PLANT_COUNT 19
+extern const BlockId pot_plants[POT_PLANT_COUNT];
 static inline int is_shape_item(int block) { return (block_def(block)->flags & (BF_SLAB | BF_STAIRS)) != 0; }
 static inline int is_door(int block) { return (block_def(block)->flags & BF_DOOR) != 0; }
 /* The door kind of a cell, or -1 for other blocks. */
@@ -54,7 +70,7 @@ int chest_texel(const ModelBox *box, int face, const f32 p[3], f32 *s, f32 *t);
 /* The boxes a block collides and outlines with: the model boxes, but a chest keeps vanilla's fixed 14 x 14 x 14. */
 int model_bound_boxes(int block, unsigned links, ModelBox *out);
 /* Atlas tile of a box face: top, bottom, or the side. */
-static inline int model_face_tile(const ModelBox *box, int face) { if (box->chest) return chest_face_tile(box->chest, face); return (box->front_mask >> face) & 1 ? box->front_tile : box->tile[face == 0 ? 0 : (face == 1 ? 2 : 1)]; }
+static inline int model_face_tile(const ModelBox *box, int face) { if (box->faces) return box->faces[face]; if (box->chest) return chest_face_tile(box->chest, face); return (box->front_mask >> face) & 1 ? box->front_tile : box->tile[face == 0 ? 0 : (face == 1 ? 2 : 1)]; }
 static inline int is_torch(int block) { return (block_def(block)->flags & BF_TORCH) != 0; }
 static inline int is_wall_sprite(int block) { return (block_def(block)->flags & BF_WALL) != 0; }
 static inline int is_flat(int block) { return (block_def(block)->flags & BF_FLAT) != 0; }
@@ -78,6 +94,8 @@ static inline int blocks_light(int block) { return is_opaque(block); }
 /* Height of the top surface in block units: 1 for solids, the partial height for snow layers and lily pads, 0 for blocks with no surface. */
 static inline f32 block_height(int block) { return is_solid(block) ? 1.0f : block_def(block)->height; }
 int replaceable_block(int block);
+/* Block.isNormalCube: what suffocates an entity whose head is inside it. */
+int block_suffocates(int block);
 
 /* Tints and render layers */
 static inline int tint_kind(int block) { return block_def(block)->tint; }

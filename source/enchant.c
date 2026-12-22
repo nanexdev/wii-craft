@@ -279,6 +279,13 @@ int ench_apply_table(ItemStack *stack, int level)
 	return roll(stack, stack->item, level);
 }
 
+int ench_random_book(ItemStack *stack)
+{
+	int e = rnd_int(EN_COUNT), level = 1 + rnd_int(defs[e].max);
+	ench_add(stack, e, level);
+	return level;
+}
+
 void ench_apply_random(ItemStack *stack, int level)
 {
 	roll(stack, stack->item == ITEM_ENCHANTED_BOOK ? ITEM_BOOK : stack->item, level);

@@ -244,3 +244,9 @@ void mobs_arrow_damage(int index, f32 amount, f32 dx, f32 dz);
 /* Hit from a point: knockback runs away from (from_x, from_z), by_player credits experience. */
 void mobs_hurt_blast(int index, f32 amount, f32 from_x, f32 from_z, int knock);
 void mobs_hurt_from(int index, f32 amount, f32 from_x, f32 from_z, int by_player); /* head pivot height above the feet, blocks; 0 if none */
+/* The light a spawn sees, block or daylight. */
+int mob_spawn_light(int x, int y, int z);
+/* The number a villager trades under, given out the first time, and its profession 0 to 4; 0 when it will not trade. */
+int mobs_trader(int index, int *profession);
+void mobs_draw_miniature(int kind, f32 x, f32 y, f32 z, f32 turn);
+int mob_is_monster(int kind);

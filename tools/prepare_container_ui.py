@@ -27,4 +27,12 @@ horse = Image.open(os.path.join(ROOT, "textures", "gui", "container", "horse.png
 sheet.paste(horse.crop((0, 0, 176, 83)), (256, 168))
 sheet.paste(horse.crop((0, 220, 18, 238)), (432, 168))
 sheet.paste(horse.crop((0, 166, 90, 220)), (144, 168)) # a donkey's chest slots
+# the tops of the dispenser and hopper screens, over the free space under the rune font
+for name, rows, y in (("dispenser.png", 83, 384), ("hopper.png", 44, 467)):
+	sheet.paste(Image.open(os.path.join(ROOT, "textures", "gui", "container", name)).convert("RGBA").crop((0, 0, 176, rows)), (768, y))
+# the villager's screen top, its arrow buttons and its crossed-out mark, below the furnace panel
+villager = Image.open(os.path.join(ROOT, "textures", "gui", "container", "villager.png")).convert("RGBA")
+sheet.paste(villager.crop((0, 0, 176, 84)), (0, 424))
+sheet.paste(villager.crop((176, 0, 240, 38)), (176, 424))
+sheet.paste(villager.crop((212, 0, 240, 21)) if villager.width > 212 else villager.crop((0, 0, 1, 1)), (176, 464))
 sheet.save(sys.argv[1])

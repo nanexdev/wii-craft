@@ -31,6 +31,7 @@ extern ItemStack armor[4];
 int armor_points(void);
 f32 armor_absorb(f32 damage);
 int hand_spawn_egg(void);
+int item_egg_kind(int item); /* the mob an item is the spawn egg of, or -1 */
 const ItemDef *item_def(int item);
 int is_block_item(int item);
 int item_stack_max(int item);

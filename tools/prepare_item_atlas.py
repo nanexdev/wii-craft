@@ -17,7 +17,7 @@ TEXTURE_DIR = ROOT / "textures" / "items"
 
 TILE_SIZE = 16
 COLUMNS = 16
-ROWS = 16
+ROWS = 32
 MAX_ITEMS = COLUMNS * ROWS
 
 ENTRY = re.compile(r'ITEM_ENTRY\((\w+),.*?\.texture = "([^"]+)"')

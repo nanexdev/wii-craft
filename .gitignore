@@ -16,3 +16,9 @@ __pycache__/
 *.core
 *.pyc
 /handoff/release/
+
+# game art, sounds and notes that are not ours to publish or are private: supply textures/ from your own copy of the game
+/textures/
+/assets/
+/handoff/
+/.vscode/

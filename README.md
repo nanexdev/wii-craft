@@ -4,6 +4,8 @@ A small native Wii homebrew prototype written in C with devkitPPC and libogc. It
 
 ## Build
 
+The game's art and sounds are not in this repository. The build expects them in `textures/`, taken from your own copy of Minecraft 1.7.10 and the Legacy4J mod, so a fresh clone does not build without them.
+
 Install devkitPro's Wii development tools and Python 3 with Pillow, then run:
 
 ```sh
@@ -24,7 +26,7 @@ The resulting `wii-blocks.dol` can be launched with a homebrew loader or transfe
 - Wii Remote Plus: no in-game action (debug overlay is under Pause menu, Options)
 - Wii Remote Minus: save the current world
 - Wii Remote Home: open the pause menu (Home again, or Resume, returns to the world)
-- GameCube controller (Xbox-style layout): left stick move, C-stick look, D-pad turn and look, A jump, B back in menus, X cycle block, Y toggle debug panel, R destroy the targeted block, L place the selected block, Z climb down, Start open the pause menu
+- GameCube controller: left stick move, C-stick look, A jump, B sneak and climb down (back in menus), X inventory, Y switch item (held, D-pad left/right steps either way and up changes the view), Z quick move in the inventory, R destroy the targeted block, L place the selected block, Start open the pause menu
 - GameCube save: use Save World in the pause menu (no Minus equivalent)
 - Controls (title and pause menus): Wii Remote and GameCube tabs showing the button layout
 - Options (title and pause menus): placeholder, shows "Not available yet"

@@ -227,6 +227,20 @@ static void particle_burst(f32 ax, f32 ay, f32 az, f32 *vx, f32 *vy, f32 *vz)
 }
 
 /* EntitySmokeFX: a tenth of the burst plus the motion given, a dark grey from black to 0.3, and a puff that grows over its first thirty-second of life. */
+void spawn_spark(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, u32 rgb)
+{
+	Particle *p = alloc_sprite(PT_SMOKE, 7, x, y, z, 1);
+	if (!p) return;
+	p->vx = vx;
+	p->vy = vy;
+	p->vz = vz;
+	p->life = 14.0f + particle_random() * 10.0f;
+	p->light.r = (u8)(rgb >> 16);
+	p->light.g = (u8)(rgb >> 8);
+	p->light.b = (u8)rgb;
+	p->light.a = 255;
+}
+
 void spawn_smoke(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, f32 scale)
 {
 	Particle *p = alloc_sprite(PT_SMOKE, 7, x, y, z, 0);

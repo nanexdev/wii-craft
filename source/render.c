@@ -10,6 +10,7 @@
 #include "gameplay.h"
 #include "items.h"
 #include "lighting.h"
+#include "menu.h"
 #include "mesh.h"
 #include "particles.h"
 #include "sky.h"
@@ -40,6 +41,7 @@ static int draw_count;
 static f32 slot_distance[CHUNK_SLOT_COUNT];
 static u16 slice_visible[CHUNK_SLOT_COUNT]; /* bit per x slice, set when the slice box is in view */
 static u8 slice_bands[CHUNK_SLOT_COUNT][CHUNK_SIZE]; /* per slice, bit per cave band that is also in view */
+static u16 band_slices[CHUNK_SLOT_COUNT][CAVE_BANDS]; /* the same the other way round: per band, bit per slice */
 /* Per drawable slot and MeshGroup, bit per slice that has bands to draw and whose faces of that group can face the camera. Set once per frame in render_world. */
 static u16 group_slices[CHUNK_SLOT_COUNT][MESH_GROUP_COUNT];
 /* Bands of a group whose faces can face the camera. A band holds cells of one 16-high range, so its faces lie inside that range: canopies and rock tops above the eye drop out here. */
@@ -84,6 +86,20 @@ static void compute_slice_groups(int slot)
 	/* +z faces lie at z0+1 to z0+16 and -z faces at z0 to z0+15; a face is seen from the side its normal points to */
 	group_slices[slot][MESH_GROUP_ZP] = (u16)(player_z > base_z + 1.0f - GROUP_CULL_PAD ? drawn : 0);
 	group_slices[slot][MESH_GROUP_ZN] = (u16)(player_z < base_z + (CHUNK_SIZE - 1) + GROUP_CULL_PAD ? drawn : 0);
+}
+
+static void index_band_slices(int slot)
+{
+	const u8 *bands = slice_bands[slot];
+	u16 *out = band_slices[slot];
+	int slice = 0;
+	memset(out, 0, sizeof(band_slices[0]));
+	while (slice < CHUNK_SIZE) {
+		const u32 same = bands[slice];
+		u32 run = 0, left;
+		for (; slice < CHUNK_SIZE && bands[slice] == same; ++slice) run |= 1u << slice; /* neighbours mostly show the same bands */
+		for (left = same; left; left &= left - 1) out[__builtin_ctz(left)] |= (u16)run;
+	}
 }
 
 static void sort_drawable_chunks(void)
@@ -137,6 +153,42 @@ static void add_piece(const WorldChunk *chunk, int layer, DrawRun *run, u8 *piec
 	run->size = size;
 }
 
+/* Bits 0 to 15 in the other order. */
+static u32 reverse_slices(u32 v)
+{
+	v = ((v >> 1) & 0x5555u) | ((v & 0x5555u) << 1);
+	v = ((v >> 2) & 0x3333u) | ((v & 0x3333u) << 2);
+	v = ((v >> 4) & 0x0F0Fu) | ((v & 0x0F0Fu) << 4);
+	return (v >> 8) | ((v & 0xFFu) << 8);
+}
+
+/* Draws the wanted slices of a list out of its arena. A band wanted whole is one run, and it joins the band above it when that was whole too. */
+static void draw_arena_bands(const WorldChunk *chunk, int slot, int layer, int list, u32 wanted, u32 bands, DrawRun *run, int *matrix_loaded)
+{
+	const int cube = mesh_is_cube_layer(layer);
+	const ArenaTable *table = mesh_arena_table(chunk, list);
+	u8 *arena = chunk->cube_arena[list];
+	while (bands) {
+		const int band = 31 - __builtin_clz(bands); /* the arena holds the highest band first */
+		const u32 have = table->have[band];
+		u32 left = have & wanted;
+		bands &= ~(1u << band);
+		if (cube) left &= band_slices[slot][band];
+		if (!left) continue;
+		if (left == have) {
+			const u32 start = table->start[band], end = band ? table->start[band - 1] : chunk->cube_arena_size[list] / MESH_UNIT;
+			add_piece(chunk, layer, run, arena + start * MESH_UNIT, (end - start) * MESH_UNIT, matrix_loaded);
+			continue;
+		}
+		if (table->descends) left = reverse_slices(left);
+		while (left) {
+			const u16 *at = &table->at[(CAVE_BANDS - 1 - band) * CHUNK_SIZE + __builtin_ctz(left)];
+			left &= left - 1;
+			add_piece(chunk, layer, run, arena + at[0] * MESH_UNIT, (u32)(at[1] - at[0]) * MESH_UNIT, matrix_loaded);
+		}
+	}
+}
+
 /* reverse walks farthest first, which blended water needs. Slices run from the side nearer the camera. */
 static void draw_world_pass(int layer, int reverse)
 {
@@ -145,16 +197,23 @@ static void draw_world_pass(int layer, int reverse)
 	const int groups = cube ? MESH_GROUP_COUNT : 1, first_list = mesh_list(layer, 0);
 	for (n = 0; n < draw_count; ++n) {
 		const int slot = draw_order[reverse ? draw_count - 1 - n : n];
-		const u16 *slices = &mesh_list_slices[slot][first_list];
+		const u16 *slices = &mesh_list_slices[slot][first_list], *joined = &mesh_arena_slices[slot][first_list];
 		const WorldChunk *chunk = &world_chunks[slot];
-		int matrix_loaded = 0, descending = -1;
-		/* Cube arenas are laid out in chunk_slices_descend order, so this walk joins them into one call. Otherwise it draws slice by slice. */
+		int matrix_loaded = 0;
 		for (group = 0; group < groups; ++group) {
 			/* Cube layers draw only the bands the cave search reached and the frustum admits. Other layers have one band, always drawn. */
 			u32 left = slices[group] & (cube ? group_slices[slot][group] : slice_visible[slot]);
+			const u32 ready = left & joined[group];
+			int descending;
 			DrawRun run = { NULL, 0 };
 			if (!left) continue;
-			if (descending < 0) descending = chunk_slices_descend(chunk) != (reverse != 0);
+			descending = chunk_slices_descend(chunk) != (reverse != 0);
+			/* The order matters only to blended water, which takes the arena when all of it is there and laid out the right way. */
+			if (ready && (!reverse || (ready == left && mesh_arena_table(chunk, first_list + group)->descends == descending))) {
+				draw_arena_bands(chunk, slot, layer, first_list + group, ready, cube ? group_bands[group] : 1u, &run, &matrix_loaded);
+				left &= ~ready;
+			}
+			/* Slices rebuilt since the arena was joined, one by one. */
 			while (left) {
 				const int slice = descending ? 31 - __builtin_clz(left) : __builtin_ctz(left);
 				const SliceMesh *mesh = &chunk->slice_mesh[first_list + group][slice];
@@ -163,7 +222,7 @@ static void draw_world_pass(int layer, int reverse)
 				while (bands) {
 					const int band = __builtin_ctz(bands);
 					bands &= bands - 1;
-					add_piece(chunk, layer, &run, mesh->list + mesh->band_at[band] * MESH_UNIT, (u32)(mesh->band_at[band + 1] - mesh->band_at[band]) * MESH_UNIT, &matrix_loaded);
+					add_piece(chunk, layer, &run, (u8 *)mesh_band_piece(chunk, first_list + group, slice, band), (u32)(mesh->band_at[band + 1] - mesh->band_at[band]) * MESH_UNIT, &matrix_loaded);
 				}
 			}
 			flush_run(chunk, layer, &run, &matrix_loaded);
@@ -187,17 +246,33 @@ static u32 ping_pong_frame(u32 tick, u32 count)
 	return phase < count ? phase : period - phase;
 }
 
-/* With the debug overlay on, each pass is timed by draining the GPU at its end. That serialises the GPU, so frame time with the overlay on is higher than normal. The per-pass split stays valid. */
-static u64 pass_mark;
-
+/* With the debug overlay on, a token marks the end of each pass in the GPU's own queue. Nothing waits for it, so the overlay does not slow the frame it measures. */
 void mark_gpu_pass(int pass)
 {
-	u64 now;
-	if (!option_on[OPT_DEBUG_OVERLAY]) return;
-	GX_DrawDone();
-	now = gettime();
-	debug_gpu_pass_us[pass] += (u32)ticks_to_microsecs(diff_ticks(pass_mark, now));
-	pass_mark = now;
+	if (option_on[OPT_DEBUG_OVERLAY]) present_mark_pass(pass);
+}
+
+/* Range of a set of screen points. What lies inside a quad lies inside its range too, so comparing ranges settles most tests. */
+typedef struct {
+	f32 u0, u1, v0, v1;
+} ScreenBox;
+
+static ScreenBox screen_box(const f32 *u, const f32 *v, int count)
+{
+	ScreenBox box = { u[0], u[0], v[0], v[0] };
+	int i;
+	for (i = 1; i < count; ++i) {
+		if (u[i] < box.u0) box.u0 = u[i];
+		if (u[i] > box.u1) box.u1 = u[i];
+		if (v[i] < box.v0) box.v0 = v[i];
+		if (v[i] > box.v1) box.v1 = v[i];
+	}
+	return box;
+}
+
+static inline int box_within(const ScreenBox *inner, const ScreenBox *outer)
+{
+	return inner->u0 >= outer->u0 && inner->u1 <= outer->u1 && inner->v0 >= outer->v0 && inner->v1 <= outer->v1;
 }
 
 /* One outer wall that can hide chunks: a solid rectangle from y = 0 up to a height, in the plane coord on axis. */
@@ -205,6 +280,7 @@ typedef struct {
 	f32 coord;
 	f32 u[4], v[4]; /* screen corners in winding order */
 	f32 sign; /* +1 or -1, the winding of the corners on screen */
+	ScreenBox box;
 	u8 axis; /* 0 for x, 1 for z */
 	u8 positive; /* the eye must lie past the plane on the high side */
 } WallOccluder;
@@ -293,6 +369,7 @@ static void build_wall_occluders(const ViewFrustum *frustum)
 			if (cross == 0.0f) continue;
 			o.sign = cross > 0.0f ? 1.0f : -1.0f;
 			inset_quad(o.u, o.v);
+			o.box = screen_box(o.u, o.v, 4);
 			wall_occluders[wall_occluder_count++] = o;
 		}
 	}
@@ -310,6 +387,7 @@ static void cull_chunks_behind_walls(const ViewFrustum *frustum)
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
 		const WorldChunk *chunk = &world_chunks[slot];
 		f32 u[8] = { 0.0f }, v[8] = { 0.0f };
+		ScreenBox box = { 0.0f, 0.0f, 0.0f, 0.0f };
 		f32 x0, x1, z0, z1, y0, y1;
 		int lo = chunk->mesh_y_lo, hi = chunk->mesh_y_hi, corner, projected = 0, behind = 0;
 		if (!chunk_drawable[slot]) continue;
@@ -332,7 +410,9 @@ static void cull_chunks_behind_walls(const ViewFrustum *frustum)
 					if (!project_point(frustum, x, y, z, &u[corner], &v[corner])) behind = 1;
 				}
 				if (behind) break;
+				box = screen_box(u, v, 8);
 			}
+			if (!box_within(&box, &o->box)) continue;
 			for (corner = 0; corner < 8 && hidden; ++corner) hidden = inside_wall(o, u[corner], v[corner]);
 			if (hidden) {
 				chunk_drawable[slot] = 0;
@@ -347,6 +427,7 @@ typedef struct {
 	f32 u[4], v[4];
 	f32 sign;
 	f32 top;
+	ScreenBox box;
 } SheetOccluder;
 
 static SheetOccluder sheet_occluders[CHUNK_SLOT_COUNT];
@@ -375,6 +456,7 @@ static void build_sheet_occluders(const ViewFrustum *frustum)
 		if (cross == 0.0f) continue;
 		s->sign = cross > 0.0f ? 1.0f : -1.0f;
 		inset_quad(s->u, s->v);
+		s->box = screen_box(s->u, s->v, 4);
 		++sheet_occluder_count;
 	}
 }
@@ -394,6 +476,7 @@ static void cover_chunk_bands(const ViewFrustum *frustum)
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
 		const WorldChunk *chunk = &world_chunks[slot];
 		f32 u[CAVE_BANDS + 1][4], v[CAVE_BANDS + 1][4];
+		ScreenBox box;
 		u8 front[CAVE_BANDS + 1]; /* 1: every corner at this level is in front of the eye, so u and v are set */
 		int next_level = 0;
 		u32 bands;
@@ -421,9 +504,10 @@ static void cover_chunk_bands(const ViewFrustum *frustum)
 			}
 			next_level = band + 2;
 			if (!front[band] || !front[band + 1]) continue;
+			box = screen_box(&u[0][0] + band * 4, &v[0][0] + band * 4, 8); /* the corners at the foot of the band, then those at its top */
 			for (s = 0; s < sheet_occluder_count; ++s) {
 				const SheetOccluder *sheet = &sheet_occluders[s];
-				int inside = y1 < sheet->top;
+				int inside = y1 < sheet->top && box_within(&box, &sheet->box);
 				for (corner = 0; corner < 8 && inside; ++corner)
 					inside = inside_quad(sheet->u, sheet->v, sheet->sign, u[band + (corner >> 2)][corner & 3], v[band + (corner >> 2)][corner & 3]);
 				if (inside) {
@@ -556,25 +640,24 @@ static void draw_fires(void)
 /* Opaque, then tint and cutout (alpha-tested), then lava (opaque), then blended water with z writes off. */
 void render_world(void)
 {
-	int slot, pass;
+	const int overlay = option_on[OPT_DEBUG_OVERLAY];
+	int slot;
 	u32 water_frame = (video_frames / WATER_FRAME_TICKS) % WATER_FRAME_COUNT;
 	u32 lava_frame = ping_pong_frame(video_frames / LAVA_FRAME_TICKS, LAVA_FRAME_COUNT);
 	ViewFrustum frustum;
+	mark_gpu_pass(GPU_PASS_START);
 	build_view_frustum(&frustum);
 	compute_group_bands();
-	cave_update_visibility(player_x, player_y, player_z);
+	cave_update_visibility(player_x, player_y, player_z, &frustum);
 	debug_dl_calls = 0;
 	debug_dl_kb = 0;
 	debug_bands_before = 0;
 	debug_bands_after = 0;
 	memset(debug_layer_calls, 0, sizeof(debug_layer_calls));
 	memset(debug_layer_kb, 0, sizeof(debug_layer_kb));
-	if (option_on[OPT_DEBUG_OVERLAY]) {
-		for (pass = 0; pass < GPU_PASS_COUNT; ++pass) debug_gpu_pass_us[pass] = 0;
-		pass_mark = gettime();
-	}
 	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot)
-		chunk_drawable[slot] = (u8)(world_chunks[slot].valid && world_chunks[slot].mesh_ready ? chunk_in_frustum(&frustum, &world_chunks[slot]) : 0);
+		/* a chunk no open air leads to shows nothing, whatever the layer */
+		chunk_drawable[slot] = (u8)(world_chunks[slot].valid && world_chunks[slot].mesh_ready && cave_visible_bands(slot) ? chunk_in_frustum(&frustum, &world_chunks[slot]) : 0);
 	cull_chunks_behind_walls(&frustum);
 	build_sheet_occluders(&frustum);
 	cover_chunk_bands(&frustum);
@@ -584,12 +667,10 @@ void render_world(void)
 		slice_visible[slot] = 0;
 		if (!chunk_drawable[slot]) continue;
 		slice_visible[slot] = (u16)chunk_slices_in_frustum(&frustum, &world_chunks[slot], chunk_drawable[slot], cave_visible_bands(slot), slice_bands[slot]);
-		for (slice = 0; slice < CHUNK_SIZE; ++slice) {
-			if (!slice_bands[slot][slice]) continue;
-			debug_bands_before += band_count(slice_bands[slot][slice]);
-			slice_bands[slot][slice] &= (u8)~band_covered[slot];
-			debug_bands_after += band_count(slice_bands[slot][slice]);
-		}
+		if (overlay) for (slice = 0; slice < CHUNK_SIZE; ++slice) debug_bands_before += band_count(slice_bands[slot][slice]);
+		if (band_covered[slot]) for (slice = 0; slice < CHUNK_SIZE; ++slice) slice_bands[slot][slice] &= (u8)~band_covered[slot];
+		if (overlay) for (slice = 0; slice < CHUNK_SIZE; ++slice) debug_bands_after += band_count(slice_bands[slot][slice]);
+		index_band_slices(slot);
 		compute_slice_groups(slot);
 	}
 	sort_drawable_chunks();
@@ -637,6 +718,12 @@ void render_world(void)
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
 	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
 	if (RENDER_PASS_MASK & (1u << 5)) draw_fluid_pass(LAYER_WATER, water_frame, WATER_FRAME_COUNT, 1);
+	/* stained glass: the cutout pipeline, blended by the texture's own alpha and drawn far to near */
+	setup_cutout_pipeline();
+	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetCullMode(GX_CULL_FRONT); /* only the near faces of a block, as cubes wind */
+	draw_world_pass(LAYER_BLEND, 1);
+	GX_SetCullMode(GX_CULL_NONE);
 	mark_gpu_pass(GPU_PASS_WATER);
 	draw_blast(1);
 	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
@@ -1089,6 +1176,36 @@ static void draw_shadows(void)
 }
 
 /* Sand, gravel and anvils on the way down, drawn as the block they are (RenderFallingBlock). */
+void draw_cargo_block(int block, f32 x, f32 y, f32 z, f32 size, f32 heading, int white)
+{
+	static const f32 shade[6] = { 1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f };
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int model = is_model(block), count = model ? model_boxes(block, 0, boxes) : 1, b, face, c, k;
+	f32 sn = sinf(heading), cs = cosf(heading);
+	GXColor light = white ? (GXColor){ 255, 255, 255, 255 } : light_color_at(floor_to_int(x), floor_to_int(y), floor_to_int(z));
+	setup_block_cube_pipeline();
+	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(24 * count));
+	for (b = 0; b < count; ++b) {
+		f32 lo[3] = { 0.0f, 0.0f, 0.0f }, hi[3] = { 1.0f, 1.0f, 1.0f };
+		if (model) model_bounds(block, &boxes[b], lo, hi);
+		for (face = 0; face < 6; ++face) {
+			int tile = model ? model_face_tile(&boxes[b], face) : layer_tile(block, face, LAYER_OPAQUE);
+			f32 st[4] = { 0.0f, 16.0f, 0.0f, 16.0f };
+			if (model) model_face_texels(lo, hi, face, boxes[b].flip, st);
+			for (c = 0; c < 4; ++c) {
+				f32 o[3], s, t;
+				for (k = 0; k < 3; ++k) o[k] = ((box_face_corners[face][c][k] ? hi[k] : lo[k]) - 0.5f) * size;
+				s = (st[0] + box_face_tc[face][c][0] * (st[1] - st[0])) / 16.0f;
+				t = (st[2] + box_face_tc[face][c][1] * (st[3] - st[2])) / 16.0f;
+				GX_Position3f32(x + o[0] * cs + o[2] * sn, y + o[1], z - o[0] * sn + o[2] * cs);
+				GX_Color4u8((u8)(light.r * (white ? 1.0f : shade[face])), (u8)(light.g * (white ? 1.0f : shade[face])), (u8)(light.b * (white ? 1.0f : shade[face])), light.a);
+				GX_TexCoord2f32(atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
+			}
+		}
+	}
+	GX_End();
+}
+
 static void draw_falling_blocks(void)
 {
 	static const ModelBox cube;
@@ -1287,7 +1404,7 @@ static void draw_block_cube(const Entity *e, const EntityDef *def)
 }
 
 /* Block items that are full cubes are drawn as boxes; other items are flat, as vanilla renderItemIn2D. */
-static int entity_item_is_cube(int item)
+int entity_item_is_cube(int item)
 {
 	return is_block_item(item) && !is_sprite(item);
 }
@@ -1324,6 +1441,34 @@ static void draw_flat_entity(const Entity *e, const EntityDef *def)
 	xf.sin_a = sinf(angle);
 	xf.cos_a = cosf(angle);
 	flat_item_stack(&src, e->item, e->wear, e->ench, GX_VTXFMT3, entity_flat_point, &xf, 0);
+}
+
+typedef struct {
+	f32 cx, cy, cz, size, sin_a, cos_a, sin_t, cos_t;
+} FrameXf;
+
+static void frame_flat_point(const void *ctx, const f32 in[3], f32 out[3])
+{
+	const FrameXf *f = (const FrameXf *)ctx;
+	f32 u = (in[0] - 0.5f) * f->size, v = (in[1] - 0.5f) * f->size, d = in[2] * f->size;
+	f32 across = u * f->cos_t - v * f->sin_t, up = u * f->sin_t + v * f->cos_t;
+	out[0] = f->cx + across * f->cos_a + d * f->sin_a;
+	out[1] = f->cy + up;
+	out[2] = f->cz - across * f->sin_a + d * f->cos_a;
+}
+
+void draw_framed_item(const ItemStack *stack, f32 x, f32 y, f32 z, f32 heading, int turns)
+{
+	GXColor light = light_color_at(floor_to_int(x), floor_to_int(y), floor_to_int(z));
+	FrameXf xf = { x, y, z, 0.5f, sinf(heading), cosf(heading), sinf(-turns * PI * 0.5f), cosf(-turns * PI * 0.5f) };
+	FlatItem src;
+	if (entity_item_is_cube(stack->item)) {
+		draw_cargo_block(stack->item, x, y, z, 0.3f, heading, 0);
+		return;
+	}
+	setup_block_cube_pipeline();
+	flat_item_source(&src, stack->item, light);
+	flat_item_stack(&src, stack->item, stack->wear, stack->ench, GX_VTXFMT3, frame_flat_point, &xf, 0);
 }
 
 /* Draws every active entity by its table entry: block items on the block pipeline, then colour cubes. */

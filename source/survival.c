@@ -1,3 +1,8 @@
+#include "progress.h"
+#include "trade.h"
+#include "relics.h"
+#include "carts.h"
+#include "redstone.h"
 #include "lighting.h"
 #include <math.h>
 #include "achievements.h"
@@ -76,13 +81,13 @@ const ButtonMap wpad_map[] = {
 	{ WPAD_BUTTON_PLUS, IN_DEBUG | IN_DROP }, { WPAD_BUTTON_MINUS, IN_SAVE | IN_INVENTORY }, { WPAD_BUTTON_HOME, IN_PAUSE }
 };
 
-/* GameCube layout: A selects and jumps, B goes back, X opens the inventory, Y sneaks (climbs and flies down, quick moves in a screen), Start pauses.
- * Z switches items (see read_input). The C-stick looks around, and a light press of R destroys and of L places.
+/* GameCube layout: A selects and jumps, B goes back in a screen and sneaks in play (climbs and flies down), X opens the inventory, Z quick moves in a screen, Start pauses.
+ * Y switches items (see read_input, which also gives B its sneak). The C-stick looks around, and a light press of R destroys and of L places.
  * The click at the bottom of a trigger is left for extra functions: in the inventory it drops the stack. */
 const ButtonMap pad_map[] = {
 	{ PAD_BUTTON_UP, IN_UP }, { PAD_BUTTON_DOWN, IN_DOWN }, { PAD_BUTTON_LEFT, IN_LEFT }, { PAD_BUTTON_RIGHT, IN_RIGHT },
 	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_DEBUG | IN_INVENTORY },
-	{ PAD_BUTTON_Y, IN_CLIMB_DOWN }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DROP },
+	{ PAD_TRIGGER_Z, IN_QUICK }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DROP },
 	{ PAD_TRIGGER_L, IN_DROP }
 };
 
@@ -94,6 +99,7 @@ void reset_survival_state(void)
 	survival_peaceful = world_settings.difficulty == DIFFICULTY_PEACEFUL;
 	player_flying = 0;
 	spectator_mode = 0;
+	sneak_latched = 0;
 	if (fullbright) {
 		fullbright = 0;
 		update_light_curve();
@@ -126,7 +132,11 @@ void reset_survival_state(void)
 	mobs_reset();
 	arrows_reset();
 	boats_reset();
-	device_reset();
+	carts_reset();
+	relics_reset();
+	trade_reset();
+	progress_reset();
+	redstone_reset();
 	signs_reset();
 	weather_reset();
 	projectiles_reset();
@@ -149,11 +159,13 @@ static void kill_player(void)
 	effects_clear();
 	fishing_reset();
 	boats_leave();
+	carts_leave();
 	mobs_leave();
 	bow_cancel();
 	health = 0.0f;
 	break_progress = 0.0f;
 	break_total = 0.0f;
+	stat_died();
 	show_death_screen(score);
 }
 

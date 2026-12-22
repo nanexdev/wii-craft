@@ -34,5 +34,8 @@ int ench_apply_table(ItemStack *stack, int level);
 /* A random enchantment roll for loot, as the treasure in the fishing tables. */
 void ench_apply_random(ItemStack *stack, int level);
 
+/* One enchantment of any kind and level on the stack, as the librarian's books; returns the level. */
+int ench_random_book(ItemStack *stack);
+
 /* Anvil: the result of putting right (which may be empty) on left under the name typed, with the level cost and how many of right are used up. Returns 0 when there is no result. */
 int anvil_result(const ItemStack *left, const ItemStack *right, const char *name, ItemStack *out, int *cost, int *used);

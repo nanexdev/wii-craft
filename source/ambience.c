@@ -53,7 +53,7 @@ static void queue_aged(int x, int y, int z, int block, int age)
 		c->y = (u8)y;
 		c->z = z;
 		c->old = (u8)block_at(x, y, z);
-		c->block = (u8)block;
+		c->block = (BlockId)block;
 		c->age = (u8)age;
 		++change_count;
 	}

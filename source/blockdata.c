@@ -107,6 +107,11 @@ void bdata_unpack(const u8 *data, u32 bytes)
 
 TileEntity tiles[TILE_MAX];
 
+int tile_slot_count(int type)
+{
+	return type == TILE_CHEST ? TILE_SLOTS : type == TILE_BREWING ? BREW_SLOTS : type == TILE_DISPENSER ? 9 : type == TILE_HOPPER ? 5 : 3;
+}
+
 TileEntity *tile_find(int x, int y, int z)
 {
 	int i;
@@ -139,7 +144,7 @@ void tile_block_removed(int x, int y, int z)
 	TileEntity *t = tile_find(x, y, z);
 	int i, slots;
 	if (!t) return;
-	slots = t->type == TILE_CHEST ? TILE_SLOTS : t->type == TILE_BREWING ? BREW_SLOTS : 3;
+	slots = tile_slot_count(t->type);
 	for (i = 0; i < slots; ++i) {
 		if (!t->slots[i].count) continue;
 		/* thrown with its wear, spread by slot so the stacks do not lie in one spot */

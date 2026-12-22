@@ -114,11 +114,6 @@ static void stand_at(f32 feet)
 	settle_from = gettime();
 }
 
-static int is_leaves(int b)
-{
-	return b == BLOCK_LEAVES || b == BLOCK_BIRCH_LEAVES || b == BLOCK_SPRUCE_LEAVES || b == BLOCK_JUNGLE_LEAVES || b == BLOCK_ACACIA_LEAVES || b == BLOCK_DARK_OAK_LEAVES;
-}
-
 /* World.getTopSolidOrLiquidBlock: just above the highest block that stops movement, leaves aside. Water does not count. */
 static int top_of_ground(int x, int z)
 {

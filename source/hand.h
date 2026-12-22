@@ -10,3 +10,4 @@ void hand_update(f32 ticks);
 void hand_rod_tip(f32 out[3]);
 /* Starts the arm swing for a mine, punch or place. */
 void hand_swing(void);
+f32 hand_swing_amount(void); /* 0 to 1 through the swing */

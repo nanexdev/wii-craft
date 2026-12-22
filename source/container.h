@@ -1,10 +1,11 @@
 #pragma once
 #include "common.h"
 #include "blockdata.h"
+#include "trade.h"
 
 /* Container screens: the survival inventory with its 2x2 grid and armour slots, the crafting table, the furnace, the chest, the enchanting table, the anvil, the brewing stand and the horse. Slot positions are vanilla's, in texels from the panel's top left corner. */
-enum { UI_NONE, UI_INVENTORY, UI_TABLE, UI_FURNACE, UI_CHEST, UI_SIGN, UI_ENCHANT, UI_ANVIL, UI_BREWING, UI_HORSE };
-enum { UT_NORMAL, UT_GRID, UT_OUT_CRAFT, UT_OUT_FURNACE, UT_ARMOR, UT_FUEL, UT_INPUT, UT_OPTION, UT_ENCHANT, UT_ANVIL, UT_OUT_ANVIL, UT_BOTTLE, UT_INGREDIENT, UT_NAME, UT_SADDLE, UT_HORSE_ARMOR };
+enum { UI_NONE, UI_INVENTORY, UI_TABLE, UI_FURNACE, UI_CHEST, UI_SIGN, UI_ENCHANT, UI_ANVIL, UI_BREWING, UI_HORSE, UI_DISPENSER, UI_HOPPER, UI_TRADE };
+enum { UT_NORMAL, UT_GRID, UT_OUT_CRAFT, UT_OUT_FURNACE, UT_ARMOR, UT_FUEL, UT_INPUT, UT_OPTION, UT_ENCHANT, UT_ANVIL, UT_OUT_ANVIL, UT_BOTTLE, UT_INGREDIENT, UT_NAME, UT_SADDLE, UT_HORSE_ARMOR, UT_OUT_TRADE, UT_ARROW };
 enum { A_MAIN, A_HOTBAR, A_STORE, A_ARMOR, A_OUT, A_GRID };
 
 #define UI_MAX_SLOTS 70
@@ -29,6 +30,11 @@ void container_close(void);
 int container_horse_index(void); /* the mob whose screen is open */
 void container_open_horse(int mob_index);
 void container_input(const InputState *in);
+/* Trading with the villager of that number. */
+void container_open_trade(int id, int profession);
+/* The offer shown, its place among them and whether it is used up; NULL when the screen is not the villager's. */
+const Offer *container_offer(int *index, int *count, int *spent);
+const char *container_trade_title(void);
 /* The anvil's name field, and the same while the keyboard is typing into it, else NULL. */
 const char *anvil_name_field(void);
 const char *anvil_renaming(void);

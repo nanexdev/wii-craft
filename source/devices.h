@@ -13,6 +13,5 @@ void device_use(int x, int y, int z);
 int device_collides(int block, int x, int y, int z);
 /* 1 when the block has what it hangs on or stands on; -1 when block is not one of these. */
 int device_supported(int block, int x, int y, int z);
-/* Lets pressed buttons back out. */
-void device_update(f32 ticks);
-void device_reset(void);
+/* Sets the open state of a door (both halves), trapdoor or fence gate. Returns 1 when it changed. */
+int device_set_open(int x, int y, int z, int open);

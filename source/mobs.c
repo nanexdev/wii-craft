@@ -1,4 +1,6 @@
 #include <limits.h>
+#include "progress.h"
+#include "trade.h"
 #include "achievements.h"
 #include "weather.h"
 #include "names.h"
@@ -513,7 +515,7 @@ static void mob_flee(Mob *m, f32 px, f32 pz)
 
 /* Chooses the next goal. Runs every few ticks, so the cost stays small for all mobs. */
 static int mob_line_clear(f32 x0, f32 y0, f32 z0, f32 x1, f32 y1, f32 z1);
-static int mob_is_monster(int kind);
+int mob_is_monster(int kind);
 
 /* EntityEnderman.shouldAttackPlayer: the player's look passes within a hair of the enderman's middle, and nothing blocks the line. */
 static int mob_stared_at(const Mob *m, f32 px, f32 py, f32 pz)
@@ -634,6 +636,7 @@ static void mob_breed_tick(Mob *m, f32 ticks)
 		Mob *child = mob_spawn(m->kind, m->x, m->y, m->z);
 		if (child) {
 			if (m->kind == MOB_COW) achievement_unlock(ACH_BREED_COW);
+			stat_add(STAT_BRED, 1);
 			child->grow_age = -MOB_GROW_TICKS;
 			child->health = mob_defs[m->kind].health;
 			if (m->kind == MOB_SHEEP) child->color = mob_rand() < 0.5f ? m->color : other->color;
@@ -1592,6 +1595,7 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 
 static void mob_hit_player(const Mob *m, f32 amount)
 {
+	stat_attacked_by(m->kind);
 	if (hurt_player(difficulty_scaled_damage(amount))) {
 		int i, thorns = armor_ench(EN_THORNS);
 		player_knockback(m->x, m->z);
@@ -2478,6 +2482,15 @@ static void mob_ride(Mob *m, f32 ticks)
 	if (!boosting && ride_speed >= PIG_RIDE_SPEED * 0.5f && mob_rand() < 0.006f * ticks) carrot_wear(1);
 }
 
+static int mob_head_in_block(const Mob *m)
+{
+	f32 hw = mob_half_width(m) * 0.8f, eye = m->y + mob_box_height(m) * 0.85f;
+	int i;
+	for (i = 0; i < 8; ++i)
+		if (block_suffocates(block_at(floor_to_int(m->x + (i & 1 ? hw : -hw)), floor_to_int(eye + (i & 2 ? 0.05f : -0.05f)), floor_to_int(m->z + (i & 4 ? hw : -hw))))) return 1;
+	return 0;
+}
+
 static int mob_touches_cactus(const Mob *m)
 {
 	f32 hw = mob_half_width(m) + 0.02f;
@@ -2718,7 +2731,7 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	else mob_look(m, d, ticks, py, dx, dz, dist_sq);
 	mob_combat(m, d, ticks, dist_sq, hostile_on);
 	mob_sun_burn(m, ticks);
-	if (m->active && !m->dying && mob_touches_cactus(m)) mob_hurt(m, 1.0f);
+	if (m->active && !m->dying && (mob_touches_cactus(m) || mob_head_in_block(m))) mob_hurt(m, 1.0f);
 	if (m->kind == MOB_CHICKEN && !m->dying && !mobs_is_baby(m)) {
 		/* EntityChicken.onLivingUpdate: an egg every 6000 to 12000 ticks */
 		if (m->egg_time <= 0.0f) m->egg_time = 6000.0f + (f32)mob_rand_int(6000);
@@ -2894,7 +2907,7 @@ void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z)
 }
 
 /* Mobs that count as monsters for spawn caps and golem targets: the hostile ones, plus pigmen and endermen, which fight only when angered. */
-static int mob_is_monster(int kind)
+int mob_is_monster(int kind)
 {
 	return mob_defs[kind].hostile || kind == MOB_PIGZOMBIE || kind == MOB_ENDERMAN;
 }
@@ -2987,7 +3000,7 @@ static int mob_pick_hostile(void)
 }
 
 /* The light a spawn sees: block light, or sky light dimmed by the time of day. The stored sky light never changes with the sun, so without this every field is bright at midnight and no hostile can spawn outdoors. */
-static int mob_spawn_light(int x, int y, int z)
+int mob_spawn_light(int x, int y, int z)
 {
 	/* Raw light levels, not light_color_at: its brightness curve lifts level 0 with the brightness option, which made dark caves read as lit. Sky light is dimmed by the time of day. Unloaded columns read as lit so nothing spawns there. */
 	int sky = light_level_at(LIGHT_SKY, x, y, z);
@@ -3440,7 +3453,10 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 		applied *= (25.0f - points[m->horse_armour & 3]) / 25.0f;
 	}
 	m->hurt_time = MOB_HURT_TICKS;
-	if (by_player) m->by_player = 1;
+	if (by_player) {
+		m->by_player = 1;
+		stat_add(STAT_DEALT, (u32)(amount * 10.0f + 0.5f));
+	}
 	if (m->kind == MOB_WOLF || m->kind == MOB_OCELOT) {
 		m->sitting = 0;
 		if (m->kind == MOB_WOLF && by_player && !m->tame) mob_anger_wolves(m);
@@ -3450,10 +3466,13 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 	if (m->health <= 0.0f) {
 		mob_say(m, SOUND_MOB_DEATH);
 		m->dying = 1;
+		if (m->kind == MOB_VILLAGER && (m->color || m->marking)) trader_forget(m->color | m->marking << 8);
 		m->death_time = 0.0f;
 		m->health = 0.0f;
 		mob_drops(m);
 		if (m->by_player && mob_is_monster(m->kind)) achievement_unlock(ACH_KILL_ENEMY);
+		if (m->by_player) stat_killed(m->kind);
+		if (m->by_player && m->kind == MOB_WITHER) achievement_unlock(ACH_KILL_WITHER);
 		return 1;
 	}
 	mob_say(m, SOUND_MOB_HURT);
@@ -3860,6 +3879,11 @@ int mobs_use_view(void)
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
+	if (m->kind == MOB_VILLAGER && m->grow_age >= 0.0f) {
+		int profession, id = mobs_trader(index, &profession);
+		container_open_trade(id, profession);
+		return 1;
+	}
 	if (m->kind == MOB_HORSE) return mob_use_horse(m, index);
 	if (m->kind == MOB_WOLF && mob_use_wolf(m)) return 1;
 	if (m->kind == MOB_OCELOT && mob_use_cat(m)) return 1;
@@ -4001,4 +4025,19 @@ void mobs_horse_set_gear(int index, int saddle, int armour)
 	for (i = 0; i < 3; ++i)
 		if (armour == horse_armour_items[i]) m->horse_armour = (u8)(i + 1);
 	if (m->horse_armour && m->horse_armour != had) mob_say(m, SOUND_MOB_SPECIAL_BIG); /* mob.horse.armor */
+}
+
+/* A villager keeps its number in the colour and marking it has no other use for, which are saved with it. */
+int mobs_trader(int index, int *profession)
+{
+	Mob *m;
+	int id, tries;
+	if (index < 0 || index >= MOB_MAX || !mobs[index].active || mobs[index].kind != MOB_VILLAGER) return 0;
+	m = &mobs[index];
+	*profession = m->variant % 5;
+	id = m->color | m->marking << 8;
+	for (tries = 0; !id && tries < 8; ++tries) id = rand() & 0xFFFF;
+	m->color = (u8)id;
+	m->marking = (u8)(id >> 8);
+	return id;
 }

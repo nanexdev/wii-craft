@@ -45,3 +45,5 @@ void spawn_explode_puff(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz);
 /* Bubbles and splashes of something of the given width entering water at x, y, z with the given motion. */
 void spawn_water_entry(f32 x, f32 y, f32 z, f32 width, f32 vx, f32 vy, f32 vz);
 void update_particles(f32 ticks);
+/* A firework spark of the given colour, glowing. */
+void spawn_spark(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, u32 rgb);

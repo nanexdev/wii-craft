@@ -1,6 +1,9 @@
+#include "decor.h"
+#include "redstone.h"
 #include "blocks.h"
 #include "blockdata.h"
 #include "world.h"
+#include <string.h>
 
 /* Block table, one entry per block and item, in block_list.h order. Unset fields are zero. */
 #define BDEF(...) { __VA_ARGS__ }
@@ -12,6 +15,13 @@ const BlockDef block_defs[BLOCK_COUNT] = {
 #include "block_list.h"
 };
 
+/* One spare entry keeps the array from being empty. */
+const BlockDef block2_defs[BLOCK2_COUNT + 1] = {
+#undef BLOCK_ENTRY
+#define BLOCK_ENTRY(id, def) [BLOCK_##id - BLOCK2_FIRST] = def,
+#include "block2_list.h"
+};
+
 #undef BLOCK_ENTRY
 #undef BDEF
 
@@ -21,12 +31,20 @@ static const u8 fluid_source_block[FLUID_COUNT] = {
 	[FLUID_LAVA] = BLOCK_LAVA_SOURCE,
 };
 
+const BlockId pot_plants[POT_PLANT_COUNT] = {
+	BLOCK_ROSE, BLOCK_DANDELION, BLOCK_BLUE_ORCHID, BLOCK_ALLIUM, BLOCK_HOUSTONIA, BLOCK_RED_TULIP, BLOCK_ORANGE_TULIP, BLOCK_WHITE_TULIP, BLOCK_PINK_TULIP, BLOCK_OXEYE_DAISY,
+	BLOCK_OAK_SAPLING, BLOCK_SPRUCE_SAPLING, BLOCK_BIRCH_SAPLING, BLOCK_JUNGLE_SAPLING, BLOCK_DARK_OAK_SAPLING, BLOCK_ACACIA_SAPLING, BLOCK_DEAD_BUSH, BLOCK_BROWN_MUSHROOM, BLOCK_RED_MUSHROOM
+};
+
 int fluid_source(int kind) { return fluid_source_block[kind]; }
 
 /* How easily fire takes a block: Blocks.fire.setFireInfo(block, encouragement, flammability) of 1.7.10. Returns the flammability, 0 when the block does not burn, and the encouragement through the pointer. */
 int block_fire_info(int block, int *encouragement)
 {
 	int enc = 0, flam = 0;
+	if (block >= BLOCK_SPRUCE_STAIRS && block <= BLOCK_DARK_OAK_STAIRS_SOUTH_TOP) { enc = 5; flam = 20; }
+	else if (block >= BLOCK_WHITE_CARPET && block <= BLOCK_BLACK_CARPET) { enc = 60; flam = 20; }
+	else if (is_double_plant(block)) { enc = 60; flam = 100; }
 	switch (block) {
 	case BLOCK_LOG: case BLOCK_BIRCH_LOG: case BLOCK_SPRUCE_LOG: case BLOCK_JUNGLE_LOG: case BLOCK_ACACIA_LOG: case BLOCK_DARK_OAK_LOG:
 		enc = 5; flam = 5; break;
@@ -65,7 +83,13 @@ int plant_ground_ok(int block, int ground)
 	case BLOCK_HOUSTONIA: case BLOCK_RED_TULIP: case BLOCK_ORANGE_TULIP: case BLOCK_WHITE_TULIP: case BLOCK_PINK_TULIP: case BLOCK_OXEYE_DAISY:
 	case BLOCK_PUMPKIN: case BLOCK_MELON:
 		return ground == BLOCK_GRASS;
-	case BLOCK_OAK_SAPLING: case BLOCK_SPRUCE_SAPLING: case BLOCK_BIRCH_SAPLING: case BLOCK_JUNGLE_SAPLING: case BLOCK_DARK_OAK_SAPLING:
+	case BLOCK_SUNFLOWER: case BLOCK_LILAC: case BLOCK_DOUBLE_TALLGRASS: case BLOCK_LARGE_FERN: case BLOCK_ROSE_BUSH: case BLOCK_PEONY:
+		return ground == BLOCK_GRASS || ground == BLOCK_SNOWY_GRASS || ground == BLOCK_DIRT;
+	case BLOCK_SUNFLOWER_TOP: case BLOCK_LILAC_TOP: case BLOCK_DOUBLE_TALLGRASS_TOP: case BLOCK_LARGE_FERN_TOP: case BLOCK_ROSE_BUSH_TOP: case BLOCK_PEONY_TOP:
+		return ground == block - 1;
+	case BLOCK_COBWEB:
+		return 1;
+	case BLOCK_ACACIA_SAPLING: case BLOCK_OAK_SAPLING: case BLOCK_SPRUCE_SAPLING: case BLOCK_BIRCH_SAPLING: case BLOCK_JUNGLE_SAPLING: case BLOCK_DARK_OAK_SAPLING:
 	case BLOCK_RED_MUSHROOM: case BLOCK_BROWN_MUSHROOM:
 		return ground == BLOCK_GRASS || ground == BLOCK_PODZOL || ground == BLOCK_MYCELIUM;
 	case BLOCK_DEAD_BUSH:
@@ -142,6 +166,15 @@ static const u8 face_t_flip[6] = { 0, 1, 1, 1, 1, 1 };
 void model_face_texels(const f32 lo[3], const f32 hi[3], int face, int mirror, f32 st[4])
 {
 	int a = face_s_axis[face], b = face_t_axis[face];
+	if (mirror & 64) {
+		/* the whole tile on the face, whatever its size */
+		int back = (mirror >> face) & 1;
+		st[0] = back ? 16.0f : 0.0f;
+		st[1] = back ? 0.0f : 16.0f;
+		st[2] = 0.0f;
+		st[3] = 16.0f;
+		return;
+	}
 	if ((mirror >> face) & 1) {
 		st[0] = 16.0f * hi[a];
 		st[1] = 16.0f * lo[a];
@@ -188,7 +221,7 @@ int chest_texel(const ModelBox *box, int face, const f32 p[3], f32 *s, f32 *t)
 
 int model_bound_boxes(int block, unsigned links, ModelBox *out)
 {
-	if (block != BLOCK_CHEST) return model_boxes(block, links, out);
+	if (block != BLOCK_CHEST && block != BLOCK_TRAPPED_CHEST) return model_boxes(block, links, out);
 	model_boxes(block, links & 7u, out);
 	return 1;
 }
@@ -240,7 +273,7 @@ static const int stair_side_sign[4][4] = {
 };
 
 /* One canonical stairs box (high side +x, bottom half, extra on the +z side) placed for a facing and half. mirror moves it to the -z side. */
-static ModelBox stair_box(const u8 lo[3], const u8 hi[3], int facing, int top, int mirror, const u8 tile[3])
+static ModelBox stair_box(const u8 lo[3], const u8 hi[3], int facing, int top, int mirror, const u16 tile[3])
 {
 	int z0 = mirror ? 16 - hi[2] : lo[2], z1 = mirror ? 16 - lo[2] : hi[2];
 	int y0 = top ? 16 - hi[1] : lo[1], y1 = top ? 16 - lo[1] : hi[1];
@@ -338,20 +371,15 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 {
 	const BlockDef *def = block_def(block);
 	int count = def->model_count, i, side;
+	if (redstone_is_part(block) && (count = redstone_boxes(block, links, out))) return count;
+	if (block >= BLOCK_SKULL_BLOCK_CREEPER && block <= BLOCK_SKULL_BLOCK_ZOMBIE) return skull_boxes(block, links, out);
+	count = def->model_count;
 	if (is_stairs(block)) return stair_boxes(block, links, out);
 	if (is_door(block)) {
 		/* the data picks facing, open and half; iron swaps the two tiles */
 		out[0] = def->model[links & 15u];
 		if (block == BLOCK_IRON_DOOR) out[0].tile[0] = out[0].tile[1] = out[0].tile[2] = (links & 1u) ? DOOR_IRON_UPPER_TILE : DOOR_IRON_LOWER_TILE;
 		return 1;
-	}
-	if (block == BLOCK_GLASS_PANE) {
-		/* a pane with nothing to join shows all four arms */
-		out[0] = def->model[0];
-		count = 1;
-		for (side = 0; side < 4; ++side)
-			if (!links || ((links >> side) & 1u)) out[count++] = pane_arm_model[side];
-		return count;
 	}
 	if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) {
 		/* the data holds the damage stage, which changes the top face */
@@ -383,7 +411,7 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		if (links >= 2 && links <= 5) out[0].front_mask = (u8)(1u << links); /* the facing, a face number */
 		return 1;
 	}
-	if (block == BLOCK_CHEST) {
+	if (block == BLOCK_CHEST || block == BLOCK_TRAPPED_CHEST) {
 		/* the facing in the low bits and 8 while the lid is up. The model faces south: other facings turn the boxes about the middle of the block. */
 		int dir = (int)(links & 7u), open = (int)((links >> 3) & 1u), n = open ? 1 : 2, i;
 		out[0] = def->model[0];
@@ -439,6 +467,99 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		out[1].front_tile = out[0].front_tile;
 		return 2;
 	}
+	if (block == BLOCK_CAKE) {
+		/* each slice eaten takes 2/16 off the west side, which shows the inside */
+		out[0] = def->model[0];
+		out[0].min[0] = (u8)(1 + 2 * (links > 5 ? 5 : links));
+		if (links) { out[0].front_mask = 1u << 4; out[0].front_tile = CAKE_INNER_TILE; }
+		return 1;
+	}
+	if (block == BLOCK_CAULDRON) {
+		for (i = 0; i < count; ++i) out[i] = def->model[i];
+		if (links) {
+			int top = 6 + 3 * (int)(links > 3 ? 3 : links);
+			set_box(&out[count], 2, top - 1, 2, 14, top, 14);
+			out[count].tile[0] = out[count].tile[1] = out[count].tile[2] = CAULDRON_WATER_TILE;
+			out[count].flip = out[count].front_mask = out[count].chest = out[count].rot = 0;
+			++count;
+		}
+		return count;
+	}
+	if (block == BLOCK_FLOWER_POT) {
+		out[0] = def->model[0];
+		if (!links || links > POT_PLANT_COUNT) return 1;
+		for (i = 1; i <= 2; ++i) {
+			int plant = pot_plants[links - 1];
+			memset(&out[i], 0, sizeof out[i]);
+			if (i == 1) set_box(&out[i], 2, 6, 8, 14, 16, 8);
+			else set_box(&out[i], 8, 6, 2, 8, 16, 14);
+			out[i].tile[0] = out[i].tile[1] = out[i].tile[2] = block_def(plant)->tile[plant == BLOCK_CACTUS ? 1 : 0];
+		}
+		return 3;
+	}
+	if (block == BLOCK_COCOA) {
+		/* the data holds the side of the log it hangs on and its age */
+		int side_on = (int)(links & 3u), age = (int)((links >> 2) & 3u);
+		int w, h, lo, hi;
+		if (age > 2) age = 2;
+		w = 4 + 2 * age;
+		h = 5 + 2 * age;
+		lo = 8 - w / 2;
+		hi = 8 + w / 2;
+		out[0] = def->model[0];
+		out[0].tile[0] = out[0].tile[1] = out[0].tile[2] = (u16)(COCOA_TILE + age);
+		if (side_on == 0) set_box(&out[0], 1, 12 - h, lo, 1 + w, 12, hi);
+		else if (side_on == 1) set_box(&out[0], 15 - w, 12 - h, lo, 15, 12, hi);
+		else if (side_on == 2) set_box(&out[0], lo, 12 - h, 1, hi, 12, 1 + w);
+		else set_box(&out[0], lo, 12 - h, 15 - w, hi, 12, 15);
+		return 1;
+	}
+	if (block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST) {
+		int dir = (int)(links & 7u);
+		if (dir < 2 || dir > 5) dir = 2;
+		for (i = 0; i < count; ++i) out[i] = def->model[i];
+		out[0].front_mask = (u8)(1u << dir);
+		if (block == BLOCK_ENDER_CHEST) {
+			if (dir == 3) set_box(&out[1], 7, 7, 0, 9, 11, 1);
+			else if (dir == 4) set_box(&out[1], 0, 7, 7, 1, 11, 9);
+			else if (dir == 5) set_box(&out[1], 15, 7, 7, 16, 11, 9);
+		}
+		return count;
+	}
+	if (def->flags & BF_PANE) {
+		/* a pane with nothing to join shows all four arms */
+		out[0] = def->model[0];
+		count = 1;
+		for (side = 0; side < 4; ++side)
+			if (!links || ((links >> side) & 1u)) {
+				out[count] = pane_arm_model[side];
+				out[count].tile[0] = out[count].tile[2] = def->model[0].tile[0];
+				out[count].tile[1] = def->model[0].tile[1];
+				++count;
+			}
+		return count;
+	}
+	if (def->flags & BF_WALLBLOCK) {
+		/* BlockWall: a straight run with nothing on it has no post */
+		unsigned sides = links ? links & 15u : 3u;
+		out[0] = def->model[0];
+		if ((sides == 3u || sides == 12u) && !(links & 16u)) {
+			if (sides == 3u) set_box(&out[0], 0, 0, 5, 16, 13, 11);
+			else set_box(&out[0], 5, 0, 0, 11, 13, 16);
+			return 1;
+		}
+		count = 1;
+		for (side = 0; side < 4; ++side) {
+			if (!((sides >> side) & 1u)) continue;
+			out[count] = def->model[0];
+			if (side == 0) set_box(&out[count], 0, 0, 5, 4, 13, 11);
+			else if (side == 1) set_box(&out[count], 12, 0, 5, 16, 13, 11);
+			else if (side == 2) set_box(&out[count], 5, 0, 0, 11, 13, 4);
+			else set_box(&out[count], 5, 0, 12, 11, 13, 16);
+			++count;
+		}
+		return count;
+	}
 	if (!is_fence(block)) {
 		for (i = 0; i < count; ++i) out[i] = def->model[i];
 		return count;
@@ -446,8 +567,11 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 	out[0] = def->model[0];
 	for (side = 0; side < 4; ++side) {
 		if (!((links >> side) & 1u)) continue;
-		out[count++] = fence_rail_model[side][0];
-		out[count++] = fence_rail_model[side][1];
+		for (i = 0; i < 2; ++i) {
+			out[count] = fence_rail_model[side][i];
+			out[count].tile[0] = out[count].tile[1] = out[count].tile[2] = def->tile[0];
+			++count;
+		}
 	}
 	return count;
 }
@@ -458,21 +582,33 @@ unsigned model_links(int block, int x, int y, int z)
 	unsigned links = 0;
 	int side;
 	if (is_stairs(block)) return stair_links(block, x, y, z);
+	if (redstone_is_part(block) && block != BLOCK_TRAPPED_CHEST) return redstone_links(block, x, y, z);
+	if (block >= BLOCK_SKULL_BLOCK_CREEPER && block <= BLOCK_SKULL_BLOCK_ZOMBIE) return bdata_get(x, y, z);
 	if (is_door(block) || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_STONE_BUTTON || block == BLOCK_SIGN_WALL || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) return bdata_get(x, y, z);
-	if (block == BLOCK_GLASS_PANE) {
+	if (is_pane(block)) {
 		for (side = 0; side < 4; ++side) {
 			int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
-			if (neighbour == BLOCK_GLASS_PANE || is_solid(neighbour)) links |= 1u << side;
+			if (is_pane(neighbour) || is_solid(neighbour)) links |= 1u << side;
 		}
 		return links;
 	}
-	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST) return bdata_get(x, y, z);
+	if (is_wall_block(block)) {
+		for (side = 0; side < 4; ++side) {
+			int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
+			if (is_wall_block(neighbour) || neighbour == BLOCK_FENCE_GATE || (is_opaque(neighbour) && !is_leaves(neighbour))) links |= 1u << side;
+		}
+		/* bit 4 keeps the post under anything resting on the wall */
+		return (links ? links : 3u) | (block_at(x, y + 1, z) != BLOCK_AIR ? 16u : 0u);
+	}
+	if (block == BLOCK_CAKE || block == BLOCK_CAULDRON || block == BLOCK_FLOWER_POT || block == BLOCK_COCOA || block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST) return bdata_get(x, y, z);
+	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST || block == BLOCK_TRAPPED_CHEST) return bdata_get(x, y, z);
 	if (block == BLOCK_FARMLAND) return bdata_get(x, y, z) > 0;
 	if (block == BLOCK_BED) return bdata_get(x, y, z);
 	if (!is_fence(block)) return 0;
 	for (side = 0; side < 4; ++side) {
 		int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
-		if (is_fence(neighbour) || neighbour == BLOCK_FENCE_GATE || is_solid(neighbour)) links |= 1u << side;
+		/* a fence joins its own kind, not the other wood or brick one */
+		if (neighbour == block || neighbour == BLOCK_FENCE_GATE || (is_solid(neighbour) && !is_leaves(neighbour))) links |= 1u << side;
 	}
 	return links;
 }
@@ -529,3 +665,23 @@ int layer_tile(int block, int face, int layer)
 }
 
 
+
+int block_suffocates(int block)
+{
+	switch (block) {
+	case BLOCK_LEAVES: case BLOCK_BIRCH_LEAVES: case BLOCK_SPRUCE_LEAVES: case BLOCK_JUNGLE_LEAVES: case BLOCK_ACACIA_LEAVES: case BLOCK_DARK_OAK_LEAVES:
+	case BLOCK_REDSTONE_BLOCK: /* it gives power, so the game does not count it */
+		return 0;
+	default:
+		return is_opaque(block);
+	}
+}
+
+int cell_block(int cell)
+{
+	int i;
+	if (cell < CELL_FIXED) return cell;
+	for (i = 0; i < BLOCK2_COUNT; ++i)
+		if (block2_defs[i].cell == cell) return BLOCK2_FIRST + i;
+	return BLOCK_AIR;
+}

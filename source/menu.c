@@ -1,3 +1,5 @@
+#include "progress.h"
+#include "player_view.h"
 #include "spawn.h"
 #include "menu.h"
 #include "keyboard.h"
@@ -292,6 +294,7 @@ static void leave_world(void)
 {
 	static u32 warned_seed;
 	static int warned;
+	stat_add(STAT_QUIT, 1);
 	if (!sd_ready) show_status("No SD card: world not saved");
 	else if (!save_world() && !(warned && warned_seed == world_seed)) {
 		warned = 1;
@@ -504,6 +507,10 @@ static void menu_back(void)
 	case UI_DEATH_QUIT:
 		set_screen(UI_DEATH);
 		break;
+	case UI_ACHIEVEMENTS:
+	case UI_STATS:
+		set_screen(UI_PAUSE);
+		break;
 	default:
 		break;
 	}
@@ -520,6 +527,7 @@ static void menu_activate(const MenuSlot *slot, int direction)
 		show_status("Not available yet");
 		break;
 	case ACT_QUIT:
+		sound_shutdown();
 		exit(0);
 		break;
 	case ACT_PLAY_WORLD:
@@ -553,6 +561,20 @@ static void menu_activate(const MenuSlot *slot, int direction)
 		break;
 	case ACT_OPTION_TOGGLE:
 		option_on[slot->value] ^= 1;
+		break;
+	case ACT_OPEN_ACHIEVEMENTS:
+		set_screen(UI_ACHIEVEMENTS);
+		break;
+	case ACT_OPEN_STATS:
+		stats_scroll = 0;
+		set_screen(UI_STATS);
+		break;
+	case ACT_VIEW_CYCLE:
+		view_cycle();
+		break;
+	case ACT_SNEAK_TOGGLE:
+		sneak_toggle = !sneak_toggle;
+		sneak_latched = 0;
 		break;
 	case ACT_SPECTATOR_TOGGLE:
 		set_spectator_mode(!spectator_mode);
@@ -652,6 +674,10 @@ static void menu_handle_input(const InputState *in)
 		menu_sel_col = 0;
 		return;
 	}
+	if (ui_screen == UI_ACHIEVEMENTS || ui_screen == UI_STATS) {
+		progress_screen_input(pressed, ui_screen == UI_ACHIEVEMENTS);
+		return;
+	}
 	if (!menu_slot_count) return;
 	if (pressed & IN_UP) menu_move(-1, 0);
 	if (pressed & IN_DOWN) menu_move(1, 0);
@@ -749,10 +775,12 @@ static void build_pause_slots(void)
 {
 	f32 cx = menu_width * 0.5f;
 	add_slot(cx - 100.0f, 64.0f, 200.0f, 20.0f, 0, 0, SLOT_BUTTON, ACT_RESUME, 0, "Back to Game");
-	add_slot(cx - 100.0f, 88.0f, 98.0f, 20.0f, 1, 0, SLOT_BUTTON, ACT_OPEN_CONTROLS, 0, "Controls...");
-	add_slot(cx + 2.0f, 88.0f, 98.0f, 20.0f, 1, 1, SLOT_BUTTON, ACT_OPEN_OPTIONS, 0, "Options...");
-	add_slot(cx - 100.0f, 112.0f, 200.0f, 20.0f, 2, 0, SLOT_BUTTON, ACT_SAVE_GAME, 0, "Save World");
-	add_slot(cx - 100.0f, 136.0f, 200.0f, 20.0f, 3, 0, SLOT_BUTTON, ACT_SAVE_QUIT, 0, "Save and Quit to Title");
+	add_slot(cx - 100.0f, 88.0f, 98.0f, 20.0f, 1, 0, SLOT_BUTTON, ACT_OPEN_ACHIEVEMENTS, 0, "Achievements");
+	add_slot(cx + 2.0f, 88.0f, 98.0f, 20.0f, 1, 1, SLOT_BUTTON, ACT_OPEN_STATS, 0, "Statistics");
+	add_slot(cx - 100.0f, 112.0f, 98.0f, 20.0f, 2, 0, SLOT_BUTTON, ACT_OPEN_CONTROLS, 0, "Controls...");
+	add_slot(cx + 2.0f, 112.0f, 98.0f, 20.0f, 2, 1, SLOT_BUTTON, ACT_OPEN_OPTIONS, 0, "Options...");
+	add_slot(cx - 100.0f, 136.0f, 200.0f, 20.0f, 3, 0, SLOT_BUTTON, ACT_SAVE_GAME, 0, "Save World");
+	add_slot(cx - 100.0f, 160.0f, 200.0f, 20.0f, 4, 0, SLOT_BUTTON, ACT_SAVE_QUIT, 0, "Save and Quit to Title");
 }
 
 /* GuiGameOver, and the question it asks before going to the title. */
@@ -797,8 +825,13 @@ static void build_options_slots(void)
 		snprintf(label, sizeof(label), "%s: %s", option_names[i], option_on[i] ? "On" : "Off");
 		add_slot(cx - 100.0f + col * 102.0f, 26.0f + 22.0f * row, 98.0f, 20.0f, row, col, SLOT_BUTTON, ACT_OPTION_TOGGLE, i, label);
 	}
+	/* the fourth place of the second column, after the seven on and off options */
+	snprintf(label, sizeof(label), "Sneak: %s", sneak_toggle ? "Toggle" : "Hold");
+	add_slot(cx + 2.0f, 92.0f, 98.0f, 20.0f, 3, 1, SLOT_BUTTON, ACT_SNEAK_TOGGLE, 0, label);
 	snprintf(label, sizeof(label), "Brightness: %d%%", brightness_level * BRIGHTNESS_PERCENT_STEP);
-	add_slot(cx - 100.0f, 120.0f, 200.0f, 20.0f, 4, 0, SLOT_BUTTON, ACT_BRIGHTNESS, 0, label);
+	add_slot(cx - 100.0f, 120.0f, 98.0f, 20.0f, 4, 0, SLOT_BUTTON, ACT_BRIGHTNESS, 0, label);
+	snprintf(label, sizeof(label), "View: %s", view_mode == VIEW_FIRST ? "First" : view_mode == VIEW_BACK ? "Behind" : "Front");
+	add_slot(cx + 2.0f, 120.0f, 98.0f, 20.0f, 4, 1, SLOT_BUTTON, ACT_VIEW_CYCLE, 0, label);
 	if (spectator_available()) {
 		snprintf(label, sizeof(label), "Spectator: %s", spectator_mode ? "On" : "Off");
 		add_slot(cx - 100.0f, 144.0f, 98.0f, 20.0f, 5, 0, SLOT_BUTTON, ACT_SPECTATOR_TOGGLE, 0, label);
@@ -884,7 +917,7 @@ static void draw_menu_screen(void)
 	f32 cx = menu_width * 0.5f;
 	if (!menu_assets_loaded) return;
 	/* the pause menu and the screens opened from it sit over the world, the rest over the panorama or dirt */
-	int over_world = world_active && (ui_screen == UI_PAUSE || ui_screen == UI_CONTROLS || ui_screen == UI_OPTIONS || ui_screen == UI_SOUND_OPTIONS);
+	int over_world = world_active && (ui_screen == UI_PAUSE || ui_screen == UI_CONTROLS || ui_screen == UI_OPTIONS || ui_screen == UI_SOUND_OPTIONS || ui_screen == UI_ACHIEVEMENTS || ui_screen == UI_STATS);
 	int dead = ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT;
 	if (over_world || dead) {
 		draw_world_view();
@@ -939,6 +972,12 @@ static void draw_menu_screen(void)
 	case UI_SOUND_OPTIONS:
 		gui_text_centered("Sound Settings", cx, 6.0f, MENU_WHITE);
 		break;
+	case UI_ACHIEVEMENTS:
+		draw_achievements_screen();
+		break;
+	case UI_STATS:
+		draw_stats_screen();
+		break;
 	case UI_DEATH_QUIT:
 		gui_text_centered("Are you sure you want to quit?", cx, 70.0f, MENU_WHITE);
 		break;
@@ -977,10 +1016,56 @@ static volatile int fence_misses; /* waits in a row that ran out of time */
 #define FENCE_TIMEOUT_US 100000
 #define FENCE_MISS_LIMIT 3
 
+/* What ends at each token in flight, and the ticks the GPU spent on each pass. The interrupt fills pass_ticks and hands a finished frame over in frame_pass_ticks. */
+#define TOKEN_RING 64
+static u8 token_pass[TOKEN_RING];
+static u64 pass_mark;
+static u32 pass_ticks[GPU_PASS_COUNT];
+static u32 frame_pass_ticks[GPU_PASS_COUNT];
+static volatile int frame_passes_ready;
+
+/* Interrupt. Tokens that come close together may share one interrupt; the time then counts for the last of them. */
 static void fence_reached(u16 token)
 {
+	const u64 now = gettime();
+	const int pass = token_pass[token % TOKEN_RING];
+	int i;
 	gpu_token_done = token;
 	fence_misses = 0;
+	if (pass < GPU_PASS_COUNT) pass_ticks[pass] += (u32)(now - pass_mark);
+	pass_mark = now;
+	if (pass != GPU_PASS_COPY && pass != GPU_PASS_START) return;
+	for (i = 0; i < GPU_PASS_COUNT; ++i) {
+		if (pass == GPU_PASS_COPY && !frame_passes_ready) frame_pass_ticks[i] = pass_ticks[i];
+		pass_ticks[i] = 0;
+	}
+	if (pass == GPU_PASS_COPY) frame_passes_ready = 1;
+}
+
+static u16 send_token(int pass)
+{
+	const u16 token = ++token_serial;
+	token_pass[token % TOKEN_RING] = (u8)pass;
+	GX_SetDrawSync(token);
+	return token;
+}
+
+void present_mark_pass(int pass)
+{
+	send_token(pass);
+}
+
+/* GPU times of the last finished frame, for the overlay. */
+static void read_gpu_times(void)
+{
+	int i;
+	if (!frame_passes_ready) return;
+	debug_gpu_us = 0;
+	for (i = 0; i < GPU_PASS_COUNT; ++i) {
+		debug_gpu_pass_us[i] = (u32)ticks_to_microsecs((u64)frame_pass_ticks[i]);
+		debug_gpu_us += debug_gpu_pass_us[i];
+	}
+	frame_passes_ready = 0;
 }
 
 void present_init(void)
@@ -1010,11 +1095,11 @@ static void wait_token(u16 token)
 /* Copies the EFB into the next XFB. The copy runs on the GPU; a draw-sync token marks when it has finished. */
 void present_submit(void)
 {
+	if (option_on[OPT_DEBUG_OVERLAY]) send_token(GPU_PASS_IDLE); /* the GPU had nothing to do while the game waited for the picture */
 	GX_CopyDisp(framebuffers[framebuffer_index], GX_TRUE);
 	shown_index = framebuffer_index;
 	framebuffer_index ^= 1;
-	last_token = ++token_serial;
-	GX_SetDrawSync(last_token);
+	last_token = send_token(GPU_PASS_COPY);
 	copy_pending = 1;
 }
 
@@ -1022,6 +1107,7 @@ void present_submit(void)
 void present_wait_frame(void)
 {
 	wait_token(last_token);
+	if (option_on[OPT_DEBUG_OVERLAY]) read_gpu_times();
 	drain_retired_lists();
 }
 

@@ -5,7 +5,7 @@
 
 CreativeMenu creative_menu;
 
-static u16 block_listing[BLOCK_COUNT];
+static u16 block_listing[BLOCK_COUNT + BLOCK2_COUNT];
 static u16 item_listing[ITEM_COUNT - ITEM_FIRST];
 static int listing_count[CREATIVE_TAB_COUNT];
 static int listings_ready;
@@ -17,6 +17,12 @@ static void build_listings(void)
 
 	if (listings_ready) return;
 	for (id = 1; id < BLOCK_COUNT; ++id) {
+		if (block_def(id)->flags & BF_PLACEABLE) {
+			block_listing[listing_count[0]] = (u16)id;
+			++listing_count[0];
+		}
+	}
+	for (id = BLOCK2_FIRST; id < BLOCK2_END; ++id) {
 		if (block_def(id)->flags & BF_PLACEABLE) {
 			block_listing[listing_count[0]] = (u16)id;
 			++listing_count[0];

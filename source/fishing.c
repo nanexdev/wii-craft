@@ -1,5 +1,7 @@
 #include <math.h>
 #include <string.h>
+#include "player_view.h"
+#include "progress.h"
 #include "weather.h"
 #include "fishing.h"
 #include "enchant.h"
@@ -110,6 +112,7 @@ static ItemStack pick_loot(void)
 		if (r < junk) { table = junk_loot; count = (int)(sizeof junk_loot / sizeof junk_loot[0]); }
 		else if (r - junk < treasure) { table = treasure_loot; count = (int)(sizeof treasure_loot / sizeof treasure_loot[0]); }
 	}
+	stat_add(table == treasure_loot ? STAT_TREASURE : table == junk_loot ? STAT_JUNK : STAT_FISH, 1);
 	for (i = 0; i < count; ++i) total += table[i].weight;
 	roll = rnd(total);
 	for (i = 0; roll >= table[i].weight; ++i) roll -= table[i].weight;
@@ -295,6 +298,10 @@ void fishing_draw(void)
 	tx = view_matrix[0][0] * tip[0] + view_matrix[1][0] * tip[1] + view_matrix[2][0] * tip[2];
 	ty = view_matrix[0][1] * tip[0] + view_matrix[1][1] * tip[1] + view_matrix[2][1] * tip[2];
 	tz = view_matrix[0][2] * tip[0] + view_matrix[1][2] * tip[1] + view_matrix[2][2] * tip[2];
+	{
+		f32 held[3];
+		if (player_view_rod_tip(held)) { tx = held[0]; ty = held[1]; tz = held[2]; }
+	}
 	mid = hook.y + HOOK_HEIGHT * 0.5f;
 	setup_color_pipeline();
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);

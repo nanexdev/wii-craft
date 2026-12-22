@@ -64,6 +64,7 @@ f32 view_sneak_dip;
 
 u8 brightness_level;
 int fullbright;
+int sneak_toggle = 1, sneak_latched;
 
 u32 debug_fps;
 
@@ -89,6 +90,10 @@ u32 debug_sheet_chunks, debug_bands_before, debug_bands_after;
 u32 debug_layer_calls[LAYER_COUNT], debug_layer_kb[LAYER_COUNT];
 u32 debug_mesh_fail, debug_mesh_null;
 u32 debug_gpu_pass_us[GPU_PASS_COUNT];
+u32 debug_gpu_us, debug_gpu_peak_us;
+u32 debug_overlay_us;
+u32 debug_spike_part_us;
+const char *debug_world_call_peak_stage = "NONE";
 u32 debug_world_budget_us = WORLD_JOB_BUDGET_US;
 u32 debug_world_call_peak_us;
 u32 debug_update_peak_us, debug_world_peak_us, debug_render_peak_us, debug_gpu_wait_peak_us;

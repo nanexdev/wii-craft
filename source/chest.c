@@ -42,7 +42,7 @@ void chest_lid_update(f32 dt)
 	int i;
 	for (i = 0; i < chest_lid_count; ++i) {
 		ChestLid *lid = &chest_lids[i];
-		int gone = block_at(lid->x, lid->y, lid->z) != BLOCK_CHEST;
+		int here = block_at(lid->x, lid->y, lid->z), gone = here != BLOCK_CHEST && here != BLOCK_TRAPPED_CHEST;
 		lid->progress += (lid->target ? 2.0f : -2.0f) * dt;
 		if (lid->progress > 1.0f) lid->progress = 1.0f;
 		if (gone || (lid->progress <= 0.0f && !lid->target)) {
@@ -58,6 +58,6 @@ void chest_lids_reset(void)
 	/* leave no open bits behind: a world loaded or left with a chest open shows it shut */
 	int i;
 	for (i = 0; i < chest_lid_count; ++i)
-		if (block_at(chest_lids[i].x, chest_lids[i].y, chest_lids[i].z) == BLOCK_CHEST) set_open_bit(chest_lids[i].x, chest_lids[i].y, chest_lids[i].z, 0);
+		{ int here = block_at(chest_lids[i].x, chest_lids[i].y, chest_lids[i].z); if (here == BLOCK_CHEST || here == BLOCK_TRAPPED_CHEST) set_open_bit(chest_lids[i].x, chest_lids[i].y, chest_lids[i].z, 0); }
 	chest_lid_count = 0;
 }

@@ -41,7 +41,7 @@ def main():
 	output_dir = Path(sys.argv[1])
 	texture_dir = Path(__file__).resolve().parents[1] / "textures" / "blocks"
 
-	# Order must match GRASS_TOP_TILE, GRASS_OVERLAY_TILE, TALL_GRASS_TILE, FERN_TINT_TILE, the leaf tint tiles, VINE_TINT_TILE and LILY_PAD_TINT_TILE in source/common.h.
+	# Order must match GRASS_TOP_TILE, GRASS_OVERLAY_TILE, TALL_GRASS_TILE, FERN_TINT_TILE, the leaf tint tiles, VINE_TINT_TILE, LILY_PAD_TINT_TILE, GLASS_TINT_TILE and the DOUBLE_ tint tiles in source/common.h.
 	tint_tiles = (
 		load_tile(texture_dir, "grass_top.png"),
 		load_tile(texture_dir, "grass_side_overlay.png"),
@@ -54,6 +54,10 @@ def main():
 		load_tile(texture_dir, "vine.png"),
 		load_tile(texture_dir, "waterlily.png"),
 		load_tile(texture_dir, "glass.png"),
+		load_tile(texture_dir, "double_plant_grass_bottom.png"),
+		load_tile(texture_dir, "double_plant_grass_top.png"),
+		load_tile(texture_dir, "double_plant_fern_bottom.png"),
+		load_tile(texture_dir, "double_plant_fern_top.png"),
 	)
 	grass = Image.new("RGBA", (TILE_CELL * len(tint_tiles), TILE_CELL))
 	for tile_index, tile in enumerate(tint_tiles):
