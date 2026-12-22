@@ -15,9 +15,9 @@
 #define MOB_HALF_PI 1.5707963f
 #define MOB_LEG_SWING 1.4f /* radians at full walk, quadrupeds and humanoid legs */
 #define MOB_ARM_SWING 1.0f /* radians at full walk, humanoid arms */
-#define MOB_TEXTURE_COUNT 50
+#define MOB_TEXTURE_COUNT 51
 
-enum { MOBTEX_PIG, MOBTEX_COW, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, MOBTEX_CHICKEN, MOBTEX_ZOMBIE, MOBTEX_SKELETON, MOBTEX_CREEPER, MOBTEX_SPIDER, MOBTEX_WOLF, MOBTEX_OCELOT, MOBTEX_ENDERMAN, MOBTEX_ENDERMAN_EYES, MOBTEX_CAVE_SPIDER, MOBTEX_SILVERFISH, MOBTEX_SPIDER_EYES, MOBTEX_SQUID, MOBTEX_BAT, MOBTEX_PIGZOMBIE, MOBTEX_MOOSHROOM, MOBTEX_SLIME, MOBTEX_MAGMA, MOBTEX_GHAST, MOBTEX_GHAST_SHOOTING, MOBTEX_BLAZE, MOBTEX_SNOWMAN, MOBTEX_PUMPKIN, MOBTEX_VILLAGER, MOBTEX_FARMER, MOBTEX_LIBRARIAN, MOBTEX_PRIEST, MOBTEX_SMITH, MOBTEX_BUTCHER, MOBTEX_IRON_GOLEM, MOBTEX_HORSE_WHITE, MOBTEX_HORSE_CREAMY, MOBTEX_HORSE_CHESTNUT, MOBTEX_HORSE_BROWN, MOBTEX_HORSE_BLACK, MOBTEX_HORSE_GRAY, MOBTEX_HORSE_DARKBROWN, MOBTEX_HORSE_MARK_WHITE, MOBTEX_HORSE_MARK_WHITEFIELD, MOBTEX_HORSE_MARK_WHITEDOTS, MOBTEX_HORSE_MARK_BLACKDOTS, MOBTEX_WITCH, MOBTEX_WITHER, MOBTEX_DRAGON, MOBTEX_CRYSTAL, MOBTEX_WITHER_SKELETON };
+enum { MOBTEX_PIG, MOBTEX_COW, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, MOBTEX_CHICKEN, MOBTEX_ZOMBIE, MOBTEX_SKELETON, MOBTEX_CREEPER, MOBTEX_SPIDER, MOBTEX_WOLF, MOBTEX_OCELOT, MOBTEX_ENDERMAN, MOBTEX_ENDERMAN_EYES, MOBTEX_CAVE_SPIDER, MOBTEX_SILVERFISH, MOBTEX_SPIDER_EYES, MOBTEX_SQUID, MOBTEX_BAT, MOBTEX_PIGZOMBIE, MOBTEX_MOOSHROOM, MOBTEX_SLIME, MOBTEX_MAGMA, MOBTEX_GHAST, MOBTEX_GHAST_SHOOTING, MOBTEX_BLAZE, MOBTEX_SNOWMAN, MOBTEX_PUMPKIN, MOBTEX_VILLAGER, MOBTEX_FARMER, MOBTEX_LIBRARIAN, MOBTEX_PRIEST, MOBTEX_SMITH, MOBTEX_BUTCHER, MOBTEX_IRON_GOLEM, MOBTEX_HORSE_WHITE, MOBTEX_HORSE_CREAMY, MOBTEX_HORSE_CHESTNUT, MOBTEX_HORSE_BROWN, MOBTEX_HORSE_BLACK, MOBTEX_HORSE_GRAY, MOBTEX_HORSE_DARKBROWN, MOBTEX_HORSE_MARK_WHITE, MOBTEX_HORSE_MARK_WHITEFIELD, MOBTEX_HORSE_MARK_WHITEDOTS, MOBTEX_HORSE_MARK_BLACKDOTS, MOBTEX_WITCH, MOBTEX_WITHER, MOBTEX_DRAGON, MOBTEX_CRYSTAL, MOBTEX_WITHER_SKELETON, MOBTEX_PIG_SADDLE };
 
 typedef enum { MA_NONE, MA_HEAD, MA_LEG, MA_ARM, MA_RAISE, MA_AIM, MA_WING, MA_SPIDER_LEG, MA_WOLF_TAIL, MA_OCELOT_LEG, MA_OCELOT_TAIL, MA_ENDERMAN_ARM, MA_ENDERMAN_LEG, MA_SILVERFISH_SEGMENT, MA_SILVERFISH_PLATE, MA_SQUID_TENTACLE, MA_BAT_HEAD, MA_BAT_BODY, MA_BAT_WING, MA_BAT_TIP, MA_MAGMA_SLICE, MA_BLAZE_ROD, MA_GHAST_TENTACLE, MA_SNOW_BODY, MA_SNOW_ARM, MA_HALF_LEG, MA_GOLEM_LEG, MA_GOLEM_ARM, MA_HORSE_HEAD, MA_HORSE_TAIL, MA_HORSE_HIND, MA_HORSE_HIND_LOW, MA_HORSE_FRONT, MA_HORSE_FRONT_LOW, MA_CRYSTAL_SPIN } MobAnim;
 
@@ -58,6 +58,14 @@ static const MobPart pig_parts[] = {
 	{ {3, 18, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
 	{ {-3, 18, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0} },
 	{ {3, 18, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	/* ModelPig(0.5): the same boxes swelled, for the saddle texture */
+	{ {0, 12, -6}, {-4, -4, -8}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 1, 0.5f, {0} },
+	{ {0, 12, -6}, {-2, 0, -9}, {4, 3, 1}, {16, 16}, MA_HEAD, 0, 1, 0.5f, {0} },
+	{ {0, 11, 2}, {-5, -10, -7}, {10, 16, 8}, {28, 8}, MA_NONE, 0, 1, 0.5f, {MOB_HALF_PI} },
+	{ {-3, 18, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 1, 0.5f, {0} },
+	{ {3, 18, 7}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 1, 0.5f, {0} },
+	{ {-3, 18, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 1, 1, 0.5f, {0} },
+	{ {3, 18, -5}, {-2, 0, -2}, {4, 6, 4}, {0, 16}, MA_LEG, 0, 1, 0.5f, {0} },
 };
 
 /* Cow geometry from bhi (legs at +-4, z 7 and -6 as ModelCow sets them) and bhw, 64x32 sheet. Horns use UV 22,0 and the udder is a body box at UV 52,0. */
@@ -453,7 +461,7 @@ static const MobPart iron_golem_parts[] = {
 };
 
 static const MobModel mob_models[MOB_COUNT] = {
-	MOB_MODEL(pig_parts, MOBTEX_PIG, MOBTEX_PIG, 32, 24),
+	MOB_MODEL(pig_parts, MOBTEX_PIG, MOBTEX_PIG_SADDLE, 32, 24),
 	MOB_MODEL(cow_parts, MOBTEX_COW, MOBTEX_COW, 32, 24),
 	MOB_MODEL(sheep_parts, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, 32, 24),
 	MOB_MODEL(chicken_parts, MOBTEX_CHICKEN, MOBTEX_CHICKEN, 32, 24),
@@ -495,7 +503,7 @@ static const u8 mob_fullbright[MOB_COUNT] = { [MOB_MAGMA_CUBE] = 1, [MOB_BLAZE] 
 static const u8 mob_blend[MOB_COUNT] = { [MOB_SLIME] = 1, [MOB_HORSE] = 1 };
 
 static const char *const mob_texture_files[MOB_TEXTURE_COUNT] = {
-	"mob_pig.tpl", "mob_cow.tpl", "mob_sheep.tpl", "mob_sheep_fur.tpl", "mob_chicken.tpl", "mob_zombie.tpl", "mob_skeleton.tpl", "mob_creeper.tpl", "mob_spider.tpl", "mob_wolf.tpl", "mob_ocelot.tpl", "mob_enderman.tpl", "mob_enderman_eyes.tpl", "mob_cave_spider.tpl", "mob_silverfish.tpl", "mob_spider_eyes.tpl", "mob_squid.tpl", "mob_bat.tpl", "mob_zombie_pigman.tpl", "mob_mooshroom.tpl", "mob_slime.tpl", "mob_magmacube.tpl", "mob_ghast.tpl", "mob_ghast_shooting.tpl", "mob_blaze.tpl", "mob_snowman.tpl", "mob_pumpkin_head.tpl", "mob_villager.tpl", "mob_farmer.tpl", "mob_librarian.tpl", "mob_priest.tpl", "mob_smith.tpl", "mob_butcher.tpl", "mob_iron_golem.tpl", "mob_horse_white.tpl", "mob_horse_creamy.tpl", "mob_horse_chestnut.tpl", "mob_horse_brown.tpl", "mob_horse_black.tpl", "mob_horse_gray.tpl", "mob_horse_darkbrown.tpl", "mob_horse_markings_white.tpl", "mob_horse_markings_whitefield.tpl", "mob_horse_markings_whitedots.tpl", "mob_horse_markings_blackdots.tpl", "mob_witch.tpl", "mob_wither.tpl", "mob_ender_dragon.tpl", "mob_ender_crystal.tpl", "mob_wither_skeleton.tpl"
+	"mob_pig.tpl", "mob_cow.tpl", "mob_sheep.tpl", "mob_sheep_fur.tpl", "mob_chicken.tpl", "mob_zombie.tpl", "mob_skeleton.tpl", "mob_creeper.tpl", "mob_spider.tpl", "mob_wolf.tpl", "mob_ocelot.tpl", "mob_enderman.tpl", "mob_enderman_eyes.tpl", "mob_cave_spider.tpl", "mob_silverfish.tpl", "mob_spider_eyes.tpl", "mob_squid.tpl", "mob_bat.tpl", "mob_zombie_pigman.tpl", "mob_mooshroom.tpl", "mob_slime.tpl", "mob_magmacube.tpl", "mob_ghast.tpl", "mob_ghast_shooting.tpl", "mob_blaze.tpl", "mob_snowman.tpl", "mob_pumpkin_head.tpl", "mob_villager.tpl", "mob_farmer.tpl", "mob_librarian.tpl", "mob_priest.tpl", "mob_smith.tpl", "mob_butcher.tpl", "mob_iron_golem.tpl", "mob_horse_white.tpl", "mob_horse_creamy.tpl", "mob_horse_chestnut.tpl", "mob_horse_brown.tpl", "mob_horse_black.tpl", "mob_horse_gray.tpl", "mob_horse_darkbrown.tpl", "mob_horse_markings_white.tpl", "mob_horse_markings_whitefield.tpl", "mob_horse_markings_whitedots.tpl", "mob_horse_markings_blackdots.tpl", "mob_witch.tpl", "mob_wither.tpl", "mob_ender_dragon.tpl", "mob_ender_crystal.tpl", "mob_wither_skeleton.tpl", "mob_pig_saddle.tpl"
 };
 
 /* Shade index per face: top, bottom, front, back, right, left. */
@@ -937,7 +945,7 @@ static void draw_mob_pass(const Mob *m, const MobModel *model, int overlay, f32 
 	for (i = 0; i < model->count; ++i) {
 		if (part_in_pass(m, &parts[i], overlay)) ++boxes;
 	}
-	if (!boxes || (overlay && m->kind == MOB_SHEEP && m->sheared)) return;
+	if (!boxes || (overlay && ((m->kind == MOB_SHEEP && m->sheared) || (m->kind == MOB_PIG && !m->saddled)))) return;
 	{
 		int texture = overlay ? model->overlay_texture : model->texture;
 		if (m->kind == MOB_GHAST && !overlay && m->charging) texture = MOBTEX_GHAST_SHOOTING;

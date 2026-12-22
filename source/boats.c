@@ -298,29 +298,10 @@ void boats_update(f32 forward, f32 strafe, f32 ticks)
 void boats_dismount(void)
 {
 	const Boat *b;
-	f32 best_x, best_y, best_z;
-	int i, j;
 	if (ridden < 0) return;
 	b = &boats[ridden];
 	ridden = -1;
-	best_x = b->x;
-	best_y = b->y - BOAT_Y_OFFSET + BOAT_HEIGHT;
-	best_z = b->z;
-	for (i = -1; i <= 1; ++i)
-		for (j = -1; j <= 1; ++j) {
-			int x = (int)floorf(b->x + i), y = (int)floorf(b->y), z = (int)floorf(b->z + j);
-			if ((!i && !j) || box_blocked(b->x + i, b->y + 1.0f, b->z + j, 0.3f, PLAYER_HEIGHT)) continue;
-			if (is_solid(block_at(x, y, z))) {
-				player_teleport(b->x + i, b->y + 1.0f, b->z + j);
-				return;
-			}
-			if (is_solid(block_at(x, y - 1, z)) || water_at(x, y - 1, z)) {
-				best_x = b->x + i;
-				best_y = b->y + 1.0f;
-				best_z = b->z + j;
-			}
-		}
-	player_teleport(best_x, best_y, best_z);
+	player_dismount_beside(b->x, b->y, b->z, b->y - BOAT_Y_OFFSET + BOAT_HEIGHT);
 }
 
 void boats_place(void)
@@ -402,7 +383,7 @@ int boats_use_view(void)
 {
 	int index = boat_under_crosshair();
 	if (index < 0) return 0;
-	if (ridden >= 0) return 1;
+	if (ridden >= 0 || mobs_riding()) return 1;
 	ridden = index;
 	player_flying = 0;
 	return 1;

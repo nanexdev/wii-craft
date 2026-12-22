@@ -1,6 +1,7 @@
 #include <limits.h>
 #include "mobs.h"
 #include "arrows.h"
+#include "boats.h"
 #include "projectiles.h"
 #include "particles.h"
 #include "blocks.h"
@@ -691,6 +692,14 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 
 static int mob_box_solid(f32 x, f32 y, f32 z, f32 hw, f32 h);
 
+#define PIG_RIDE_SPEED 0.3f /* EntityAIControlledByPlayer top forward input */
+#define PIG_SEAT 0.675f /* three quarters of the pig's height */
+#define PIG_SEAT_EYE 1.12f /* rider's eye above the seat */
+
+static int ridden_mob = -1;
+static f32 ride_speed, boost_time, boost_length;
+static int boosting;
+
 /* A mover whose box lies in a block (a block placed on it, a spawn in rock) is pushed out to the nearest free spot, sideways first and then up, as Entity.pushOutOfBlocks does. Without it a stuck mover walked freely through every wall. Returns 1 when it is free afterwards. */
 static int mob_unstick(Mob *m, f32 hw, f32 h)
 {
@@ -736,7 +745,7 @@ static int mob_step_once(Mob *m, f32 dx, f32 dz)
 		stuck = mob_box_solid(m->x, y, m->z, hw, h);
 	}
 	/* a walker does not step into a fluid it is not already in */
-	if (is_fluid(block_at((int)floorf(m->x + dx), (int)floorf(m->y), (int)floorf(m->z + dz))) && !is_fluid(block_at((int)floorf(m->x), (int)floorf(m->y), (int)floorf(m->z)))) return 0;
+	if ((ridden_mob < 0 || m != &mobs[ridden_mob]) && is_fluid(block_at((int)floorf(m->x + dx), (int)floorf(m->y), (int)floorf(m->z + dz))) && !is_fluid(block_at((int)floorf(m->x), (int)floorf(m->y), (int)floorf(m->z)))) return 0;
 	if (stuck || !mob_box_solid(m->x + dx, y, m->z + dz, hw, h)) {
 		m->x += dx;
 		m->z += dz;
@@ -1050,6 +1059,7 @@ static void mob_fall(Mob *m, f32 ticks)
 			if (!was_ground && !m->in_water && !m->dying && m->kind != MOB_CHICKEN && m->fall_peak - top > MOB_FALL_SAFE) {
 				f32 cost = ceilf(m->fall_peak - top - MOB_FALL_SAFE);
 				sound_play_fall(cost > 4.0f, m->kind, m->x, m->y, m->z);
+				if (ridden_mob >= 0 && m == &mobs[ridden_mob]) hurt_player_raw(cost);
 				mob_hurt(m, cost);
 			}
 			m->fall_peak = top;
@@ -1698,6 +1708,69 @@ static int mob_can_despawn(int kind)
 	}
 }
 
+static void ride_reset(void)
+{
+	ride_speed = 0.0f;
+	boosting = 0;
+}
+
+int mobs_riding(void) { return ridden_mob >= 0; }
+void mobs_leave(void) { ridden_mob = -1; }
+
+void mobs_dismount(void)
+{
+	const Mob *m;
+	if (ridden_mob < 0) return;
+	m = &mobs[ridden_mob];
+	ridden_mob = -1;
+	player_dismount_beside(m->x, m->y, m->z, m->y + mob_box_height(m));
+}
+
+/* The carrot on a stick wears out into a plain fishing rod. */
+static void carrot_wear(int amount)
+{
+	hand_item_damage(amount);
+	if (inventory[hotbar_selection].count) return;
+	inventory[hotbar_selection].item = ITEM_FISHING_ROD;
+	inventory[hotbar_selection].count = 1;
+	inventory[hotbar_selection].wear = 0;
+	selected_block = hand_block();
+}
+
+void mobs_carrot_boost(void)
+{
+	if (ridden_mob < 0 || boosting || ride_speed <= PIG_RIDE_SPEED * 0.3f) return;
+	if (item_def(ITEM_CARROT_ON_A_STICK)->durability - inventory[hotbar_selection].wear < 7) return;
+	boosting = 1;
+	boost_time = 0.0f;
+	boost_length = (f32)(140 + mob_rand_int(841));
+	carrot_wear(7);
+}
+
+/* EntityAIControlledByPlayer: with a carrot on a stick held out, the pig turns toward the rider's view and slowly gathers speed. Its own jump takes a one block step. */
+static void mob_ride(Mob *m, f32 ticks)
+{
+	f32 turn = fmodf(yaw - m->yaw, MOB_TWO_PI), most = MOB_TWO_PI / 72.0f, forward, speed;
+	if (turn > MOB_TWO_PI * 0.5f) turn -= MOB_TWO_PI;
+	if (turn < -MOB_TWO_PI * 0.5f) turn += MOB_TWO_PI;
+	turn *= 0.5f;
+	m->yaw += (turn > most ? most : turn < -most ? -most : turn) * ticks;
+	if (ride_speed < PIG_RIDE_SPEED) ride_speed += (PIG_RIDE_SPEED - ride_speed) * clamp_f(0.01f * ticks, 0.0f, 1.0f);
+	forward = ride_speed;
+	if (boosting) {
+		boost_time += ticks;
+		if (boost_time > boost_length) boosting = 0;
+		else forward += ride_speed * 1.15f * sinf(boost_time / boost_length * MOB_TWO_PI * 0.5f);
+	}
+	/* blocks a tick for that forward input: vanilla moves a ridden pig twice a tick */
+	speed = forward * (m->in_water ? 0.1f : 0.55f);
+	mob_step(m, sinf(m->yaw) * speed * ticks, cosf(m->yaw) * speed * ticks);
+	m->moving = 1;
+	m->move_speed = speed;
+	m->body_yaw = m->yaw;
+	if (!boosting && ride_speed >= PIG_RIDE_SPEED * 0.5f && mob_rand() < 0.006f * ticks) carrot_wear(1);
+}
+
 static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 {
 	const MobDef *d = &mob_defs[m->kind];
@@ -1707,8 +1780,9 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	m->moving = 0;
 	m->move_speed = 0.0f;
 	m->climbing = 0;
+	if (m->saddled && !find_loaded_chunk(chunk_coordinate((int)floorf(m->x)), chunk_coordinate((int)floorf(m->z)))) return;
 	if (dist_sq > MOB_DESPAWN_RANGE * MOB_DESPAWN_RANGE) {
-		m->active = 0;
+		if (!m->saddled) m->active = 0;
 		return;
 	}
 	if (dist_sq > MOB_ACTIVE_RANGE * MOB_ACTIVE_RANGE) return;
@@ -1806,7 +1880,15 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		m->kvz *= keep;
 		if (fabsf(m->kvx) + fabsf(m->kvz) < 0.005f) m->kvx = m->kvz = 0.0f;
 	}
-	mob_steer(m, d, ticks, px, pz);
+	{
+		/* a hit pig panics, which outranks the rider's carrot */
+		int ridden = ridden_mob >= 0 && m == &mobs[ridden_mob];
+		if (ridden && hand_item() == ITEM_CARROT_ON_A_STICK && m->state != MOB_FLEE) mob_ride(m, ticks);
+		else {
+			if (ridden) ride_reset();
+			mob_steer(m, d, ticks, px, pz);
+		}
+	}
 	if (m->kind == MOB_BLAZE) mob_blaze_float(m, ticks, py);
 	if (m->kind == MOB_SNOW_GOLEM) mob_golem_environment(m, ticks);
 	mob_fall(m, ticks);
@@ -1823,7 +1905,8 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	m->walk_amount += (clamp_f(m->move_speed * MOB_LIMB_SCALE, 0.0f, 1.0f) - m->walk_amount) * clamp_f(MOB_LIMB_EASE * ticks, 0.0f, 1.0f);
 	m->walk += m->walk_amount * ticks;
 	m->air += ((m->on_ground ? 0.0f : 1.0f) - m->air) * k;
-	mob_look(m, d, ticks, py, dx, dz, dist_sq);
+	if (ridden_mob >= 0 && m == &mobs[ridden_mob]) m->head_yaw = m->head_pitch = 0.0f;
+	else mob_look(m, d, ticks, py, dx, dz, dist_sq);
 	mob_combat(m, d, ticks, dist_sq, hostile_on);
 	mob_sun_burn(m, ticks);
 }
@@ -1857,7 +1940,7 @@ static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z)
 		f32 far_sq = 20.0f * 20.0f;
 		for (i = 0; i < MOB_MAX; ++i) {
 			f32 dx = mobs[i].x - player_x, dz = mobs[i].z - player_z, d2 = dx * dx + dz * dz;
-			if (d2 > far_sq) {
+			if (d2 > far_sq && !mobs[i].saddled) {
 				far_sq = d2;
 				m = &mobs[i];
 			}
@@ -2101,6 +2184,8 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 void mobs_reset(void)
 {
 	memset(mobs, 0, sizeof(mobs));
+	ridden_mob = -1;
+	ride_reset();
 	mob_seed = world_seed ^ 0x9e3779b9u;
 	if (!mob_seed) mob_seed = 1;
 	spawn_timer = MOB_SPAWN_INTERVAL;
@@ -2123,6 +2208,45 @@ void mobs_update(f32 ticks)
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
 		if (mobs[i].active) mob_tick(&mobs[i], ticks, px, py, pz, hostile_on);
+	}
+	if (ridden_mob >= 0) {
+		const Mob *m = &mobs[ridden_mob];
+		if (!m->active) ridden_mob = -1;
+		else if (m->dying) mobs_dismount();
+		else {
+			player_x = m->x;
+			player_y = m->y + m->lift + PIG_SEAT + PIG_SEAT_EYE;
+			player_z = m->z;
+		}
+	}
+}
+
+int mobs_pack_saddled(f32 out[MOB_MAX][5])
+{
+	int i, count = 0;
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		if (!m->active || m->dying || !m->saddled) continue;
+		out[count][0] = m->x;
+		out[count][1] = m->y;
+		out[count][2] = m->z;
+		out[count][3] = m->yaw;
+		out[count][4] = m->health;
+		++count;
+	}
+	return count;
+}
+
+void mobs_unpack_saddled(const f32 in[MOB_MAX][5], int count)
+{
+	int i;
+	for (i = 0; i < count && i < MOB_MAX; ++i) {
+		Mob *m = mob_spawn(MOB_PIG, in[i][0], in[i][1], in[i][2]);
+		if (!m) return;
+		m->saddled = 1;
+		m->yaw = m->body_yaw = in[i][3];
+		m->health = in[i][4];
+		m->fall_peak = m->y;
 	}
 }
 
@@ -2172,7 +2296,7 @@ static void mob_drops(Mob *m)
 	int cooked = m->burn > 0.0f, xp = 0;
 	if (!survival_active || (mobs_is_baby(m) && mob_breedable(m->kind))) return;
 	switch (m->kind) {
-	case MOB_PIG: mob_drop(m, cooked ? ITEM_COOKED_PORKCHOP : ITEM_RAW_PORKCHOP, 1 + mob_rand_int(3)); xp = 1 + mob_rand_int(3); break;
+	case MOB_PIG: if (m->saddled) mob_drop(m, ITEM_SADDLE, 1); mob_drop(m, cooked ? ITEM_COOKED_PORKCHOP : ITEM_RAW_PORKCHOP, 1 + mob_rand_int(3)); xp = 1 + mob_rand_int(3); break;
 	case MOB_COW:
 	case MOB_MUSHROOM_COW:
 		mob_drop(m, ITEM_LEATHER, mob_rand_int(3));
@@ -2186,7 +2310,15 @@ static void mob_drops(Mob *m)
 		mob_drop(m, cooked ? ITEM_COOKED_CHICKEN : ITEM_RAW_CHICKEN, 1);
 		xp = 1 + mob_rand_int(3);
 		break;
-	case MOB_ZOMBIE: mob_drop(m, ITEM_ROTTEN_FLESH, mob_rand_int(3)); xp = mobs_is_baby(m) ? 12 : 5; break;
+	case MOB_ZOMBIE:
+		mob_drop(m, ITEM_ROTTEN_FLESH, mob_rand_int(3));
+		/* EntityZombie.dropRareDrop: five in two hundred of the player's kills, the only source of carrots and potatoes */
+		if (m->by_player && mob_rand_int(200) < 5) {
+			int roll = mob_rand_int(3);
+			mob_drop(m, roll == 0 ? ITEM_IRON_INGOT : roll == 1 ? ITEM_CARROT : ITEM_POTATO, 1);
+		}
+		xp = mobs_is_baby(m) ? 12 : 5;
+		break;
 	case MOB_PIGZOMBIE: mob_drop(m, ITEM_ROTTEN_FLESH, mob_rand_int(2)); mob_drop(m, ITEM_GOLD_NUGGET, mob_rand_int(2)); xp = 5; break;
 	case MOB_SKELETON:
 		if (m->variant == 1) {
@@ -2349,7 +2481,7 @@ int mobs_segment_hit(const f32 a[3], const f32 b[3], f32 margin, int ignore, f32
 		const Mob *m = &mobs[i];
 		f32 lo[3], hi[3], t0 = 0.0f, t1 = 1.0f;
 		int miss = 0;
-		if (!m->active || m->dying || i == ignore) continue;
+		if (!m->active || m->dying || i == ignore || i == ridden_mob) continue;
 		lo[0] = m->x - mob_half_width(m) - margin; hi[0] = m->x + mob_half_width(m) + margin;
 		lo[1] = m->y - margin; hi[1] = m->y + mob_box_height(m) + margin;
 		lo[2] = m->z - mob_half_width(m) - margin; hi[2] = m->z + mob_half_width(m) + margin;
@@ -2474,7 +2606,7 @@ static int mob_under_crosshair(void)
 		if (block_dist < limit) limit = block_dist;
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
-		if (!mobs[i].active || mobs[i].dying) continue;
+		if (!mobs[i].active || mobs[i].dying || i == ridden_mob) continue;
 		if (mob_ray_hit(&mobs[i], origin, dir, limit, &t)) {
 			best = i;
 			limit = t;
@@ -2521,7 +2653,8 @@ int mobs_use_view(void)
 	int dye;
 	if (index < 0) return 0;
 	m = &mobs[index];
-	if (mob_breedable(m->kind) && mob_breeding_item(m->kind, hand_item())) {
+	/* a saddled pig that will not eat now is mounted instead */
+	if (mob_breedable(m->kind) && mob_breeding_item(m->kind, hand_item()) && !(m->saddled && (m->grow_age > 0.0f || (m->grow_age == 0.0f && m->love > 0.0f)))) {
 		if (m->grow_age < 0.0f) {
 			m->grow_age += (-m->grow_age / 20.0f) * 0.1f * 20.0f;
 		} else if (m->grow_age == 0.0f && m->love <= 0.0f) {
@@ -2531,6 +2664,19 @@ int mobs_use_view(void)
 		} else {
 			return 1; /* it will not eat now, but the click is still on the animal */
 		}
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
+	if (m->kind == MOB_PIG && m->saddled) {
+		if (ridden_mob < 0 && !boats_riding()) {
+			ridden_mob = index;
+			ride_reset();
+			player_flying = 0;
+		}
+		return 1;
+	}
+	if (m->kind == MOB_PIG && !mobs_is_baby(m) && hand_item() == ITEM_SADDLE) {
+		m->saddled = 1;
 		if (survival_active) consume_hand_item();
 		return 1;
 	}

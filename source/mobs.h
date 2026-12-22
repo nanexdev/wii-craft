@@ -101,6 +101,7 @@ typedef struct {
 	u8 dying; /* in the death fall, no longer thinking */
 	u8 by_player; /* the player landed the last hit, so it drops experience */
 	u8 in_water; /* body is in water */
+	u8 saddled; /* a pig that can be ridden: it is kept and saved */
 	int goal[3]; /* cell of the last path search */
 	int path[MOB_PATH_MAX][3];
 } Mob;
@@ -125,6 +126,16 @@ int mobs_is_baby(const Mob *m);
 /* Right click on the mob under the crosshair: feeding, shearing, dyeing. Returns 1 when the click was used. */
 int mobs_use_view(void);
 int mobs_dye_colour(int item);
+/* Riding a saddled pig. */
+int mobs_riding(void);
+void mobs_dismount(void);
+/* Forgets the rider without moving the player, for teleports and death. */
+void mobs_leave(void);
+/* A right click with a carrot on a stick while riding: a burst of speed. */
+void mobs_carrot_boost(void);
+/* Save data, five floats a saddled pig: position, heading and health. Returns the number of pigs. */
+int mobs_pack_saddled(f32 out[MOB_MAX][5]);
+void mobs_unpack_saddled(const f32 in[MOB_MAX][5], int count);
 /* Red, green and blue of a sheep's fleece colour. */
 void mobs_fleece_rgb(int colour, u8 out[3]);
 /* Hit box height of a live mob, which grows with slime size. */

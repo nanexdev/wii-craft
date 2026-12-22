@@ -130,6 +130,7 @@ static void kill_player(void)
 	effects_clear();
 	fishing_reset();
 	boats_leave();
+	mobs_leave();
 	bow_cancel();
 	health = 0.0f;
 	break_progress = 0.0f;

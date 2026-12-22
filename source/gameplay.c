@@ -434,6 +434,10 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			return;
 		}
 		if (!(target_valid && is_usable(block_at(target_x, target_y, target_z)))) {
+			if (item == ITEM_CARROT_ON_A_STICK && mobs_riding()) {
+				mobs_carrot_boost();
+				return;
+			}
 			if (item == ITEM_BOAT) {
 				boats_place();
 				return;
@@ -691,9 +695,33 @@ static int against_wall(int x, int y, int z)
 int bed_set, bed_x, bed_y, bed_z;
 
 /* Puts the player at a feet position, as an ender pearl does: the fall so far is forgotten. */
+/* Entity.dismountEntity: a free spot over solid ground beside the mount, else over water or a lower floor, else on top of it. y is the mount's own position. */
+void player_dismount_beside(f32 x, f32 y, f32 z, f32 top)
+{
+	f32 best_x = x, best_y = top, best_z = z;
+	int i, j, cy = (int)floorf(y);
+	for (i = -1; i <= 1; ++i)
+		for (j = -1; j <= 1; ++j) {
+			int cx = (int)floorf(x + i), cz = (int)floorf(z + j), below;
+			if ((!i && !j) || collides_at(x + i, y + 1.0f, z + j)) continue;
+			if (solid_at(cx, cy, cz)) {
+				player_teleport(x + i, y + 1.0f, z + j);
+				return;
+			}
+			below = block_at(cx, cy - 1, cz);
+			if (solid_at(cx, cy - 1, cz) || (is_fluid(below) && fluid_kind(below) == FLUID_WATER)) {
+				best_x = x + i;
+				best_y = y + 1.0f;
+				best_z = z + j;
+			}
+		}
+	player_teleport(best_x, best_y, best_z);
+}
+
 void player_teleport(f32 x, f32 feet, f32 z)
 {
 	boats_leave();
+	mobs_leave();
 	player_x = x;
 	player_y = feet + PLAYER_EYE_HEIGHT;
 	player_z = z;
@@ -792,6 +820,7 @@ void player_push(f32 vx, f32 vy, f32 vz)
 void player_reset_motion(void)
 {
 	boats_leave();
+	mobs_leave();
 	h_vel_x = h_vel_z = 0.0f;
 	kick_x = kick_z = 0.0f;
 	velocity_y = 0.0f;
@@ -972,9 +1001,12 @@ void update_player(const InputState *in)
 			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) hurt_player_raw(1.0f);
 		}
 	}
-	/* Aboard a boat the body does not move itself: boats_update carries it. Sneaking steps out. */
-	if (boats_riding()) {
-		if (in->pressed & IN_CLIMB_DOWN) boats_dismount();
+	/* On a boat or a pig the body does not move itself: the mount carries it. Sneaking steps off. */
+	if (boats_riding() || mobs_riding()) {
+		if (in->pressed & IN_CLIMB_DOWN) {
+			boats_dismount();
+			mobs_dismount();
+		}
 		if (in->pressed & IN_CYCLE) {
 			hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
 			selected_block = hand_block();
