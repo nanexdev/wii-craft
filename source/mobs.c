@@ -1,6 +1,8 @@
 #include <limits.h>
 #include "achievements.h"
 #include "weather.h"
+#include "names.h"
+#include "blockdata.h"
 #include "mobs.h"
 #include "enchant.h"
 #include "arrows.h"
@@ -203,6 +205,14 @@ static f32 mob_dim_scale(const Mob *m)
 	return mobs_is_baby(m) ? 0.5f : 1.0f;
 }
 
+/* The voice of a mob: donkeys, mules and the undead horses have their own. */
+static int mob_voice(const Mob *m)
+{
+	if (m->kind != MOB_HORSE || m->horse_type == HORSE_HORSE) return m->kind;
+	if (m->horse_type <= HORSE_MULE) return SOUND_KIND_DONKEY;
+	return m->horse_type == HORSE_ZOMBIE ? SOUND_KIND_ZOMBIE_HORSE : SOUND_KIND_SKELETON_HORSE;
+}
+
 /* A mob's sound: a larger slime has the big clips and a louder voice, a baby is pitched higher. */
 static void mob_say(const Mob *m, int event)
 {
@@ -212,7 +222,7 @@ static void mob_say(const Mob *m, int event)
 		volume = 0.4f * (f32)m->size;
 		if (m->size > 1) ev = event == SOUND_MOB_HURT ? SOUND_MOB_HURT_BIG : (event == SOUND_MOB_DEATH ? SOUND_MOB_DEATH_BIG : (event == SOUND_MOB_SPECIAL ? SOUND_MOB_SPECIAL_BIG : event));
 	}
-	sound_play_mob_ex(m->kind, (MobSoundEvent)ev, m->x, m->y, m->z, volume, mobs_is_baby(m));
+	sound_play_mob_ex(mob_voice(m), (MobSoundEvent)ev, m->x, m->y, m->z, volume, mobs_is_baby(m));
 }
 
 static f32 mob_half_width(const Mob *m)
@@ -523,6 +533,24 @@ static f32 horse_health_roll(void) { return 15.0f + (f32)mob_rand_int(8) + (f32)
 static f32 horse_jump_roll(void) { return 0.4f + mob_rand() * 0.2f + mob_rand() * 0.2f + mob_rand() * 0.2f; }
 static f32 horse_speed_roll(void) { return (0.45f + mob_rand() * 0.3f + mob_rand() * 0.3f + mob_rand() * 0.3f) * 0.25f; }
 
+static ItemStack packs[PACK_MAX][PACK_SLOTS];
+static u8 pack_used[PACK_MAX];
+
+/* EntityHorse.onSpawnWithEgg: donkeys and mules are slower and jump less, the undead have fifteen health, and none of them has a coat or markings. */
+static void horse_set_type(Mob *m, int type)
+{
+	m->horse_type = (u8)type;
+	if (type == HORSE_HORSE) return;
+	m->variant = m->marking = 0;
+	if (type >= HORSE_ZOMBIE) {
+		m->health = m->max_health = 15.0f;
+		m->run_speed = 0.2f;
+	} else {
+		m->run_speed = 0.175f;
+		m->jump_strength = 0.5f;
+	}
+}
+
 /* Animals that breed, and the items that put them in love: EntityAnimal.isBreedingItem. */
 static int mob_breedable(int kind)
 {
@@ -543,7 +571,9 @@ static int mob_fish(int item)
 /* Wolves, cats and horses only breed once they belong to the player, and never while sitting. */
 static int mob_can_love(const Mob *m)
 {
-	return (m->kind != MOB_WOLF && m->kind != MOB_OCELOT && m->kind != MOB_HORSE) || (m->tame && !m->sitting);
+	/* a horse must also be a horse or a donkey, at full health and not ridden */
+	if (m->kind == MOB_HORSE) return m->tame && m->horse_type <= HORSE_DONKEY && m->health >= m->max_health && !(ridden_mob >= 0 && m == &mobs[ridden_mob]);
+	return (m->kind != MOB_WOLF && m->kind != MOB_OCELOT) || (m->tame && !m->sitting);
 }
 
 static int mob_breeding_item(int kind, int item)
@@ -608,6 +638,7 @@ static void mob_breed_tick(Mob *m, f32 ticks)
 			child->health = mob_defs[m->kind].health;
 			if (m->kind == MOB_SHEEP) child->color = mob_rand() < 0.5f ? m->color : other->color;
 			if (m->kind == MOB_HORSE) {
+				int type = m->horse_type == other->horse_type ? m->horse_type : HORSE_MULE;
 				/* the coat is a parent's four times in nine each, else a new one; the markings two in five each */
 				{
 					int coat = mob_rand_int(9), mark = mob_rand_int(5);
@@ -619,6 +650,8 @@ static void mob_breed_tick(Mob *m, f32 ticks)
 				child->jump_strength = (m->jump_strength + other->jump_strength + horse_jump_roll()) / 3.0f;
 				child->run_speed = (m->run_speed + other->run_speed + horse_speed_roll()) / 3.0f;
 				child->health = child->max_health;
+				child->horse_type = (u8)type;
+				if (type != HORSE_HORSE) child->variant = child->marking = 0;
 			}
 			/* a pet's young belong to the player too */
 			if (m->kind == MOB_WOLF) {
@@ -804,6 +837,8 @@ static void mob_pet_teleport(Mob *m, f32 px, f32 py, f32 pz)
 }
 
 /* A wild ocelot: EntityAITempt towards a fish as long as the player keeps still close by, and otherwise EntityAIAvoidEntity. */
+static int mob_cat_perch(Mob *m);
+
 static int mob_wild_cat_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq)
 {
 	if (m->scared <= 0.0f && dist_sq < 100.0f && mob_fish(hand_item())) {
@@ -847,6 +882,7 @@ static int mob_pet_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostil
 	const Mob *prey;
 	if (m->anger > 0.0f && (!hostile_on || m->tame)) m->anger = 0.0f;
 	if (m->sitting) {
+		m->perch = 0;
 		mob_halt(m);
 		m->prey = 0;
 		m->follow = 0;
@@ -879,6 +915,7 @@ static int mob_pet_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostil
 		f32 stop = m->kind == MOB_WOLF ? 2.0f : 5.0f;
 		if (dist_sq > (m->follow == MOB_GOAL_OWNER ? stop * stop : 100.0f)) {
 			m->follow = MOB_GOAL_OWNER;
+			m->perch = 0;
 			m->state = MOB_WANDER;
 			mob_path_near(m, px, py, pz);
 			if (m->goal[0] != MOB_NO_GOAL && !m->path_len && dist_sq >= 144.0f) mob_pet_teleport(m, px, py, pz);
@@ -890,8 +927,161 @@ static int mob_pet_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostil
 			m->timer = mob_idle_ticks();
 			mob_halt(m);
 		}
+		if (m->kind == MOB_OCELOT && mob_cat_perch(m)) return 1;
 	}
 	return 0;
+}
+
+static void mob_unleash(Mob *m, int drop)
+{
+	m->leash = LEASH_NONE;
+	if (drop) spawn_entity_item(m->x, m->y + 0.3f, m->z, ITEM_LEAD, 1);
+}
+
+/* Where the lead runs to: the player's feet, or the middle of the fence cell. */
+static void leash_holder(const Mob *m, f32 out[3])
+{
+	int k;
+	if (m->leash == LEASH_POST) {
+		for (k = 0; k < 3; ++k) out[k] = (f32)m->post[k] + 0.5f;
+		return;
+	}
+	out[0] = player_x;
+	out[1] = player_y - PLAYER_EYE_HEIGHT;
+	out[2] = player_z;
+}
+
+/* EntityCreature.updateLeashedState: past six blocks the lead drags, past ten it breaks. */
+static void mob_leash_tick(Mob *m, f32 ticks)
+{
+	f32 at[3], d[3], len;
+	int k;
+	if (m->leash == LEASH_POST && find_loaded_chunk(chunk_coordinate(m->post[0]), chunk_coordinate(m->post[2])) && !is_fence(block_at(m->post[0], m->post[1], m->post[2]))) {
+		mob_unleash(m, 1);
+		return;
+	}
+	leash_holder(m, at);
+	d[0] = at[0] - m->x;
+	d[1] = at[1] - m->y;
+	d[2] = at[2] - m->z;
+	len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (len > 10.0f) {
+		mob_unleash(m, 1);
+		return;
+	}
+	if (len <= 6.0f || m->sitting) return;
+	for (k = 0; k < 3; ++k) {
+		d[k] /= len;
+		d[k] *= fabsf(d[k]) * 0.4f;
+	}
+	if (m->kind == MOB_SQUID || m->kind == MOB_BAT) {
+		m->x += d[0] * 0.5f * ticks;
+		m->y += d[1] * 0.5f * ticks;
+		m->z += d[2] * 0.5f * ticks;
+		return;
+	}
+	m->kvx += d[0] * ticks;
+	m->kvz += d[2] * ticks;
+	if (d[1] > 0.0f) m->vy += d[1] * ticks;
+}
+
+static int mob_leashable(const Mob *m)
+{
+	if (mob_is_monster(m->kind) || m->kind == MOB_VILLAGER || m->kind == MOB_BAT || m->kind == MOB_WITHER || m->kind == MOB_ENDER_DRAGON || m->kind == MOB_ENDER_CRYSTAL || m->kind == MOB_GIANT) return 0;
+	return !(m->kind == MOB_HORSE && m->horse_type >= HORSE_ZOMBIE);
+}
+
+int mobs_post_use(int x, int y, int z)
+{
+	int i, tied = 0;
+	for (i = 0; i < MOB_MAX; ++i) {
+		Mob *m = &mobs[i];
+		f32 dx = m->x - (x + 0.5f), dy = m->y - (y + 0.5f), dz = m->z - (z + 0.5f);
+		if (!m->active || m->leash != LEASH_PLAYER || fabsf(dx) > 7.0f || fabsf(dy) > 7.0f || fabsf(dz) > 7.0f) continue;
+		m->leash = LEASH_POST;
+		m->post[0] = x;
+		m->post[1] = y;
+		m->post[2] = z;
+		tied = 1;
+	}
+	if (tied) return 1;
+	for (i = 0; i < MOB_MAX; ++i) {
+		Mob *m = &mobs[i];
+		if (!m->active || m->leash != LEASH_POST || m->post[0] != x || m->post[1] != y || m->post[2] != z) continue;
+		mob_unleash(m, survival_active);
+		tied = 1;
+	}
+	return tied;
+}
+
+/* ---- cats on furniture, EntityAIOcelotSit ---- */
+
+static int cat_seat(int x, int y, int z)
+{
+	int b = block_at(x, y, z);
+	if (block_at(x, y + 1, z) != BLOCK_AIR) return 0;
+	return b == BLOCK_CHEST || b == BLOCK_FURNACE_LIT || (b == BLOCK_BED && !(bdata_get(x, y, z) & 8));
+}
+
+int mobs_cat_on(int x, int y, int z)
+{
+	int i;
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		if (m->active && m->kind == MOB_OCELOT && (m->sitting || m->perch == 2) && floor_to_int(m->x) == x && floor_to_int(m->z) == z && floor_to_int(m->y + 0.2f) >= y && floor_to_int(m->y + 0.2f) <= y + 1) return 1;
+	}
+	return 0;
+}
+
+/* A tamed cat now and then picks the nearest chest, lit furnace or bed foot and sits on it. Returns 1 while it owns the path. */
+static int mob_cat_perch(Mob *m)
+{
+	f32 dx, dz;
+	if (!m->perch) {
+		int x, z, bx = floor_to_int(m->x), by = floor_to_int(m->y + 0.2f), bz = floor_to_int(m->z);
+		f32 best = 1.0e9f;
+		if (mob_rand() > 0.0065f * MOB_THINK_NEAR / 3.0f) return 0;
+		for (x = bx - 8; x < bx + 8; ++x) {
+			for (z = bz - 8; z < bz + 8; ++z) {
+				f32 d2 = (f32)((x - bx) * (x - bx) + (z - bz) * (z - bz));
+				if (d2 >= best || !cat_seat(x, by, z)) continue;
+				best = d2;
+				m->perch_at[0] = x;
+				m->perch_at[1] = by;
+				m->perch_at[2] = z;
+				m->perch = 1;
+			}
+		}
+		if (!m->perch) return 0;
+		m->perch_time = (f32)(mob_rand_int(mob_rand_int(1200) + 1200) + 1200);
+	}
+	m->perch_time -= MOB_THINK_NEAR;
+	if (m->perch_time <= 0.0f || !cat_seat(m->perch_at[0], m->perch_at[1], m->perch_at[2])) {
+		m->perch = 0;
+		return 0;
+	}
+	dx = (f32)m->perch_at[0] + 0.5f - m->x;
+	dz = (f32)m->perch_at[2] + 0.5f - m->z;
+	if (dx * dx + dz * dz <= (m->perch == 2 ? 0.5f : 1.7f) && fabsf(m->y - (f32)(m->perch_at[1] + 1)) < 1.5f) {
+		if (m->perch == 1) {
+			/* the last step is the jump up */
+			m->x += dx;
+			m->z += dz;
+			m->y = (f32)(m->perch_at[1] + 1);
+			m->vy = 0.0f;
+			m->fall_peak = m->y;
+			m->perch = 2;
+		}
+		mob_halt(m);
+		m->state = MOB_IDLE;
+		m->timer = 40.0f;
+		m->follow = 0;
+		return 1;
+	}
+	m->perch = 1;
+	m->state = MOB_WANDER;
+	mob_path_near(m, (f32)m->perch_at[0] + 0.5f, (f32)(m->perch_at[1] + 1), (f32)m->perch_at[2] + 0.5f);
+	return 1;
 }
 
 static int mob_villager_avoid(Mob *m);
@@ -932,6 +1122,27 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 		m->follow = MOB_GOAL_BUCK;
 		m->state = MOB_WANDER;
 		return;
+	}
+	if (m->leash && !m->sitting) {
+		/* a led mob makes for whoever or whatever holds the lead */
+		f32 at[3], dx, dy, dz;
+		leash_holder(m, at);
+		dx = at[0] - m->x;
+		dy = at[1] - m->y;
+		dz = at[2] - m->z;
+		m->perch = 0;
+		if (dx * dx + dy * dy + dz * dz > 16.0f) {
+			m->follow = MOB_GOAL_LEAD;
+			m->state = MOB_WANDER;
+			mob_path_near(m, at[0], at[1], at[2]);
+			return;
+		}
+		if (m->follow == MOB_GOAL_LEAD) {
+			m->follow = 0;
+			m->state = MOB_IDLE;
+			m->timer = mob_idle_ticks();
+			mob_halt(m);
+		}
 	}
 	if ((m->kind == MOB_WOLF || m->kind == MOB_OCELOT) && mob_pet_think(m, px, py, pz, dist_sq, hostile_on)) return;
 	if (mob_social(m, px, py, pz, dist_sq)) return;
@@ -2082,16 +2293,17 @@ static f32 stash_timer;
 
 static int mob_persists(const Mob *m)
 {
-	return !m->dying && (m->saddled || m->tame || !mob_can_despawn(m));
+	return !m->dying && (m->saddled || m->tame || m->name || m->leash || !mob_can_despawn(m));
 }
 
 static void record_mob(const Mob *m, MobRecord *r)
 {
 	r->x = m->x; r->y = m->y; r->z = m->z; r->yaw = m->yaw; r->health = m->health; r->grow_age = m->grow_age;
 	r->kind = m->kind; r->variant = m->variant; r->marking = m->marking; r->color = m->color;
-	r->sheared = m->sheared; r->saddled = m->saddled; r->size = m->size; r->pad = 0;
+	r->sheared = m->sheared; r->saddled = m->saddled; r->size = m->size; r->leash = m->leash;
 	r->tame = m->tame; r->sitting = m->sitting; r->collar = m->collar; r->horse_armour = m->horse_armour; r->temper = m->temper;
-	memset(r->pad2, 0, sizeof r->pad2);
+	r->horse_type = m->horse_type; r->pack = m->pack; r->name = m->name;
+	r->post[0] = m->post[0]; r->post[1] = m->post[1]; r->post[2] = m->post[2];
 	r->max_health = m->max_health; r->run_speed = m->run_speed; r->jump_strength = m->jump_strength;
 }
 
@@ -2103,7 +2315,7 @@ static void stash_record(const MobRecord *r)
 		return;
 	}
 	/* full: the oldest one that is neither saddled nor tamed makes way */
-	for (i = 0; i < MOB_STASH_MAX - 1 && (stash[i].saddled || stash[i].tame); ++i) {}
+	for (i = 0; i < MOB_STASH_MAX - 1 && (stash[i].saddled || stash[i].tame || stash[i].name || stash[i].leash); ++i) {}
 	memmove(&stash[i], &stash[i + 1], (size_t)(MOB_STASH_MAX - 1 - i) * sizeof stash[0]);
 	stash[MOB_STASH_MAX - 1] = *r;
 }
@@ -2346,7 +2558,44 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		int item = hand_item(), beg = !m->sitting && dist_sq < 64.0f && (mob_wolf_meat(item) || (!m->tame && item == ITEM_BONE));
 		m->beg += ((beg ? 1.0f : 0.0f) - m->beg) * clamp_f(0.4f * ticks, 0.0f, 1.0f);
 	}
+	if (m->leash && !m->dying) mob_leash_tick(m, ticks);
+	if (m->kind == MOB_WOLF && !m->dying) {
+		/* EntityWolf: soaked by water or rain, it shakes itself once it is out and standing */
+		int bx = floor_to_int(m->x), by = floor_to_int(m->y + 0.5f), bz = floor_to_int(m->z);
+		if (m->in_water || weather_rains_on(bx, by, bz)) {
+			m->wet = 1;
+			m->shaking = 0;
+			m->shake = 0.0f;
+		} else if (m->wet) {
+			if (!m->shaking && m->on_ground && m->path_index >= m->path_len) {
+				m->shaking = 1;
+				mob_say(m, SOUND_MOB_HURT_BIG); /* mob.wolf.shake */
+			}
+			if (m->shaking) {
+				m->shake += 0.05f * ticks;
+				if (m->shake >= 2.0f) {
+					m->wet = m->shaking = 0;
+					m->shake = 0.0f;
+				} else if (m->shake > 0.4f && mob_rand() < sinf((m->shake - 0.4f) * MOB_PI) * 7.0f * ticks) {
+					spawn_splash(m->x + (mob_rand() - 0.5f) * 0.3f, m->y + 0.8f, m->z + (mob_rand() - 0.5f) * 0.3f, (mob_rand() - 0.5f) * 0.1f, 0.05f, (mob_rand() - 0.5f) * 0.1f);
+				}
+			}
+		}
+	}
 	if (m->kind == MOB_HORSE && !m->dying) {
+		int ridden = ridden_mob >= 0 && m == &mobs[ridden_mob];
+		/* EntityHorse.onLivingUpdate: now and then it lowers its head to the grass for fifty ticks and stands to eat */
+		if (ridden || m->leash == LEASH_PLAYER || m->state == MOB_FLEE) {
+			m->graze_time = 0.0f;
+		} else if (m->graze_time > 0.0f) {
+			m->graze_time += ticks;
+			if (m->graze_time > 50.0f) m->graze_time = 0.0f;
+		} else if (m->on_ground && mob_rand() * 300.0f < ticks && block_at(floor_to_int(m->x), floor_to_int(m->y) - 1, floor_to_int(m->z)) == BLOCK_GRASS) {
+			m->graze_time = 1.0f;
+			mob_halt(m);
+		}
+		m->graze += (m->graze_time > 0.0f ? (1.0f - m->graze) * 0.4f + 0.05f : -(m->graze * 0.4f + 0.05f)) * fminf(ticks, 2.0f);
+		m->graze = clamp_f(m->graze, 0.0f, 1.0f);
 		if (m->health < m->max_health && mob_rand() * 900.0f < ticks) m->health = fminf(m->health + 1.0f, m->max_health);
 		if (m->rear_time > 0.0f) {
 			/* EntityHorse.onUpdate: the rearing amount climbs and falls off along a cube */
@@ -2441,7 +2690,7 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		else if (ridden && m->kind == MOB_PIG && hand_item() == ITEM_CARROT_ON_A_STICK && m->state != MOB_FLEE) mob_ride(m, ticks);
 		else {
 			if (ridden) ride_reset();
-			mob_steer(m, d, ticks, px, pz);
+			if (!(m->kind == MOB_HORSE && m->graze_time > 0.0f)) mob_steer(m, d, ticks, px, pz);
 		}
 	}
 	if (m->kind == MOB_BLAZE) mob_blaze_float(m, ticks, py);
@@ -2511,7 +2760,7 @@ static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z)
 		f32 far_sq = 20.0f * 20.0f;
 		for (i = 0; i < MOB_MAX; ++i) {
 			f32 dx = mobs[i].x - player_x, dz = mobs[i].z - player_z, d2 = dx * dx + dz * dz;
-			if (d2 > far_sq && !mobs[i].saddled && !mobs[i].tame) {
+			if (d2 > far_sq && !mobs[i].saddled && !mobs[i].tame && !mobs[i].name && !mobs[i].leash) {
 				far_sq = d2;
 				m = &mobs[i];
 			}
@@ -2620,8 +2869,22 @@ void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z)
 		if (m) m->variant = 1;
 		return;
 	}
+	if (kind == MOBS_EGG_SKELETON_HORSE || kind == MOBS_EGG_ZOMBIE_HORSE) {
+		/* 1.7.10 has these only by command, and untamed nothing can be done with them, so the egg gives a tamed one */
+		Mob *m = mob_spawn(MOB_HORSE, x, y, z);
+		if (!m) return;
+		horse_set_type(m, kind == MOBS_EGG_SKELETON_HORSE ? HORSE_SKELETON : HORSE_ZOMBIE);
+		m->tame = 1;
+		return;
+	}
 	if (kind < 0 || kind >= MOB_COUNT) return;
-	mob_spawn(kind, x, y, z);
+	{
+		Mob *m = mob_spawn(kind, x, y, z);
+		if (!m || kind != MOB_HORSE) return;
+		/* one egg in ten hatches a donkey, and one horse in five is a foal */
+		if (mob_rand_int(10) == 0) horse_set_type(m, HORSE_DONKEY);
+		if (mob_rand() < 0.2f) m->grow_age = -MOB_GROW_TICKS;
+	}
 }
 
 void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z)
@@ -2687,6 +2950,13 @@ static void stash_restore(f32 px, f32 pz)
 		m->collar = r->collar;
 		m->horse_armour = r->horse_armour;
 		m->temper = r->temper;
+		m->horse_type = r->horse_type;
+		m->pack = r->pack <= PACK_MAX ? r->pack : 0;
+		m->name = r->name;
+		m->leash = r->leash <= LEASH_POST ? r->leash : 0;
+		m->post[0] = r->post[0];
+		m->post[1] = r->post[1];
+		m->post[2] = r->post[2];
 		if (r->run_speed > 0.0f) {
 			m->max_health = r->max_health;
 			m->run_speed = r->run_speed;
@@ -2733,6 +3003,7 @@ static int mob_spawned_flag; /* set when an attempt placed a mob, so the caller 
 /* One spawn try 24 to 36 blocks from the player, then a pack of up to four around it, as the vanilla SpawnerAnimals groups. Passive mobs need grass in daylight, hostiles need darkness. */
 static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 {
+	int herd_type;
 	int coat; /* of a herd of horses */
 	f32 angle, dist;
 	int x, z, gy, i, kind, biome, pack = 4, spawned = 0;
@@ -2787,6 +3058,7 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 		return;
 	}
 	coat = -1;
+	herd_type = mob_rand_int(10) == 0 ? HORSE_DONKEY : HORSE_HORSE;
 	for (i = 0; i < pack; ++i) {
 		int mx = x, mz = z, my = gy;
 		if (i > 0) {
@@ -2808,6 +3080,7 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 					/* a herd shares its coat, and one horse in five is a foal */
 					if (coat < 0) coat = made->variant;
 					made->variant = (u8)coat;
+					horse_set_type(made, herd_type);
 					if (mob_rand() < 0.2f) made->grow_age = -MOB_GROW_TICKS;
 				}
 				if (kind == MOB_OCELOT && mob_rand() * 7.0f < 1.0f) {
@@ -2826,6 +3099,8 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 void mobs_reset(void)
 {
 	memset(mobs, 0, sizeof(mobs));
+	memset(packs, 0, sizeof packs);
+	memset(pack_used, 0, sizeof pack_used);
 	stash_count = 0;
 	stash_timer = 0.0f;
 	ridden_mob = -1;
@@ -2888,8 +3163,78 @@ void mobs_unpack(const u8 *in, int count, int stride)
 		MobRecord r;
 		memset(&r, 0, sizeof r);
 		memcpy(&r, in + i * stride, (size_t)(stride < (int)sizeof r ? stride : (int)sizeof r));
-		if (r.kind < MOB_COUNT) stash_record(&r);
+		if (r.kind >= MOB_COUNT) continue;
+		if (r.pack && r.pack <= PACK_MAX) pack_used[r.pack - 1] = 1;
+		stash_record(&r);
 	}
+}
+
+const void *mobs_packs(u32 *bytes)
+{
+	int i;
+	*bytes = sizeof packs;
+	for (i = 0; i < PACK_MAX; ++i)
+		if (pack_used[i]) return packs;
+	return NULL;
+}
+
+void mobs_packs_restore(const void *data, u32 bytes)
+{
+	if (bytes == sizeof packs) memcpy(packs, data, sizeof packs);
+}
+
+ItemStack *mobs_pack_slots(int index)
+{
+	if (index < 0 || index >= MOB_MAX || !mobs[index].active || !mobs[index].pack) return NULL;
+	return packs[mobs[index].pack - 1];
+}
+
+int mobs_horse_type(int index)
+{
+	return mobs[index].horse_type;
+}
+
+const char *mobs_horse_title(int index)
+{
+	static const char *const kinds[5] = { "Horse", "Donkey", "Mule", "Zombie Horse", "Skeleton Horse" };
+	const Mob *m = &mobs[index];
+	if (m->name && name_get(m->name)) return name_get(m->name);
+	return kinds[m->horse_type < 5 ? m->horse_type : 0];
+}
+
+static int mob_under_crosshair(void);
+
+const char *mobs_name_in_view(f32 at[3])
+{
+	int i;
+	const Mob *m;
+	/* the ray is only cast while something has a name */
+	for (i = 0; i < MOB_MAX && !(mobs[i].active && mobs[i].name); ++i) {}
+	if (i == MOB_MAX) return NULL;
+	i = mob_under_crosshair();
+	if (i < 0) return NULL;
+	m = &mobs[i];
+	if (!m->name || m->dying || (ridden_mob == i)) return NULL;
+	at[0] = m->x;
+	at[1] = m->y + mob_box_height(m) + 0.5f;
+	at[2] = m->z;
+	return name_get(m->name);
+}
+
+/* What a mob carries besides its loot: the lead, and a donkey's chest with everything in it. */
+static void mob_release(Mob *m)
+{
+	int i;
+	if (m->leash) mob_unleash(m, 1);
+	if (!m->pack) return;
+	spawn_entity_item(m->x, m->y + 0.3f, m->z, BLOCK_CHEST, 1);
+	for (i = 0; i < PACK_SLOTS; ++i) {
+		ItemStack *s = &packs[m->pack - 1][i];
+		if (s->count) spawn_entity_flung(m->x, m->y + 0.5f, m->z, s, (mob_rand() - 0.5f) * 0.1f, 0.2f, (mob_rand() - 0.5f) * 0.1f);
+		memset(s, 0, sizeof *s);
+	}
+	pack_used[m->pack - 1] = 0;
+	m->pack = 0;
 }
 
 /* Slab test of a ray against a mob's hit box. Returns the entry distance when it lies before limit. */
@@ -2951,7 +3296,10 @@ static void mob_drops(Mob *m)
 	case MOB_HORSE:
 		if (m->saddled) mob_drop(m, ITEM_SADDLE, 1);
 		if (m->horse_armour) mob_drop(m, horse_armour_items[(m->horse_armour - 1) % 3], 1);
-		mob_drop(m, ITEM_LEATHER, mob_rand_int(3));
+		/* getDropItem: bone from a skeleton, rotten flesh from a zombie, and one time in four nothing */
+		if (m->horse_type == HORSE_SKELETON) mob_drop(m, ITEM_BONE, mob_rand_int(3));
+		else if (m->horse_type == HORSE_ZOMBIE) mob_drop(m, ITEM_ROTTEN_FLESH, mob_rand_int(4) ? mob_rand_int(3) : 0);
+		else mob_drop(m, ITEM_LEATHER, mob_rand_int(3));
 		xp = 1 + mob_rand_int(3);
 		break;
 	case MOB_SHEEP: if (!m->sheared) mob_drop(m, BLOCK_WHITE_WOOL + m->color, 1); xp = 1 + mob_rand_int(3); break;
@@ -3033,6 +3381,7 @@ static void mob_finish_death(Mob *m)
 		f32 vx = (mob_rand() + mob_rand() + mob_rand() - 1.5f) * 0.04f, vy = (mob_rand() + mob_rand() + mob_rand() - 1.5f) * 0.04f, vz = (mob_rand() + mob_rand() + mob_rand() - 1.5f) * 0.04f;
 		spawn_explode_puff(x + mob_rand() * hw * 2.0f - hw, y + mob_rand() * h, z + mob_rand() * hw * 2.0f - hw, vx, vy, vz);
 	}
+	mob_release(m);
 	m->active = 0;
 	if ((kind != MOB_SLIME && kind != MOB_MAGMA_CUBE) || size <= 1) return;
 	count = 2 + mob_rand_int(3);
@@ -3084,6 +3433,8 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 		m->last_damage = amount;
 		m->invuln = 20.0f;
 	}
+	m->graze_time = 0.0f;
+	m->perch = 0;
 	if (m->horse_armour) {
 		static const f32 points[4] = { 0.0f, 5.0f, 7.0f, 11.0f };
 		applied *= (25.0f - points[m->horse_armour & 3]) / 25.0f;
@@ -3415,13 +3766,26 @@ static int mob_use_horse(Mob *m, int index)
 		{ ITEM_APPLE, 3, 60, 3 }, { ITEM_GOLDEN_CARROT, 4, 60, 5 }, { ITEM_GOLDEN_APPLE, 10, 240, 10 },
 	};
 	int item = hand_item(), baby = mobs_is_baby(m), i;
+	/* an untamed undead horse takes no notice */
+	if (!m->tame && m->horse_type >= HORSE_ZOMBIE) return 0;
 	if (m->tame && !baby && player_sneaking()) {
 		container_open_horse(index);
 		return 1;
 	}
+	if (item == BLOCK_CHEST && m->tame && !baby && !m->pack && (m->horse_type == HORSE_DONKEY || m->horse_type == HORSE_MULE)) {
+		for (i = 0; i < PACK_MAX && pack_used[i]; ++i) {}
+		if (i < PACK_MAX) {
+			pack_used[i] = 1;
+			memset(packs[i], 0, sizeof packs[i]);
+			m->pack = (u8)(i + 1);
+			sound_play_mob_at(MOB_CHICKEN, SOUND_MOB_SPECIAL, m->x, m->y, m->z); /* mob.chickenplop */
+			if (survival_active) consume_hand_item();
+		}
+		return 1;
+	}
 	if (item) {
 		for (i = 0; i < 3; ++i) {
-			if (item != horse_armour_items[i]) continue;
+			if (item != horse_armour_items[i] || m->horse_type != HORSE_HORSE) continue;
 			if (!m->tame) {
 				m->rear_time = 20.0f;
 				mob_say(m, SOUND_MOB_ATTACK);
@@ -3447,7 +3811,7 @@ static int mob_use_horse(Mob *m, int index)
 				m->temper = (u8)(m->temper + foods[i].temper > 100 ? 100 : m->temper + foods[i].temper);
 				used = 1;
 			}
-			if ((item == ITEM_GOLDEN_CARROT || item == ITEM_GOLDEN_APPLE) && m->tame && m->grow_age == 0.0f && m->love <= 0.0f) {
+			if ((item == ITEM_GOLDEN_CARROT || item == ITEM_GOLDEN_APPLE) && m->tame && m->horse_type <= HORSE_DONKEY && m->grow_age == 0.0f && m->love <= 0.0f) {
 				m->love = MOB_LOVE_TICKS;
 				mob_tame_effect(m, 1);
 				used = 1;
@@ -3481,6 +3845,21 @@ int mobs_use_view(void)
 	int dye;
 	if (index < 0) return 0;
 	m = &mobs[index];
+	/* EntityLiving.interactFirst: the lead comes before anything the mob itself does */
+	if (m->leash == LEASH_PLAYER) {
+		mob_unleash(m, survival_active);
+		return 1;
+	}
+	if (hand_item() == ITEM_NAME_TAG && inventory[hotbar_selection].name && m->kind != MOB_ENDER_CRYSTAL) {
+		m->name = inventory[hotbar_selection].name;
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
+	if (hand_item() == ITEM_LEAD && !m->leash && mob_leashable(m)) {
+		m->leash = LEASH_PLAYER;
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
 	if (m->kind == MOB_HORSE) return mob_use_horse(m, index);
 	if (m->kind == MOB_WOLF && mob_use_wolf(m)) return 1;
 	if (m->kind == MOB_OCELOT && mob_use_cat(m)) return 1;

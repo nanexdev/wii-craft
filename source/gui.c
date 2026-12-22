@@ -915,6 +915,8 @@ void draw_loading_bar(f32 center_x, f32 y, f32 width, f32 fraction)
 	if (fraction > 0.0f) draw_gui_box(x, y, width * fraction, 6.0f, green);
 }
 
+static void draw_name_tag(void);
+
 static void draw_hud_icon(f32 x, f32 y, f32 u, f32 v)
 {
 	gui_sprite(x, y, HUD_ICON_SIZE, HUD_ICON_SIZE, u, v, HUD_ICON_SIZE, HUD_ICON_SIZE, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
@@ -1408,6 +1410,7 @@ void draw_hud(void)
 	f32 gui_height = (f32)viewport_height / GUI_SCALE;
 	f32 left = floorf((gui_width - HUD_HOTBAR_W) * 0.5f);
 	f32 top = gui_height - HUD_HOTBAR_H;
+	draw_name_tag();
 	if (spectator_mode) return; /* a spectator sees no hotbar, bars or crosshair */
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	if (frame_underwater) draw_underwater_overlay(gui_width, gui_height);
@@ -1796,6 +1799,56 @@ static void draw_effect_panels(f32 x, f32 y)
 	}
 }
 
+/* GuiScreenHorseInventory draws the animal in the black window, 17 units to a block with its feet at (51, 60). */
+static void draw_horse_portrait(f32 x, f32 y)
+{
+	Mtx behind, identity;
+	/* the window painted again from a little further off, which gives the model a depth to be tested against */
+	guMtxScale(behind, 1.05f, 1.05f, 1.05f);
+	GX_LoadPosMtxImm(behind, GX_PNMTX0);
+	setup_color_pipeline();
+	GX_SetZMode(GX_TRUE, GX_ALWAYS, GX_TRUE);
+	{
+		GXColor black = { 0, 0, 0, 255 };
+		GX_Begin(GX_QUADS, GX_VTXFMT2, 4);
+		overlay_vertex((x - 24.0f) * GUI_SCALE, (y - 41.0f) * GUI_SCALE, black);
+		overlay_vertex((x + 26.0f) * GUI_SCALE, (y - 41.0f) * GUI_SCALE, black);
+		overlay_vertex((x + 26.0f) * GUI_SCALE, (y + 9.0f) * GUI_SCALE, black);
+		overlay_vertex((x - 24.0f) * GUI_SCALE, (y + 9.0f) * GUI_SCALE, black);
+		GX_End();
+	}
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+	mobs_draw_portrait(container_horse_index(), -overlay_half_width + x * GUI_SCALE * overlay_scale_x, overlay_half_height - y * GUI_SCALE * overlay_scale_y, -overlay_depth,
+		17.0f * GUI_SCALE * overlay_scale_x, 17.0f * GUI_SCALE * overlay_scale_y);
+	guMtxIdentity(identity);
+	GX_LoadPosMtxImm(identity, GX_PNMTX0);
+	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+	GX_SetZCompLoc(GX_TRUE);
+}
+
+/* RenderLivingBase.passSpecialRender: the name of a named mob hangs over it while it is pointed at. */
+static void draw_name_tag(void)
+{
+	f32 at[3], eye[3], sx, sy, scale, width, gui_width = (f32)viewport_width / GUI_SCALE, gui_height = (f32)viewport_height / GUI_SCALE;
+	const char *name = mobs_name_in_view(at);
+	GXColor shade = { 0, 0, 0, 64 };
+	int i;
+	if (!name) return;
+	for (i = 0; i < 3; ++i) eye[i] = view_matrix[i][0] * at[0] + view_matrix[i][1] * at[1] + view_matrix[i][2] * at[2] + view_matrix[i][3];
+	if (eye[2] > -0.5f) return;
+	sx = (projection_matrix[0][0] * eye[0] / -eye[2] + 1.0f) * 0.5f * gui_width;
+	sy = (1.0f - projection_matrix[1][1] * eye[1] / -eye[2]) * 0.5f * gui_height;
+	/* a font pixel is 0.02667 blocks, kept readable from close up to the edge of reach */
+	scale = 0.02667f * projection_matrix[1][1] / -eye[2] * gui_height * 0.5f;
+	if (scale < 0.6f) scale = 0.6f;
+	if (scale > 1.5f) scale = 1.5f;
+	width = (f32)font_text_width(name);
+	draw_gui_box(sx - (width * 0.5f + 1.0f) * scale, sy - scale, (width + 2.0f) * scale, (FONT_CELL + 1.0f) * scale, shade);
+	gui_set_transform(sx, sy, 0.0f, scale);
+	gui_text(name, -width * 0.5f, 0.0f, MENU_WHITE);
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+}
+
 static void draw_container_screen(void)
 {
 	static const u16 origin[10][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256}, {256, 0} };
@@ -1826,7 +1879,10 @@ static void draw_container_screen(void)
 		/* the horse's top half over the inventory half of the crafting table's panel, and the armour slot's mark */
 		gui_sprite(px, py, 176.0f, 83.0f, 256.0f, 168.0f, 176.0f, 83.0f, 1024.0f, 512.0f, MENU_WHITE);
 		gui_sprite(px, py + 83.0f, 176.0f, 83.0f, ox, oy + 83.0f, 176.0f, 83.0f, 1024.0f, 512.0f, MENU_WHITE);
-		gui_sprite(px + 7.0f, py + 35.0f, 18.0f, 18.0f, 432.0f, 168.0f, 18.0f, 18.0f, 1024.0f, 512.0f, MENU_WHITE);
+		if (mobs_horse_type(container_horse_index()) == HORSE_HORSE) gui_sprite(px + 7.0f, py + 35.0f, 18.0f, 18.0f, 432.0f, 168.0f, 18.0f, 18.0f, 1024.0f, 512.0f, MENU_WHITE);
+		if (mobs_pack_slots(container_horse_index())) gui_sprite(px + 79.0f, py + 17.0f, 90.0f, 54.0f, 144.0f, 168.0f, 90.0f, 54.0f, 1024.0f, 512.0f, MENU_WHITE);
+		draw_horse_portrait(px + 51.0f, py + 60.0f);
+		gui_bind(&container_texture);
 	} else {
 		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 1024.0f, 512.0f, MENU_WHITE);
 	}
@@ -1853,7 +1909,7 @@ static void draw_container_screen(void)
 	else if (container_kind == UI_TABLE) gui_text("Crafting", px + 28.0f, py + 6.0f, label);
 	else if (container_kind == UI_FURNACE) gui_text("Furnace", px + (176.0f - (f32)font_text_width("Furnace")) * 0.5f, py + 6.0f, label);
 	else if (container_kind == UI_CHEST) gui_text("Chest", px + 8.0f, py + 6.0f, label);
-	else if (container_kind == UI_HORSE) gui_text("Horse", px + 8.0f, py + 6.0f, label);
+	else if (container_kind == UI_HORSE) gui_text(mobs_horse_title(container_horse_index()), px + 8.0f, py + 6.0f, label);
 	if (container_kind != UI_INVENTORY) gui_text("Inventory", px + 8.0f, py + panel_h - 94.0f, label);
 	/* an empty armor slot shows the outline of what goes there, from the icons beside the inventory panel */
 	gui_bind(&container_texture);

@@ -210,7 +210,12 @@ static void build_layout(void)
 		add_inventory(84);
 	} else if (container_kind == UI_HORSE) {
 		add_slot(&work[0], 8, 18, UT_SADDLE, 0, A_STORE);
-		add_slot(&work[1], 8, 36, UT_HORSE_ARMOR, 0, A_STORE);
+		if (mobs_horse_type(horse_index) == HORSE_HORSE) add_slot(&work[1], 8, 36, UT_HORSE_ARMOR, 0, A_STORE);
+		if (mobs_pack_slots(horse_index)) {
+			ItemStack *chest = mobs_pack_slots(horse_index);
+			for (r = 0; r < 3; ++r)
+				for (c = 0; c < 5; ++c) add_slot(&chest[r * 5 + c], 80 + c * 18, 18 + r * 18, UT_NORMAL, 0, A_STORE);
+		}
 		add_inventory(84);
 	}
 	craft_refresh();
@@ -269,6 +274,11 @@ void container_open_horse(int mob_index)
 	horse_index = mob_index;
 	if (!horse_gear_load()) return;
 	container_open(UI_HORSE, NULL);
+}
+
+int container_horse_index(void)
+{
+	return horse_index;
 }
 
 void container_close(void)

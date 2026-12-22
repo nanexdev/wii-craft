@@ -533,12 +533,13 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			}
 			return;
 		}
+		if (is_fence(tb) && (pressed & IN_PLACE) && mobs_post_use(target_x, target_y, target_z)) return;
 		if (tb == BLOCK_CRAFTING_TABLE || tb == BLOCK_FURNACE || tb == BLOCK_FURNACE_LIT || tb == BLOCK_CHEST) {
 			/* a block with a screen takes the press; a chest with a solid block on it stays shut */
 			if (pressed & IN_PLACE) {
 				if (tb == BLOCK_CRAFTING_TABLE) container_open(UI_TABLE, NULL);
 				else if (tb == BLOCK_CHEST) {
-					if (!is_solid(block_at(target_x, target_y + 1, target_z))) {
+					if (!is_solid(block_at(target_x, target_y + 1, target_z)) && !mobs_cat_on(target_x, target_y, target_z)) {
 						TileEntity *te = tile_open(target_x, target_y, target_z, TILE_CHEST);
 						if (te) container_open(UI_CHEST, te);
 					}

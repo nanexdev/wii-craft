@@ -113,7 +113,7 @@ menu_controls_gc.tpl: $(BUILD)/menu_controls_gc.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
 
 # Non-block item icons packed into one 16x16-tile sheet, in item_list.h order.
-SPAWN_EGG_TEXTURES := textures/items/spawn_egg_zombie_pigman.png textures/items/spawn_egg_squid.png textures/items/spawn_egg_mooshroom.png textures/items/spawn_egg_bat.png textures/items/spawn_egg_slime.png textures/items/spawn_egg_magma_cube.png textures/items/spawn_egg_ghast.png textures/items/spawn_egg_blaze.png textures/items/spawn_egg_villager.png textures/items/spawn_egg_horse.png textures/items/spawn_egg_wolf.png textures/items/spawn_egg_ocelot.png textures/items/spawn_egg_enderman.png textures/items/spawn_egg_cave_spider.png textures/items/spawn_egg_silverfish.png textures/items/spawn_egg_witch.png textures/items/spawn_egg_giant.png textures/items/spawn_egg_wither.png textures/items/spawn_egg_ender_dragon.png textures/items/spawn_egg_ender_crystal.png textures/items/spawn_egg_wither_skeleton.png
+SPAWN_EGG_TEXTURES := textures/items/spawn_egg_zombie_pigman.png textures/items/spawn_egg_squid.png textures/items/spawn_egg_mooshroom.png textures/items/spawn_egg_bat.png textures/items/spawn_egg_slime.png textures/items/spawn_egg_magma_cube.png textures/items/spawn_egg_ghast.png textures/items/spawn_egg_blaze.png textures/items/spawn_egg_villager.png textures/items/spawn_egg_horse.png textures/items/spawn_egg_wolf.png textures/items/spawn_egg_ocelot.png textures/items/spawn_egg_enderman.png textures/items/spawn_egg_cave_spider.png textures/items/spawn_egg_silverfish.png textures/items/spawn_egg_witch.png textures/items/spawn_egg_giant.png textures/items/spawn_egg_wither.png textures/items/spawn_egg_ender_dragon.png textures/items/spawn_egg_ender_crystal.png textures/items/spawn_egg_wither_skeleton.png textures/items/spawn_egg_skeleton_horse.png textures/items/spawn_egg_zombie_horse.png
 
 $(SPAWN_EGG_TEXTURES) &: tools/prepare_spawn_egg_textures.py textures/items/spawn_egg.png textures/items/spawn_egg_overlay.png
 	python3 "$<"
@@ -231,7 +231,7 @@ mob_ocelot.tpl: textures/entity/cat/ocelot.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
 
 # Pets and horse armour. The vanilla sheets are converted to plain RGBA first, as some are paletted.
-PET_TPLS := mob_wolf_tame.tpl mob_wolf_angry.tpl mob_wolf_collar.tpl mob_cat_black.tpl mob_cat_red.tpl mob_cat_siamese.tpl mob_barding_iron.tpl mob_barding_gold.tpl mob_barding_diamond.tpl
+PET_TPLS := mob_wolf_tame.tpl mob_wolf_angry.tpl mob_wolf_collar.tpl mob_cat_black.tpl mob_cat_red.tpl mob_cat_siamese.tpl mob_barding_iron.tpl mob_barding_gold.tpl mob_barding_diamond.tpl mob_donkey.tpl mob_mule.tpl mob_undead_zombie.tpl mob_undead_skeleton.tpl mob_lead_knot.tpl
 define pet_texture
 $(1).tpl: $(2) | $$(BUILD)
 	python3 -c "from PIL import Image; import sys; Image.open(sys.argv[1]).convert('RGBA').save(sys.argv[2])" "$$<" "$$(BUILD)/$(1).png"
@@ -241,6 +241,9 @@ endef
 $(foreach n,tame angry collar,$(eval $(call pet_texture,mob_wolf_$(n),textures/entity/wolf/wolf_$(n).png)))
 $(foreach n,black red siamese,$(eval $(call pet_texture,mob_cat_$(n),textures/entity/cat/$(n).png)))
 $(foreach n,iron gold diamond,$(eval $(call pet_texture,mob_barding_$(n),textures/entity/horse/armor/horse_armor_$(n).png)))
+$(foreach n,donkey mule,$(eval $(call pet_texture,mob_$(n),textures/entity/horse/$(n).png)))
+$(foreach n,zombie skeleton,$(eval $(call pet_texture,mob_undead_$(n),textures/entity/horse/horse_$(n).png)))
+$(eval $(call pet_texture,mob_lead_knot,textures/entity/lead_knot.png))
 
 mob_enderman.tpl: textures/entity/enderman/enderman.png
 	gxtexconv -i "$<" -o "$@" colfmt=5

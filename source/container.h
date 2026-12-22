@@ -26,6 +26,7 @@ void container_open(int kind, TileEntity *tile);
 void container_open_at(int kind, int x, int y, int z); /* the enchanting table and the anvil need their place */
 void container_close(void);
 /* The saddle and armour of a tamed horse. */
+int container_horse_index(void); /* the mob whose screen is open */
 void container_open_horse(int mob_index);
 void container_input(const InputState *in);
 /* The anvil's name field, and the same while the keyboard is typing into it, else NULL. */

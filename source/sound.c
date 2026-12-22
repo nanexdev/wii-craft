@@ -329,10 +329,9 @@ static SfxSet sfx_door_open, sfx_door_close, sfx_levelup, sfx_note[5], sfx_cave,
 static SfxSet sfx_bow;
 static SfxSet sfx_bowhit;
 static SfxSet sfx_explode;
-static SfxSet sfx_mob[MOB_COUNT][SOUND_MOB_EVENT_COUNT];
-static const char *const mob_sound_names[MOB_COUNT] = {
-	"pig", "cow", "sheep", "chicken", "zombie", "skeleton", "creeper", "spider", "wolf", "ocelot", "enderman", "cave_spider", "silverfish", "zombie_pigman", "squid", "mooshroom", "bat", "slime", "magma_cube", "ghast", "blaze", "snow_golem", "villager", "iron_golem", "horse", "witch", "giant", "wither", "ender_dragon", "ender_crystal"
-};
+static SfxSet sfx_mob[SOUND_KINDS][SOUND_MOB_EVENT_COUNT];
+static const char *const mob_sound_names[SOUND_KINDS] = {
+	"pig", "cow", "sheep", "chicken", "zombie", "skeleton", "creeper", "spider", "wolf", "ocelot", "enderman", "cave_spider", "silverfish", "zombie_pigman", "squid", "mooshroom", "bat", "slime", "magma_cube", "ghast", "blaze", "snow_golem", "villager", "iron_golem", "horse", "witch", "giant", "wither", "ender_dragon", "ender_crystal", "donkey", "skeleton_horse", "zombie_horse" };
 static const char *const mob_sound_events[SOUND_MOB_EVENT_COUNT] = { "ambient", "hurt", "death", "step", "attack", "special", "hurt_big", "death_big", "special_big", "gallop" };
 
 static int mob_is_hostile(int mob_kind)
@@ -866,7 +865,7 @@ static f32 mob_default_volume(int mob_kind)
 {
 	switch (mob_kind) {
 	case MOB_WOLF: case MOB_OCELOT: return 0.4f;
-	case MOB_HORSE: return 0.8f;
+	case MOB_HORSE: case SOUND_KIND_DONKEY: case SOUND_KIND_SKELETON_HORSE: case SOUND_KIND_ZOMBIE_HORSE: return 0.8f;
 	case MOB_BAT: return 0.1f;
 	case MOB_GHAST: return 10.0f;
 	case MOB_ENDER_DRAGON: return 5.0f;
@@ -897,12 +896,12 @@ static const int mob_event_volumes[SOUND_MOB_EVENT_COUNT] = { MOB_AMBIENT_VOLUME
  */
 #define MOB_PCM_BUDGET (3u * 1024u * 1024u)
 enum { MOB_SND_NONE, MOB_SND_LOADING, MOB_SND_READY };
-static u8 mob_sounds_state[MOB_COUNT];
-static u8 mob_load_event[MOB_COUNT], mob_load_variant[MOB_COUNT];
-static u8 mob_load_queue[MOB_COUNT];
+static u8 mob_sounds_state[SOUND_KINDS];
+static u8 mob_load_event[SOUND_KINDS], mob_load_variant[SOUND_KINDS];
+static u8 mob_load_queue[SOUND_KINDS];
 static int mob_load_queued;
-static u32 mob_kind_bytes[MOB_COUNT];
-static u32 mob_last_used[MOB_COUNT];
+static u32 mob_kind_bytes[SOUND_KINDS];
+static u32 mob_last_used[SOUND_KINDS];
 static u32 mob_use_clock;
 static u32 mob_pcm_bytes;
 
@@ -930,12 +929,12 @@ static void mob_sounds_unload(int kind)
 void sound_mob_prefetch(int kind)
 {
 	int v;
-	if (!sound_ready || kind < 0 || kind >= MOB_COUNT) return;
+	if (!sound_ready || kind < 0 || kind >= SOUND_KINDS) return;
 	mob_last_used[kind] = ++mob_use_clock;
 	if (mob_sounds_state[kind] != MOB_SND_NONE) return;
 	while (mob_pcm_bytes > MOB_PCM_BUDGET) {
 		int oldest = -1;
-		for (v = 0; v < MOB_COUNT; ++v) {
+		for (v = 0; v < SOUND_KINDS; ++v) {
 			if (mob_sounds_state[v] == MOB_SND_READY && v != kind && (oldest < 0 || mob_last_used[v] < mob_last_used[oldest])) oldest = v;
 		}
 		if (oldest < 0) break;
@@ -1055,7 +1054,7 @@ static void mob_load_step(void)
 
 static const SfxClip *mob_clip(int kind, int event)
 {
-	if (kind < 0 || kind >= MOB_COUNT) return NULL;
+	if (kind < 0 || kind >= SOUND_KINDS) return NULL;
 	sound_mob_prefetch(kind);
 	return sfx_pick(&sfx_mob[kind][event]);
 }
@@ -1064,7 +1063,7 @@ void sound_play_mob_ex(int mob_kind, MobSoundEvent event, f32 x, f32 y, f32 z, f
 {
 	f32 gain, pan;
 	u32 pitch = mob_pitch_percent();
-	if (mob_kind < 0 || mob_kind >= MOB_COUNT || event < 0 || event >= SOUND_MOB_EVENT_COUNT) return;
+	if (mob_kind < 0 || mob_kind >= SOUND_KINDS || event < 0 || event >= SOUND_MOB_EVENT_COUNT) return;
 	if (volume <= 0.0f) volume = mob_default_volume(mob_kind);
 	if (!mob_sound_mix(x, y, z, volume, &gain, &pan)) return;
 	if (child) pitch += 50; /* EntityLiving.getSoundPitch: a baby's pitch is 1.5 instead of 1 */
@@ -1078,7 +1077,7 @@ void sound_play_mob_at(int mob_kind, MobSoundEvent event, f32 x, f32 y, f32 z)
 
 void sound_play_mob(int mob_kind, MobSoundEvent event)
 {
-	if (mob_kind < 0 || mob_kind >= MOB_COUNT || event < 0 || event >= SOUND_MOB_EVENT_COUNT) return;
+	if (mob_kind < 0 || mob_kind >= SOUND_KINDS || event < 0 || event >= SOUND_MOB_EVENT_COUNT) return;
 	sfx_play(mob_event_voices[event], mob_clip(mob_kind, event), 100, mob_event_volumes[event],
 		mob_category(mob_kind));
 }
@@ -1103,7 +1102,7 @@ void sound_play_mob_step_at(int mob_kind, int block, f32 x, f32 y, f32 z)
 	const SfxClip *clip;
 	f32 gain, pan;
 	f32 loud = mob_kind == MOB_IRON_GOLEM ? 100.0f / (f32)MOB_STEP_VOLUME : 1.0f; /* the golem's walk plays at volume 1, other steps at 0.15 */
-	if (mob_kind < 0 || mob_kind >= MOB_COUNT || !mob_sound_mix(x, y, z, 1.0f, &gain, &pan)) return;
+	if (mob_kind < 0 || mob_kind >= SOUND_KINDS || !mob_sound_mix(x, y, z, 1.0f, &gain, &pan)) return;
 	clip = mob_clip(mob_kind, SOUND_MOB_STEP);
 	if (!clip) {
 		sound_play_step(block);
@@ -1115,7 +1114,7 @@ void sound_play_mob_step_at(int mob_kind, int block, f32 x, f32 y, f32 z)
 void sound_play_mob_step(int mob_kind, int block)
 {
 	const SfxClip *clip;
-	if (mob_kind < 0 || mob_kind >= MOB_COUNT) return;
+	if (mob_kind < 0 || mob_kind >= SOUND_KINDS) return;
 	clip = mob_clip(mob_kind, SOUND_MOB_STEP);
 	if (!clip) {
 		sound_play_step(block);

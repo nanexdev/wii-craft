@@ -304,6 +304,8 @@ static int pending_pig_count;
 static u8 *pending_mobs;
 static u32 pending_mobs_bytes;
 static int pending_mobs_stride;
+static u8 *pending_packs;
+static u32 pending_packs_bytes;
 static u8 *pending_signs;
 static u32 pending_signs_bytes;
 static char pending_world_name[WORLD_NAME_CHARS + 1];
@@ -360,8 +362,8 @@ static ItemStack widen(ItemStackV11 was)
 static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 {
 	SectionHeader header;
-	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs);
-	pending_bdata = pending_tiles = pending_signs = pending_mobs = NULL;
+	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs); free(pending_packs);
+	pending_bdata = pending_tiles = pending_signs = pending_mobs = pending_packs = NULL;
 	pending_has_armor = 0;
 	free(pending_names);
 	pending_names = NULL;
@@ -429,12 +431,18 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			pending_signs_bytes = header.bytes;
 			if (!pending_signs) return;
 		} else if ((header.id == SECTION_MOBS && header.bytes % MOB_RECORD_OLD_BYTES == 0 && header.bytes < (1u << 16)) ||
-			(header.id == SECTION_PETS && header.bytes % sizeof(MobRecord) == 0 && header.bytes < (1u << 16))) {
-			pending_mobs_stride = header.id == SECTION_PETS ? (int)sizeof(MobRecord) : MOB_RECORD_OLD_BYTES;
+			(header.id == SECTION_PETS && header.bytes % MOB_RECORD_PET_BYTES == 0 && header.bytes < (1u << 16)) ||
+			(header.id == SECTION_LEASHED_PETS && header.bytes % sizeof(MobRecord) == 0 && header.bytes < (1u << 16))) {
+			pending_mobs_stride = header.id == SECTION_LEASHED_PETS ? (int)sizeof(MobRecord) : header.id == SECTION_PETS ? MOB_RECORD_PET_BYTES : MOB_RECORD_OLD_BYTES;
 			free(pending_mobs);
 			pending_mobs = read_blob(file, header.bytes);
 			pending_mobs_bytes = header.bytes;
 			if (!pending_mobs) return;
+		} else if (header.id == SECTION_PACKS && header.bytes == PACK_MAX * PACK_SLOTS * sizeof(ItemStack)) {
+			free(pending_packs);
+			pending_packs = read_blob(file, header.bytes);
+			pending_packs_bytes = header.bytes;
+			if (!pending_packs) return;
 		} else if (header.id == SECTION_WEATHER && header.bytes == sizeof pending_weather) {
 			if (fread(&pending_weather, sizeof pending_weather, 1, file) != 1) return;
 			pending_has_weather = 1;
@@ -529,9 +537,14 @@ int save_world(void)
 		ok = records != NULL;
 		if (ok) {
 			int count = mobs_pack(records);
-			if (count) ok = write_section(file, SECTION_PETS, records, (u32)count * sizeof *records);
+			if (count) ok = write_section(file, SECTION_LEASHED_PETS, records, (u32)count * sizeof *records);
 			free(records);
 		}
+	}
+	if (ok) {
+		u32 bytes;
+		const void *chests = mobs_packs(&bytes);
+		if (chests) ok = write_section(file, SECTION_PACKS, chests, bytes);
 	}
 	if (ok) {
 		WeatherRecord weather;
@@ -638,9 +651,10 @@ int load_world(u32 seed)
 	{
 		int i;
 		for (i = 0; i < pending_pig_count; ++i) {
-			MobRecord pig = { pending_pigs[i][0], pending_pigs[i][1], pending_pigs[i][2], pending_pigs[i][3], pending_pigs[i][4], 0.0f, MOB_PIG, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, { 0 }, 0.0f, 0.0f, 0.0f };
+			MobRecord pig = { pending_pigs[i][0], pending_pigs[i][1], pending_pigs[i][2], pending_pigs[i][3], pending_pigs[i][4], 0.0f, MOB_PIG, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, { 0 } };
 			mobs_unpack((const u8 *)&pig, 1, (int)sizeof pig);
 		}
+		if (pending_packs) mobs_packs_restore(pending_packs, pending_packs_bytes);
 		if (pending_mobs) mobs_unpack(pending_mobs, (int)(pending_mobs_bytes / (u32)pending_mobs_stride), pending_mobs_stride);
 	}
 	if (pending_bdata) bdata_unpack(pending_bdata, pending_bdata_bytes);
@@ -657,8 +671,8 @@ int load_world(u32 seed)
 	if (pending_names) names_unpack(pending_names, pending_names_bytes);
 	free(pending_names);
 	pending_names = NULL;
-	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs);
-	pending_bdata = pending_tiles = pending_signs = pending_mobs = NULL;
+	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs); free(pending_packs);
+	pending_bdata = pending_tiles = pending_signs = pending_mobs = pending_packs = NULL;
 	block_edits = edits;
 	block_edit_count = header.edit_count;
 	block_edit_capacity = edit_capacity;

@@ -5,7 +5,7 @@ Usage: prepare_container_ui.py <output_png>
 
 Quadrants (each a 256x256 vanilla texture, the panel is its top left 176x166): inventory at 0,0 (its effect icons are below the panel),
 crafting table at 256,0, the empty armor slot icons at x 232, furnace at 0,256, chest (generic_54) at 256,256, enchanting table at 512,0, anvil at 768,0,
-brewing stand at 512,256 and the 128x128 rune font of the enchanting table at 768,256. The top half of the horse screen is at 256,168 with its armour slot mark at 432,168. The C side (container.c, gui.c) must match.
+brewing stand at 512,256 and the 128x128 rune font of the enchanting table at 768,256. The top half of the horse screen is at 256,168 with its armour slot mark at 432,168 and its chest slots at 144,168. The C side (container.c, gui.c) must match.
 """
 import os
 import sys
@@ -26,4 +26,5 @@ sheet.paste(Image.open(os.path.join(ROOT, "textures", "font", "ascii_sga.png")).
 horse = Image.open(os.path.join(ROOT, "textures", "gui", "container", "horse.png")).convert("RGBA")
 sheet.paste(horse.crop((0, 0, 176, 83)), (256, 168))
 sheet.paste(horse.crop((0, 220, 18, 238)), (432, 168))
+sheet.paste(horse.crop((0, 166, 90, 220)), (144, 168)) # a donkey's chest slots
 sheet.save(sys.argv[1])

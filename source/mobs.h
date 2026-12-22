@@ -123,12 +123,23 @@ typedef struct {
 	f32 tempt[4]; /* wild cat: where the player stood and looked */
 	int goal[3]; /* cell of the last path search */
 	int path[MOB_PATH_MAX][3];
+	u8 horse_type; /* HORSE_HORSE to HORSE_SKELETON */
+	u8 pack; /* 1 + the chest of a donkey or mule, 0 for none */
+	u8 name; /* from a name tag (names.h), 0 for none */
+	u8 leash; /* LEASH_PLAYER or LEASH_POST */
+	u8 wet, shaking; /* wolf: soaked, and shaking it off */
+	u8 perch; /* cat: 1 making for a chest, bed or furnace, 2 sitting on it */
+	f32 shake; /* wolf: timeWolfIsShaking, 0 to 2 */
+	f32 graze, graze_time; /* horse: head lowered 0 to 1, and ticks spent eating */
+	f32 perch_time; /* cat: ticks left on its seat */
+	int post[3]; /* the fence a leash is tied to */
+	int perch_at[3];
 } Mob;
 
 extern Mob mobs[MOB_MAX];
 
 /* what owns the path of a mob (Mob.follow), past the food (1), parent (2) and mate (3) of the passive animals */
-enum { MOB_GOAL_OWNER = 4, MOB_GOAL_PREY, MOB_GOAL_FISH, MOB_GOAL_BUCK, MOB_GOAL_SHY, MOB_GOAL_BOLT };
+enum { MOB_GOAL_OWNER = 4, MOB_GOAL_PREY, MOB_GOAL_FISH, MOB_GOAL_BUCK, MOB_GOAL_SHY, MOB_GOAL_BOLT, MOB_GOAL_LEAD };
 
 int mobs_load_textures(void);
 void mobs_reset(void);
@@ -139,6 +150,15 @@ int mobs_attack_view(void);
 int mobs_in_view(void);
 /* Egg kinds past MOB_COUNT are variants: the wither skeleton is a skeleton of type 1. */
 #define MOBS_EGG_WITHER_SKELETON MOB_COUNT
+#define MOBS_EGG_SKELETON_HORSE (MOB_COUNT + 1)
+#define MOBS_EGG_ZOMBIE_HORSE (MOB_COUNT + 2)
+
+/* EntityHorse.getHorseType, in its order */
+enum { HORSE_HORSE, HORSE_DONKEY, HORSE_MULE, HORSE_ZOMBIE, HORSE_SKELETON };
+/* A donkey's or mule's chest: three rows of five, kept apart from the mob and named by number. */
+#define PACK_SLOTS 15
+#define PACK_MAX 32
+enum { LEASH_NONE, LEASH_PLAYER, LEASH_POST };
 void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z);
 /* A newborn of the kind, as a chick from a thrown egg. */
 void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z);
@@ -168,14 +188,30 @@ void mobs_pets_attack(const Mob *victim);
 /* The saddle and armour items of a tamed horse within reach, for its screen. Returns 0 when there is none. */
 int mobs_horse_gear(int index, int *saddle, int *armour);
 void mobs_horse_set_gear(int index, int saddle, int armour);
+/* The chest slots of a donkey or mule, or NULL. */
+ItemStack *mobs_pack_slots(int index);
+int mobs_horse_type(int index);
+/* What the horse screen is headed with: the name tag, or the kind of horse. */
+const char *mobs_horse_title(int index);
+/* The chests of all donkeys and mules for the save, NULL when there is none. */
+const void *mobs_packs(u32 *bytes);
+void mobs_packs_restore(const void *data, u32 bytes);
+/* Use on a fence: ties the led mobs to it, or frees those tied there. Returns 1 when it did either. */
+int mobs_post_use(int x, int y, int z);
+/* A cat sitting on the block keeps a chest shut. */
+int mobs_cat_on(int x, int y, int z);
+/* The name of the named mob under the crosshair, with the point its tag hangs at, or NULL. */
+const char *mobs_name_in_view(f32 at[3]);
 /* A persistent mob as it is kept while out of range and written to the save. */
 typedef struct {
 	f32 x, y, z, yaw, health, grow_age;
-	u8 kind, variant, marking, color, sheared, saddled, size, pad;
-	/* added after SECTION_MOBS, whose records end at pad */
-	u8 tame, sitting, collar, horse_armour, temper, pad2[3];
+	u8 kind, variant, marking, color, sheared, saddled, size, leash;
+	/* added after SECTION_MOBS, whose records end at leash, always 0 in them */
+	u8 tame, sitting, collar, horse_armour, temper, horse_type, pack, name;
 	f32 max_health, run_speed, jump_strength;
+	s32 post[3]; /* added after SECTION_PETS, whose records end at jump_strength */
 } MobRecord;
+#define MOB_RECORD_PET_BYTES 52
 #define MOB_RECORD_OLD_BYTES 32
 /* Every persistent mob, live or put aside, into out (MOB_STASH_MAX + MOB_MAX records). Returns the count. */
 int mobs_pack(MobRecord *out);
@@ -199,6 +235,8 @@ void mobs_push(int index, f32 vx, f32 vy, f32 vz);
 /* A pumpkin was just placed at the cell: when two snow blocks lie under it, they and the pumpkin become a snow golem. Returns 1 when they did. */
 int mobs_try_build_golem(int x, int y, int z);
 void setup_mob_pipeline(void);
+/* The horse of its screen, at an overlay point with the given size of a block. */
+void mobs_draw_portrait(int index, f32 x, f32 y, f32 z, f32 unit_x, f32 unit_y);
 /* Nearest mob box (grown by margin) crossed by the segment a to b, skipping mob index ignore. Returns the index and the segment fraction in t, or -1. */
 int mobs_segment_hit(const f32 a[3], const f32 b[3], f32 margin, int ignore, f32 *t);
 /* Damage from an arrow flying along (dx, dz). */

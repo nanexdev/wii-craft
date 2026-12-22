@@ -9,6 +9,11 @@ typedef enum {
 
 /* SPECIAL is the one-off cue of a mob: a slime's jump, an enderman's teleport, a wolf shaking. The BIG events are the larger slimes' version of hurt, death and special. */
 typedef enum { SOUND_MOB_AMBIENT, SOUND_MOB_HURT, SOUND_MOB_DEATH, SOUND_MOB_STEP, SOUND_MOB_ATTACK, SOUND_MOB_SPECIAL, SOUND_MOB_HURT_BIG, SOUND_MOB_DEATH_BIG, SOUND_MOB_SPECIAL_BIG, SOUND_MOB_GALLOP, SOUND_MOB_EVENT_COUNT } MobSoundEvent;
+/* Voices that are not a mob kind of their own. */
+#define SOUND_KIND_DONKEY MOB_COUNT
+#define SOUND_KIND_SKELETON_HORSE (MOB_COUNT + 1)
+#define SOUND_KIND_ZOMBIE_HORSE (MOB_COUNT + 2)
+#define SOUND_KINDS (MOB_COUNT + 3)
 
 /*
  * Sound module. Owns the libasnd output and streams Ogg Vorbis files from the SD card.

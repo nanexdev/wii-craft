@@ -31,6 +31,9 @@ EGGS = {
 	"spawn_egg_ender_dragon.png": (1447446, 10675115),
 	"spawn_egg_ender_crystal.png": (16733695, 8388736),
 	"spawn_egg_wither_skeleton.png": (1315860, 4672845),
+	# no 1.7.10 eggs: the colours of bone and of a zombie over the horse egg's spots
+	"spawn_egg_skeleton_horse.png": (0xC1C1C1, 0xEEE500),
+	"spawn_egg_zombie_horse.png": (0x315234, 0x97C284),
 }
 
 
