@@ -1,4 +1,5 @@
 #include <math.h>
+#include "enchant.h"
 #include "render.h"
 #include "relics.h"
 #include "carts.h"
@@ -21,11 +22,11 @@
 #define MOB_HALF_PI 1.5707963f
 #define MOB_LEG_SWING 1.4f /* radians at full walk, quadrupeds and humanoid legs */
 #define MOB_ARM_SWING 1.0f /* radians at full walk, humanoid arms */
-#define MOB_TEXTURE_COUNT 65
+#define MOB_TEXTURE_COUNT 72
 
-enum { MOBTEX_PIG, MOBTEX_COW, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, MOBTEX_CHICKEN, MOBTEX_ZOMBIE, MOBTEX_SKELETON, MOBTEX_CREEPER, MOBTEX_SPIDER, MOBTEX_WOLF, MOBTEX_OCELOT, MOBTEX_ENDERMAN, MOBTEX_ENDERMAN_EYES, MOBTEX_CAVE_SPIDER, MOBTEX_SILVERFISH, MOBTEX_SPIDER_EYES, MOBTEX_SQUID, MOBTEX_BAT, MOBTEX_PIGZOMBIE, MOBTEX_MOOSHROOM, MOBTEX_SLIME, MOBTEX_MAGMA, MOBTEX_GHAST, MOBTEX_GHAST_SHOOTING, MOBTEX_BLAZE, MOBTEX_SNOWMAN, MOBTEX_PUMPKIN, MOBTEX_VILLAGER, MOBTEX_FARMER, MOBTEX_LIBRARIAN, MOBTEX_PRIEST, MOBTEX_SMITH, MOBTEX_BUTCHER, MOBTEX_IRON_GOLEM, MOBTEX_HORSE_WHITE, MOBTEX_HORSE_CREAMY, MOBTEX_HORSE_CHESTNUT, MOBTEX_HORSE_BROWN, MOBTEX_HORSE_BLACK, MOBTEX_HORSE_GRAY, MOBTEX_HORSE_DARKBROWN, MOBTEX_HORSE_MARK_WHITE, MOBTEX_HORSE_MARK_WHITEFIELD, MOBTEX_HORSE_MARK_WHITEDOTS, MOBTEX_HORSE_MARK_BLACKDOTS, MOBTEX_WITCH, MOBTEX_WITHER, MOBTEX_DRAGON, MOBTEX_CRYSTAL, MOBTEX_WITHER_SKELETON, MOBTEX_PIG_SADDLE, MOBTEX_WOLF_TAME, MOBTEX_WOLF_ANGRY, MOBTEX_WOLF_COLLAR, MOBTEX_CAT_BLACK, MOBTEX_CAT_RED, MOBTEX_CAT_SIAMESE, MOBTEX_BARDING_IRON, MOBTEX_BARDING_GOLD, MOBTEX_BARDING_DIAMOND, MOBTEX_DONKEY, MOBTEX_MULE, MOBTEX_UNDEAD_ZOMBIE, MOBTEX_UNDEAD_SKELETON, MOBTEX_LEAD_KNOT };
+enum { MOBTEX_PIG, MOBTEX_COW, MOBTEX_SHEEP, MOBTEX_SHEEP_FUR, MOBTEX_CHICKEN, MOBTEX_ZOMBIE, MOBTEX_SKELETON, MOBTEX_CREEPER, MOBTEX_SPIDER, MOBTEX_WOLF, MOBTEX_OCELOT, MOBTEX_ENDERMAN, MOBTEX_ENDERMAN_EYES, MOBTEX_CAVE_SPIDER, MOBTEX_SILVERFISH, MOBTEX_SPIDER_EYES, MOBTEX_SQUID, MOBTEX_BAT, MOBTEX_PIGZOMBIE, MOBTEX_MOOSHROOM, MOBTEX_SLIME, MOBTEX_MAGMA, MOBTEX_GHAST, MOBTEX_GHAST_SHOOTING, MOBTEX_BLAZE, MOBTEX_SNOWMAN, MOBTEX_PUMPKIN, MOBTEX_VILLAGER, MOBTEX_FARMER, MOBTEX_LIBRARIAN, MOBTEX_PRIEST, MOBTEX_SMITH, MOBTEX_BUTCHER, MOBTEX_IRON_GOLEM, MOBTEX_HORSE_WHITE, MOBTEX_HORSE_CREAMY, MOBTEX_HORSE_CHESTNUT, MOBTEX_HORSE_BROWN, MOBTEX_HORSE_BLACK, MOBTEX_HORSE_GRAY, MOBTEX_HORSE_DARKBROWN, MOBTEX_HORSE_MARK_WHITE, MOBTEX_HORSE_MARK_WHITEFIELD, MOBTEX_HORSE_MARK_WHITEDOTS, MOBTEX_HORSE_MARK_BLACKDOTS, MOBTEX_WITCH, MOBTEX_WITHER, MOBTEX_DRAGON, MOBTEX_CRYSTAL, MOBTEX_WITHER_SKELETON, MOBTEX_PIG_SADDLE, MOBTEX_WOLF_TAME, MOBTEX_WOLF_ANGRY, MOBTEX_WOLF_COLLAR, MOBTEX_CAT_BLACK, MOBTEX_CAT_RED, MOBTEX_CAT_SIAMESE, MOBTEX_BARDING_IRON, MOBTEX_BARDING_GOLD, MOBTEX_BARDING_DIAMOND, MOBTEX_DONKEY, MOBTEX_MULE, MOBTEX_UNDEAD_ZOMBIE, MOBTEX_UNDEAD_SKELETON, MOBTEX_LEAD_KNOT, MOBTEX_CREEPER_ARMOR, MOBTEX_ZOMBIE_VILLAGER, MOBTEX_WITHER_BORN, MOBTEX_DRAGON_EYES, MOBTEX_DRAGON_EXPLODING, MOBTEX_CRYSTAL_BEAM, MOBTEX_JACK };
 
-typedef enum { MA_NONE, MA_HEAD, MA_LEG, MA_ARM, MA_RAISE, MA_AIM, MA_WING, MA_SPIDER_LEG, MA_WOLF_TAIL, MA_OCELOT_LEG, MA_OCELOT_TAIL, MA_ENDERMAN_ARM, MA_ENDERMAN_LEG, MA_SILVERFISH_SEGMENT, MA_SILVERFISH_PLATE, MA_SQUID_TENTACLE, MA_BAT_HEAD, MA_BAT_BODY, MA_BAT_WING, MA_BAT_TIP, MA_MAGMA_SLICE, MA_BLAZE_ROD, MA_GHAST_TENTACLE, MA_SNOW_BODY, MA_SNOW_ARM, MA_HALF_LEG, MA_GOLEM_LEG, MA_GOLEM_ARM, MA_HORSE_HEAD, MA_HORSE_TAIL, MA_HORSE_HIND, MA_HORSE_HIND_LOW, MA_HORSE_FRONT, MA_HORSE_FRONT_LOW, MA_CRYSTAL_SPIN, MA_HORSE_BODY, MA_HORSE_SADDLE, MA_HORSE_STIRRUP, MA_HORSE_REIN, MA_HORSE_BAG } MobAnim;
+typedef enum { MA_NONE, MA_HEAD, MA_LEG, MA_ARM, MA_RAISE, MA_AIM, MA_WING, MA_SPIDER_LEG, MA_WOLF_TAIL, MA_OCELOT_LEG, MA_OCELOT_TAIL, MA_ENDERMAN_ARM, MA_ENDERMAN_LEG, MA_SILVERFISH_SEGMENT, MA_SILVERFISH_PLATE, MA_SQUID_TENTACLE, MA_BAT_HEAD, MA_BAT_BODY, MA_BAT_WING, MA_BAT_TIP, MA_MAGMA_SLICE, MA_BLAZE_ROD, MA_GHAST_TENTACLE, MA_SNOW_BODY, MA_SNOW_ARM, MA_HALF_LEG, MA_GOLEM_LEG, MA_GOLEM_ARM, MA_HORSE_HEAD, MA_HORSE_TAIL, MA_HORSE_HIND, MA_HORSE_HIND_LOW, MA_HORSE_FRONT, MA_HORSE_FRONT_LOW, MA_HORSE_BODY, MA_HORSE_SADDLE, MA_HORSE_STIRRUP, MA_HORSE_REIN, MA_HORSE_BAG, MA_WITCH_NOSE } MobAnim;
 
 typedef struct {
 	f32 pivot[3]; /* rotation point, model pixels from the model origin */
@@ -117,7 +118,7 @@ static const MobPart chicken_parts[] = {
 /* Witch from bim: the villager body (UVs shared, sheet 64x128) with a wart on the nose and a four-tier hat leaning more with each tier. */
 static const MobPart witch_parts[] = {
 	{ {0, 0, 0}, {-4, -10, -4}, {8, 10, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
-	{ {0, -2, 0}, {-1, -1, -6}, {2, 4, 2}, {24, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
+	{ {0, -2, 0}, {-1, -1, -6}, {2, 4, 2}, {24, 0}, MA_WITCH_NOSE, 0, 0, 0.0f, {0}, 0, 1 },
 	{ {0, 0, 0}, {-4, 0, -3}, {8, 12, 6}, {16, 20}, MA_NONE, 0, 0, 0.0f, {0} },
 	{ {0, 0, 0}, {-4, 0, -3}, {8, 18, 6}, {0, 38}, MA_NONE, 0, 0, 0.5f, {0} },
 	{ {0, 3, -1}, {-8, -2, -2}, {4, 8, 4}, {44, 22}, MA_NONE, 0, 0, 0.0f, {-0.75f, 0, 0} },
@@ -143,84 +144,6 @@ static const MobPart wither_parts[] = {
 	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
 	{ {-8, 4, 0}, {-4, -4, -4}, {6, 6, 6}, {32, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
 	{ {10, 4, 0}, {-4, -4, -4}, {6, 6, 6}, {32, 0}, MA_HEAD, 0, 0, 0.0f, {0} },
-};
-
-/* Ender crystal from bir, 64x32 sheet: the base plate and a cube standing on a corner, spinning, with its glass shell around the core. Drawn at twice size. */
-static const MobPart crystal_parts[] = {
-	{ {0, 16, 0}, {-6, -4, -6}, {12, 4, 12}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
-	{ {0, 3, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0}, MA_CRYSTAL_SPIN, 0, 0, 0.0f, {0} },
-	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {32, 0}, MA_NONE, 0, 0, 0.0f, {0.6155f, 0, 0.7854f}, 0, 2 },
-	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {32, 0}, MA_NONE, 0, 0, 0.0f, {0.6155f, 0, 0.7854f}, 0, 2, 0.875f },
-	{ {0, 0, 0}, {-4, -4, -4}, {8, 8, 8}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0.6155f, 0, 0.7854f}, 0, 2, 0.766f },
-};
-
-/* Ender dragon from biq, 256x256 sheet, in a static flying pose: head and jaw, a five segment neck, the body with its three dorsal scales, a twelve segment tail, two wings of bone and tip, and legs hanging to the ground. */
-static const MobPart dragon_parts[] = {
-	{ {0, 14, -56}, {-6, -1, -24}, {12, 5, 16}, {176, 44}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 14, -56}, {-8, -8, -10}, {16, 16, 16}, {112, 30}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 14, -56}, {-5, -12, -4}, {2, 4, 6}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 1, 0 },
-	{ {0, 14, -56}, {-5, -3, -22}, {2, 2, 4}, {112, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 1, 0 },
-	{ {0, 14, -56}, {3, -12, -4}, {2, 4, 6}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 14, -56}, {3, -3, -22}, {2, 2, 4}, {112, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 4, -8}, {-6, 0, -16}, {12, 4, 16}, {176, 65}, MA_NONE, 0, 0, 0.0f, {0}, 0, 1 },
-	{ {0, 16, -13}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, -13}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 14, -23}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 14, -23}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 12, -33}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 12, -33}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 10, -43}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 10, -43}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 8, -53}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 8, -53}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 4, 8}, {-12, 0, -16}, {24, 24, 64}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 4, 8}, {-1, -6, -10}, {2, 6, 12}, {220, 53}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 4, 8}, {-1, -6, 10}, {2, 6, 12}, {220, 53}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 4, 8}, {-1, -6, 30}, {2, 6, 12}, {220, 53}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 61}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 61}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 71}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 71}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 81}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 81}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 91}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 91}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 101}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 101}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 111}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 111}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 121}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 121}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 131}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 131}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 141}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 141}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 151}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 151}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 161}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 161}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 171}, {-5, -5, -5}, {10, 10, 10}, {192, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 16, 171}, {-1, -9, -3}, {2, 4, 6}, {48, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {-12, 5, 2}, {-56, -4, -4}, {56, 8, 8}, {112, 88}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {-12, 5, 2}, {-56, 0, 2}, {56, 0, 56}, {-56, 88}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {-56, 0, 0}, {-56, -2, -2}, {56, 4, 4}, {112, 136}, MA_NONE, 0, 0, 0.0f, {0}, 0, 46 },
-	{ {-56, 0, 0}, {-56, 0, 2}, {56, 0, 56}, {-56, 144}, MA_NONE, 0, 0, 0.0f, {0}, 0, 46 },
-	{ {-12, 20, 2}, {-4, -4, -4}, {8, 24, 8}, {112, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 20, -1}, {-3, -1, -3}, {6, 24, 6}, {226, 138}, MA_NONE, 0, 0, 0.0f, {0}, 0, 50 },
-	{ {0, 23, 0}, {-4, 0, -12}, {8, 4, 16}, {144, 104}, MA_NONE, 0, 0, 0.0f, {0}, 0, 51 },
-	{ {-16, 16, 42}, {-8, -4, -8}, {16, 32, 16}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 0 },
-	{ {0, 32, -4}, {-6, -2, 0}, {12, 32, 12}, {196, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 53 },
-	{ {0, 31, 4}, {-9, 0, -20}, {18, 6, 24}, {112, 0}, MA_NONE, 0, 0, 0.0f, {0}, 0, 54 },
-	{ {12, 5, 2}, {0, -4, -4}, {56, 8, 8}, {112, 88}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
-	{ {12, 5, 2}, {0, 0, 2}, {56, 0, 56}, {-56, 88}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
-	{ {56, 0, 0}, {0, -2, -2}, {56, 4, 4}, {112, 136}, MA_NONE, 0, 0, 0.0f, {0}, 1, 56 },
-	{ {56, 0, 0}, {0, 0, 2}, {56, 0, 56}, {-56, 144}, MA_NONE, 0, 0, 0.0f, {0}, 1, 56 },
-	{ {12, 20, 2}, {-4, -4, -4}, {8, 24, 8}, {112, 104}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
-	{ {0, 20, -1}, {-3, -1, -3}, {6, 24, 6}, {226, 138}, MA_NONE, 0, 0, 0.0f, {0}, 1, 60 },
-	{ {0, 23, 0}, {-4, 0, -12}, {8, 4, 16}, {144, 104}, MA_NONE, 0, 0, 0.0f, {0}, 1, 61 },
-	{ {16, 16, 42}, {-8, -4, -8}, {16, 32, 16}, {0, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 0 },
-	{ {0, 32, -4}, {-6, -2, 0}, {12, 32, 12}, {196, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 63 },
-	{ {0, 31, 4}, {-9, 0, -20}, {18, 6, 24}, {112, 0}, MA_NONE, 0, 0, 0.0f, {0}, 1, 64 },
 };
 
 /* Zombie biped from bhm, 64x64 sheet. */
@@ -513,8 +436,8 @@ static const MobModel mob_models[MOB_COUNT] = {
 	MOB_MODEL_W(witch_parts, MOBTEX_WITCH, MOBTEX_WITCH, 64, 128, 24),
 	MOB_MODEL(zombie_parts, MOBTEX_ZOMBIE, MOBTEX_ZOMBIE, 64, 24),
 	MOB_MODEL(wither_parts, MOBTEX_WITHER, MOBTEX_WITHER, 64, 24),
-	MOB_MODEL_W(dragon_parts, MOBTEX_DRAGON, MOBTEX_DRAGON, 256, 256, 85),
-	MOB_MODEL(crystal_parts, MOBTEX_CRYSTAL, MOBTEX_CRYSTAL, 32, 16),
+	{ NULL, 0, MOBTEX_DRAGON, MOBTEX_DRAGON, 256, 24, 256 },
+	{ NULL, 0, MOBTEX_CRYSTAL, MOBTEX_CRYSTAL, 32, 24, 0 },
 };
 
 /* Models whose overlay pass glows at full brightness: enderman and spider eyes. */
@@ -528,8 +451,7 @@ static const u8 mob_blend[MOB_COUNT] = { [MOB_SLIME] = 1, [MOB_HORSE] = 1 };
 
 static const char *const mob_texture_files[MOB_TEXTURE_COUNT] = {
 	"mob_pig.tpl", "mob_cow.tpl", "mob_sheep.tpl", "mob_sheep_fur.tpl", "mob_chicken.tpl", "mob_zombie.tpl", "mob_skeleton.tpl", "mob_creeper.tpl", "mob_spider.tpl", "mob_wolf.tpl", "mob_ocelot.tpl", "mob_enderman.tpl", "mob_enderman_eyes.tpl", "mob_cave_spider.tpl", "mob_silverfish.tpl", "mob_spider_eyes.tpl", "mob_squid.tpl", "mob_bat.tpl", "mob_zombie_pigman.tpl", "mob_mooshroom.tpl", "mob_slime.tpl", "mob_magmacube.tpl", "mob_ghast.tpl", "mob_ghast_shooting.tpl", "mob_blaze.tpl", "mob_snowman.tpl", "mob_pumpkin_head.tpl", "mob_villager.tpl", "mob_farmer.tpl", "mob_librarian.tpl", "mob_priest.tpl", "mob_smith.tpl", "mob_butcher.tpl", "mob_iron_golem.tpl", "mob_horse_white.tpl", "mob_horse_creamy.tpl", "mob_horse_chestnut.tpl", "mob_horse_brown.tpl", "mob_horse_black.tpl", "mob_horse_gray.tpl", "mob_horse_darkbrown.tpl", "mob_horse_markings_white.tpl", "mob_horse_markings_whitefield.tpl", "mob_horse_markings_whitedots.tpl", "mob_horse_markings_blackdots.tpl", "mob_witch.tpl", "mob_wither.tpl", "mob_ender_dragon.tpl", "mob_ender_crystal.tpl", "mob_wither_skeleton.tpl", "mob_pig_saddle.tpl",
-	"mob_wolf_tame.tpl", "mob_wolf_angry.tpl", "mob_wolf_collar.tpl", "mob_cat_black.tpl", "mob_cat_red.tpl", "mob_cat_siamese.tpl", "mob_barding_iron.tpl", "mob_barding_gold.tpl", "mob_barding_diamond.tpl", "mob_donkey.tpl", "mob_mule.tpl", "mob_undead_zombie.tpl", "mob_undead_skeleton.tpl", "mob_lead_knot.tpl"
-};
+	"mob_wolf_tame.tpl", "mob_wolf_angry.tpl", "mob_wolf_collar.tpl", "mob_cat_black.tpl", "mob_cat_red.tpl", "mob_cat_siamese.tpl", "mob_barding_iron.tpl", "mob_barding_gold.tpl", "mob_barding_diamond.tpl", "mob_donkey.tpl", "mob_mule.tpl", "mob_undead_zombie.tpl", "mob_undead_skeleton.tpl", "mob_lead_knot.tpl", "mob_creeper_armor.tpl", "mob_zombie_villager.tpl", "mob_wither_invulnerable.tpl", "mob_dragon_eyes.tpl", "mob_dragon_exploding.tpl", "mob_crystal_beam.tpl", "mob_jack_head.tpl" };
 
 /* Shade index per face: top, bottom, front, back, right, left. */
 static const int face_shade[6] = { 0, 1, 2, 2, 3, 3 };
@@ -545,6 +467,8 @@ static int silverfish_section(const MobPart *part)
 	return part->anim == MA_SILVERFISH_SEGMENT ? part->phase : plate_section[part->phase];
 }
 
+static TPLFile armor_tpl;
+static GXTexObj armor_tex;
 static TPLFile mob_tpl[MOB_TEXTURE_COUNT];
 static GXTexObj mob_tex[MOB_TEXTURE_COUNT];
 
@@ -558,6 +482,7 @@ int mobs_load_textures(void)
 		if (TPL_GetTexture(&mob_tpl[i], 0, &mob_tex[i]) < 0) return 0;
 		GX_InitTexObjFilterMode(&mob_tex[i], GX_NEAR, GX_NEAR);
 		GX_InitTexObjWrapMode(&mob_tex[i], GX_CLAMP, GX_CLAMP);
+		if (i == MOBTEX_CREEPER_ARMOR || i == MOBTEX_WITHER_BORN || i == MOBTEX_CRYSTAL_BEAM) GX_InitTexObjWrapMode(&mob_tex[i], GX_REPEAT, GX_REPEAT); /* it scrolls */
 	}
 	return arrows_load_textures() && boats_load_textures() && carts_load_textures() && relics_load_textures() && player_load_textures() && signs_load_textures() && weather_load_textures();
 }
@@ -583,6 +508,16 @@ void setup_mob_pipeline(void)
 	GX_SetCullMode(GX_CULL_NONE);
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 	set_world_fog(0);
+}
+
+#define MOB_TWO_PI (2.0f * MOB_PI)
+
+/* An angle brought into the half turns about zero. */
+static f32 wrap_angle(f32 a)
+{
+	while (a > MOB_PI) a -= MOB_TWO_PI;
+	while (a < -MOB_PI) a += MOB_TWO_PI;
+	return a;
 }
 
 static f32 golem_wave(f32 x, f32 p);
@@ -698,6 +633,17 @@ static void part_pose(const MobPart *p, const Mob *m, f32 rot[3])
 {
 	const PetPose *pose = pet_pose(p, m);
 	part_pose_plain(p, m, rot);
+	if (m->kind == MOB_WITHER) {
+		int i = (int)(p - wither_parts);
+		if (i == 1) rot[0] = (0.065f + 0.05f * cosf(m->age * 0.1f)) * MOB_PI;
+		if (i == 5) rot[0] = (0.265f + 0.1f * cosf(m->age * 0.1f)) * MOB_PI;
+		if (i == 7 || i == 8) {
+			const MobBoss *b = mobs_boss_state(m);
+			rot[0] = b->heads[i - 7][1] * MOB_PI / 180.0f;
+			rot[1] = wrap_angle(b->heads[i - 7][0] * MOB_PI / 180.0f + m->body_yaw);
+			rot[2] = 0.0f;
+		}
+	}
 	/* a pitch of -1 moves the part and leaves its angle alone */
 	if (pose && pose->pitch != -1.0f) {
 		rot[0] = pose->pitch;
@@ -717,6 +663,13 @@ static void part_pose_plain(const MobPart *p, const Mob *m, f32 rot[3])
 	for (k = 0; k < 3; ++k) rot[k] = p->rot[k];
 	switch (p->anim) {
 	case MA_HEAD: rot[0] += m->head_pitch; rot[1] += m->head_yaw; break;
+	case MA_WITCH_NOSE: {
+		/* ModelWitch: a slow wiggle, each at its own pace; pulled up out of the way of the bottle while drinking */
+		f32 pace = 0.01f * (f32)((m - mobs) % 10);
+		rot[0] = m->drink ? -0.9f : sinf(m->age * pace) * 4.5f * MOB_PI / 180.0f;
+		rot[2] = cosf(m->age * pace) * 2.5f * MOB_PI / 180.0f;
+		break;
+	}
 	case MA_LEG: {
 		/* Vanilla legs keep their stride while a mob is hit, falls or is thrown; they only stop swinging as the limb swing amount fades. A tuck that moved both legs of a biped the same way was not vanilla. */
 		rot[0] += swing * MOB_LEG_SWING * amt;
@@ -768,7 +721,6 @@ static void part_pose_plain(const MobPart *p, const Mob *m, f32 rot[3])
 		rot[0] += m->head_pitch + (amt > 0.2f ? cosf(m->walk * 0.4f) * 0.15f * amt : 0.0f);
 		rot[1] += m->head_yaw;
 		break;
-	case MA_CRYSTAL_SPIN: rot[1] += m->age * 0.05235988f; break; /* innerRotation turns 3 degrees a tick */
 	case MA_HORSE_TAIL:
 		rot[0] += fminf(0.0f, -1.3089f + 1.5f * amt);
 		if (m->swish > 0.0f) rot[1] += cosf(m->age * 0.7f); /* the swish sweeps the tail side to side */
@@ -852,6 +804,8 @@ static void part_pose_plain(const MobPart *p, const Mob *m, f32 rot[3])
 		rot[0] = p->phase ? 1.7278761f + 0.47123894f * cosf(m->walk) * amt : 0.9f;
 		break;
 	case MA_ENDERMAN_ARM:
+		/* ModelEnderman.isCarrying: the arms come forward under the block */
+		if (m->carried) { rot[0] += -0.5f; rot[2] += p->phase ? 0.05f : -0.05f; break; }
 		rot[0] += fmaxf(-0.4f, fminf(0.4f, cosf(phase + (p->phase ? MOB_PI : 0.0f)) * 0.5f * amt));
 		break;
 	case MA_ENDERMAN_LEG:
@@ -880,6 +834,11 @@ static void part_pivot(const MobPart *p, const Mob *m, f32 out[3])
 			for (k = 0; k < 3; ++k) out[k] = pose->pivot[k];
 			return;
 		}
+	}
+	if (m->kind == MOB_WITHER && p == &wither_parts[5]) {
+		f32 ribs = (0.065f + 0.05f * cosf(m->age * 0.1f)) * MOB_PI;
+		out[1] = 6.9f + cosf(ribs) * 10.0f;
+		out[2] = -0.5f + sinf(ribs) * 10.0f;
 	}
 	if (m->kind == MOB_HORSE && p->anim == MA_HORSE_HEAD) out[1] += 7.0f * m->graze;
 	if (m->kind == MOB_HORSE && p->anim == MA_HORSE_BAG) {
@@ -1065,6 +1024,9 @@ static void baby_adjust(const Mob *m, const MobModel *model, const MobPart *p, f
 	for (k = 0; k < 3; ++k) local[k] *= 0.5f;
 }
 
+static int charge_pass; /* 1 + the texture of the shell being drawn, for a charged creeper or an armoured wither */
+static f32 shell_scale = 1.0f; /* about the model origin */
+
 static void emit_part(const Mob *m, const MobModel *model, const MobPart *p, f32 scale, f32 ms, f32 mc, const GXColor colours[6])
 {
 	f32 rot[3], pivot[3], lo[3], hi[3], world[8][3];
@@ -1073,8 +1035,9 @@ static void emit_part(const Mob *m, const MobModel *model, const MobPart *p, f32
 	part_pose(p, m, rot);
 	part_pivot(p, m, pivot);
 	for (k = 0; k < 3; ++k) {
-		lo[k] = p->min[k] - p->grow;
-		hi[k] = p->min[k] + p->size[k] + p->grow;
+		f32 shell = charge_pass && m->kind == MOB_CREEPER ? 2.0f : 0.0f;
+		lo[k] = p->min[k] - p->grow - shell;
+		hi[k] = p->min[k] + p->size[k] + p->grow + shell;
 		if (p->scale != 0.0f) {
 			lo[k] *= p->scale;
 			hi[k] *= p->scale;
@@ -1110,6 +1073,10 @@ static void emit_part(const Mob *m, const MobModel *model, const MobPart *p, f32
 			for (k2 = 0; k2 < 3; ++k2) local[k2] += ppivot[k2];
 		}
 		if (mobs_is_baby(m)) baby_adjust(m, model, p, local);
+		if (shell_scale != 1.0f) {
+			for (k = 0; k < 3; ++k) local[k] *= shell_scale;
+			local[1] -= 0.16f;
+		}
 		mob_point(m, model, scale, ms, mc, local, world[c]);
 	}
 	for (face = 0; face < 6; ++face) {
@@ -1173,6 +1140,8 @@ static void draw_mob_pass(const Mob *m, const MobModel *model, int overlay, f32 
 		if (m->kind == MOB_OCELOT && m->tame && m->variant >= 1 && m->variant <= 3) texture = MOBTEX_CAT_BLACK + m->variant - 1;
 		if (m->kind == MOB_SKELETON && m->variant == 1) texture = MOBTEX_WITHER_SKELETON;
 		if (m->kind == MOB_VILLAGER) texture = m->variant < 5 ? MOBTEX_FARMER + m->variant : MOBTEX_VILLAGER;
+		if (m->kind == MOB_WITHER && m->born_time > 0.0f && (m->born_time > 80.0f || (int)(m->born_time / 5.0f) % 2 != 1)) texture = MOBTEX_WITHER_BORN;
+		if (charge_pass) texture = charge_pass - 1;
 		GX_LoadTexObj(&mob_tex[texture], GX_TEXMAP0);
 	}
 	GX_Begin(GX_QUADS, GX_VTXFMT6, boxes * 24);
@@ -1195,9 +1164,68 @@ static f32 mob_roll_of(const Mob *m)
 
 static int portrait; /* drawing for the horse screen, which has no world light */
 
+/* ModelZombieVillager: a zombie's body under a villager's head and nose. */
+static const MobPart zombie_villager_parts[] = {
+	{ {0, 0, 0}, {-4, -10, -4}, {8, 10, 8}, {0, 32}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-1, -3, -6}, {2, 4, 2}, {24, 32}, MA_HEAD, 0, 0, 0.0f, {0} },
+	{ {0, 0, 0}, {-4, 0, -2}, {8, 12, 4}, {16, 16}, MA_NONE, 0, 0, 0.0f, {0} },
+	{ {-5, 2, 0}, {-3, -2, -2}, {4, 12, 4}, {40, 16}, MA_RAISE, 1, 0, 0.0f, {0} },
+	{ {5, 2, 0}, {-1, -2, -2}, {4, 12, 4}, {40, 16}, MA_RAISE, 0, 0, 0.0f, {0}, 1 },
+	{ {-1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 0, 0, 0.0f, {0} },
+	{ {1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_LEG, 1, 0, 0.0f, {0}, 1 },
+};
+static const MobModel zombie_villager_model = MOB_MODEL(zombie_villager_parts, MOBTEX_ZOMBIE_VILLAGER, MOBTEX_ZOMBIE_VILLAGER, 64, 24);
+
+static void draw_mob_armour(const Mob *m, f32 scale, f32 ms, f32 mc, const GXColor colours[6]);
+
+/* RenderCreeper.getColorMultiplier and the extra pass RenderLivingBase draws for it: on every other tenth of the fuse the whole creeper is washed with unlit white, up to a fifth. */
+static void draw_creeper_flash(const Mob *m, const MobModel *model, f32 scale, f32 ms, f32 mc)
+{
+	f32 flash = m->fuse / (MOB_FUSE_TICKS - 2.0f);
+	GXColor white[6];
+	int f, alpha = (int)(flash * 0.2f * 255.0f);
+	if ((int)(flash * 10.0f) % 2 == 0 || alpha <= 0) return;
+	if (alpha > 255) alpha = 255;
+	for (f = 0; f < 6; ++f) white[f] = (GXColor){ 255, 255, 255, (u8)alpha };
+	GX_SetNumTevStages(1);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+	GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC);
+	GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_TEXA, GX_CA_RASA, GX_CA_ZERO);
+	GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+	draw_mob_pass(m, model, 0, scale, ms, mc, white);
+	setup_mob_pipeline();
+}
+
+/* RenderCreeper.shouldRenderPass: a charged creeper wears a shell two pixels out, half grey, added to what is behind it and sliding a hundredth of the sheet a tick. */
+static void draw_creeper_charge(const Mob *m, const MobModel *model, f32 scale, f32 ms, f32 mc)
+{
+	GXColor grey[6];
+	Mtx slide;
+	f32 shift = fmodf(m->age * 0.01f, 1.0f), across = m->kind == MOB_WITHER ? fmodf(cosf(m->age * 0.02f) * 3.0f, 1.0f) : shift;
+	int f;
+	for (f = 0; f < 6; ++f) grey[f] = (GXColor){ 128, 128, 128, 255 };
+	guMtxTrans(slide, across, shift, 0.0f);
+	GX_LoadTexMtxImm(slide, GX_TEXMTX0, GX_MTX2x4);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_TEXMTX0);
+	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_ONE, GX_BL_ONE, GX_LO_CLEAR);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+	charge_pass = 1 + (m->kind == MOB_WITHER ? MOBTEX_WITHER_BORN : MOBTEX_CREEPER_ARMOR);
+	if (m->kind == MOB_WITHER) shell_scale = 1.1f;
+	draw_mob_pass(m, model, 0, scale, ms, mc, grey);
+	charge_pass = 0;
+	shell_scale = 1.0f;
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	setup_mob_pipeline();
+}
+
 static void draw_mob_inner(const Mob *m)
 {
-	const MobModel *model = &mob_models[m->kind];
+	const MobModel *model = m->kind == MOB_ZOMBIE && m->variant == 1 ? &zombie_villager_model : &mob_models[m->kind];
 	GXColor light = light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z));
 	GXColor colours[6];
 	f32 scale = 1.0f, ms = sinf(m->body_yaw), mc = cosf(m->body_yaw);
@@ -1240,8 +1268,8 @@ static void draw_mob_inner(const Mob *m)
 	}
 	if (m->kind == MOB_WITCH) scale = 0.9375f; /* RenderWitch.preRenderCallback */
 	if (m->kind == MOB_GIANT) scale = 6.0f; /* RenderGiantZombie */
-	if (m->kind == MOB_WITHER) scale = 2.0f; /* RenderWither */
-	if (m->kind == MOB_ENDER_CRYSTAL) scale = 2.0f;
+	if (m->kind == MOB_ZOMBIE && m->cure_time > 0.0f) { ms = sinf(m->body_yaw + cosf(m->age * 3.25f) * 0.04f); mc = cosf(m->body_yaw + cosf(m->age * 3.25f) * 0.04f); } /* it shakes while the cure works */
+	if (m->kind == MOB_WITHER) scale = 2.0f - fmaxf(m->born_time, 0.0f) / 220.0f * 0.5f; /* RenderWither */
 	if (m->kind == MOB_SKELETON && m->variant == 1) scale = 1.2f; /* RenderSkeleton: the wither skeleton is 20 percent larger */
 	if (m->kind == MOB_HORSE && (m->horse_type == HORSE_DONKEY || m->horse_type == HORSE_MULE)) {
 		/* RenderHorse.preRenderCallback */
@@ -1279,7 +1307,9 @@ static void draw_mob_inner(const Mob *m)
 	} else if (mob_scale_y == 1.0f && scale != 1.0f && m->kind != MOB_BAT) {
 		mob_scale_y = scale;
 	}
-	draw_mob_pass(m, model, 0, scale, ms, mc, colours);
+	if (m->effect != 4 && m->invis_time <= 0.0f) draw_mob_pass(m, model, 0, scale, ms, mc, colours);
+	if (m->kind == MOB_CREEPER) draw_creeper_flash(m, model, scale, ms, mc);
+	if ((m->kind == MOB_CREEPER && m->variant) || (m->kind == MOB_WITHER && m->health <= 150.0f)) draw_creeper_charge(m, model, scale, ms, mc);
 	if (m->kind == MOB_HORSE && !m->marking) {
 		if (m->horse_armour) draw_mob_pass(m, model, 2, scale, ms, mc, colours);
 		return;
@@ -1321,6 +1351,7 @@ static void draw_mob_inner(const Mob *m)
 		for (f = 0; f < 6; ++f) colours[f] = shade_colour(bright, 1.0f, 0xFFFFFF);
 	}
 	draw_mob_pass(m, model, 1, scale, ms, mc, colours);
+	draw_mob_armour(m, scale, ms, mc, colours);
 }
 
 /* Small affine transform in model units, built like the GL matrix stack of the vanilla renderer: each call multiplies on the right. */
@@ -1436,7 +1467,7 @@ static void draw_skeleton_bow(const Mob *m)
 	mob_offset_y = 0.0f; /* or the bow would bob with the last bat drawn */
 	mob_roll = mob_roll_of(m);
 	flat_item_source(&src, ITEM_BOW, light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z)));
-	flat_item_draw(&src, GX_VTXFMT6, held_point, &h);
+	flat_item_stack(&src, ITEM_BOW, m->found[4].wear, m->found[4].ench, GX_VTXFMT6, held_point, &h, 0);
 }
 
 /* A red mushroom sprite as vanilla renderBlockAsItem draws it: two crossed squares through the current matrix. */
@@ -1511,9 +1542,13 @@ static void draw_mooshroom_mushrooms(const Mob *m)
 	GX_End();
 }
 
+#include "boss_models.inc"
+
 static void draw_mob(const Mob *m)
 {
-	draw_mob_inner(m);
+	if (m->kind == MOB_ENDER_DRAGON) draw_dragon(m);
+	else if (m->kind == MOB_ENDER_CRYSTAL) draw_crystal(m);
+	else draw_mob_inner(m);
 }
 
 /* Reach of a drawn mob from its feet, sideways and down, and up: more than any model of the ordinary size has, whatever its pose, death fall or swelling. */
@@ -1649,6 +1684,9 @@ void mobs_draw_miniature(int kind, f32 x, f32 y, f32 z, f32 turn)
 	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
 }
 
+static void draw_mob_weapon(const Mob *m);
+static void draw_witch_potion(const Mob *m);
+
 void mobs_draw(void)
 {
 	int i, pipeline = 0;
@@ -1671,6 +1709,7 @@ void mobs_draw(void)
 			pipeline = 1;
 		}
 		draw_mob(m);
+		if (m->kind == MOB_WITHER || m->kind == MOB_ENDER_DRAGON) mobs_boss_seen(m);
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
 		const Mob *m = &mobs[i];
@@ -1678,6 +1717,16 @@ void mobs_draw(void)
 		if (!mob_may_show(&frustum, m)) continue;
 		setup_mob_pipeline();
 		draw_skeleton_bow(m);
+		pipeline = 1;
+	}
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *m = &mobs[i];
+		int sipping = m->kind == MOB_WITCH && m->drink;
+		if (!m->active || (!m->wield && !sipping)) continue;
+		if (!mob_may_show(&frustum, m)) continue;
+		setup_mob_pipeline();
+		if (sipping) draw_witch_potion(m);
+		else draw_mob_weapon(m);
 		pipeline = 1;
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
@@ -1706,8 +1755,6 @@ static const MobPart player_parts[PL_PARTS] = {
 	{ {-1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0} },
 	{ {1.9f, 12.0f, 0.0f}, {-2, 0, -2}, {4, 12, 4}, {0, 16}, MA_NONE, 0, 0, 0.0f, {0}, 1 },
 };
-static TPLFile armor_tpl;
-static GXTexObj armor_tex;
 
 static int player_load_textures(void)
 {
@@ -1836,6 +1883,128 @@ static void player_batch(const Mob *m, const MobModel *model, const MobPart *par
 	for (i = 0; i < PL_PARTS; ++i)
 		if (mask & (1u << i)) emit_part(m, model, &parts[i], 0.9375f, sinf(m->body_yaw), cosf(m->body_yaw), colours);
 	GX_End();
+}
+
+/* What a zombie or skeleton wears and holds, cut from the player's armour sheet and posed by its own limbs. */
+static void draw_mob_armour(const Mob *m, f32 scale, f32 ms, f32 mc, const GXColor colours[6])
+{
+	/* head, body, right and left arm, right and left leg, as zombie_parts lists them */
+	static const struct { u8 mask; f32 grow; u8 layer; } pieces[4] = { { 1, 1.0f, 0 }, { 2 | 4 | 8, 1.0f, 0 }, { 2 | 16 | 32, 0.5f, 1 }, { 16 | 32, 1.0f, 0 } };
+	const MobPart *posed = m->kind == MOB_SKELETON ? skeleton_parts : zombie_parts;
+	MobPart parts[6];
+	MobModel worn = { parts, 6, 0, 0, 320, 24, 0 };
+	int i, k;
+	if (m->kind != MOB_ZOMBIE && m->kind != MOB_SKELETON && m->kind != MOB_PIGZOMBIE) return;
+	for (i = 0; i < 4; ++i) {
+		int boxes = 0;
+		if (!m->gear[i]) continue;
+		for (k = 0; k < 6; ++k) {
+			parts[k] = zombie_parts[k];
+			parts[k].anim = posed[k].anim;
+			parts[k].phase = posed[k].phase;
+			parts[k].grow = pieces[i].grow;
+			parts[k].uv[1] = (s16)(parts[k].uv[1] + ((m->gear[i] - 1) * 2 + pieces[i].layer) * 32);
+			boxes += (pieces[i].mask >> k) & 1;
+		}
+		GX_LoadTexObj(&armor_tex, GX_TEXMAP0);
+		GX_Begin(GX_QUADS, GX_VTXFMT6, boxes * 24);
+		for (k = 0; k < 6; ++k)
+			if (pieces[i].mask & (1u << k)) emit_part(m, &worn, &parts[k], scale, ms, mc, colours);
+		GX_End();
+		if (ench_count(&m->found[i])) {
+			/* RendererLivingEntity's glint: two purple sweeps of the shimmer over the piece, turned a third apart */
+			GXColor purple[6];
+			int f, pass;
+			for (f = 0; f < 6; ++f) purple[f] = (GXColor){ 97, 48, 155, 255 };
+			GX_LoadTexObj(&glint_texture, GX_TEXMAP0);
+			GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+			GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCCLR, GX_BL_ONE, GX_LO_CLEAR);
+			GX_SetZMode(GX_TRUE, GX_EQUAL, GX_FALSE);
+			GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_TEXMTX0);
+			for (pass = 0; pass < 2; ++pass) {
+				f32 turn = (30.0f - (f32)pass * 60.0f) * MOB_PI / 180.0f, c = cosf(turn) / 3.0f, s = sinf(turn) / 3.0f;
+				f32 along = fmodf(m->age * (0.001f + (f32)pass * 0.003f) * 20.0f, 3.0f);
+				Mtx slide;
+				guMtxIdentity(slide);
+				slide[0][0] = c; slide[0][1] = -s * 10.0f; slide[0][3] = -s * along; /* the armour sheet is ten layers tall */
+				slide[1][0] = s; slide[1][1] = c * 10.0f; slide[1][3] = c * along;
+				GX_LoadTexMtxImm(slide, GX_TEXMTX0, GX_MTX2x4);
+				GX_Begin(GX_QUADS, GX_VTXFMT6, boxes * 24);
+				for (k = 0; k < 6; ++k)
+					if (pieces[i].mask & (1u << k)) emit_part(m, &worn, &parts[k], scale, ms, mc, purple);
+				GX_End();
+			}
+			GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+			setup_mob_pipeline();
+		}
+	}
+	if (!m->gear[0] && (m->found[0].item == BLOCK_PUMPKIN || m->found[0].item == BLOCK_JACK_O_LANTERN)) {
+		/* RenderBiped: the block on the head at five eighths */
+		static const MobPart hat = { {0, 0, 0}, {-8, -14.4f, -8}, {16, 16, 16}, {0, 0}, MA_HEAD, 0, 0, 0.0f, {0}, 0, 0, 0.625f };
+		static const MobModel wearing = { &hat, 1, 0, 0, 64, 24, 0 };
+		GX_LoadTexObj(&mob_tex[m->found[0].item == BLOCK_PUMPKIN ? MOBTEX_PUMPKIN : MOBTEX_JACK], GX_TEXMAP0);
+		GX_Begin(GX_QUADS, GX_VTXFMT6, 24);
+		emit_part(m, &wearing, &hat, scale, ms, mc, colours);
+		GX_End();
+	}
+}
+
+/* RenderBiped.renderEquippedItems: the weapon in a zombie's or skeleton's right hand. */
+/* RenderWitch.renderEquippedItems: the bottle it drinks from, hung off the nose. */
+static void draw_witch_potion(const Mob *m)
+{
+	const MobModel *model = &mob_models[m->kind];
+	HeldCtx h;
+	FlatItem src;
+	h.mob = m;
+	h.model = model;
+	h.ms = sinf(m->body_yaw);
+	h.mc = cosf(m->body_yaw);
+	xf_identity(&h.xf);
+	xf_translate(&h.xf, 0.0f, -2.0f * MOB_UNIT, 0.0f);
+	xf_rotate(&h.xf, 2, cosf(m->age * 0.01f * (f32)((m - mobs) % 10)) * 2.5f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 0, -0.9f);
+	xf_translate(&h.xf, -0.0625f, 0.53125f, 0.21875f);
+	xf_translate(&h.xf, 0.25f, 0.1875f, -0.1875f);
+	xf_scale(&h.xf, 0.375f, 0.375f, 0.375f);
+	xf_rotate(&h.xf, 2, 60.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 0, -90.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 2, 20.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 0, -15.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 2, 40.0f * MOB_PI / 180.0f);
+	xf_scale(&h.xf, 1.5f, 1.5f, 1.5f);
+	xf_rotate(&h.xf, 1, 50.0f * MOB_PI / 180.0f);
+	xf_rotate(&h.xf, 2, 335.0f * MOB_PI / 180.0f);
+	xf_translate(&h.xf, -0.9375f, -0.0625f, 0.0f);
+	mob_scale_y = 1.0f;
+	mob_offset_y = 0.0f;
+	mob_roll = mob_roll_of(m);
+	flat_item_source(&src, ITEM_POTION, light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z)));
+	flat_item_stack(&src, ITEM_POTION, m->drink, NULL, GX_VTXFMT6, held_point, &h, 0);
+}
+
+static void draw_mob_weapon(const Mob *m)
+{
+	const MobModel *model = &mob_models[m->kind];
+	const MobPart *posed = &model->parts[2];
+	MobPart arm = *posed;
+	PlayerPose pose;
+	GXColor light = light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z));
+	f32 rot[3], pivot[3];
+	int k;
+	part_pose(posed, m, rot);
+	part_pivot(posed, m, pivot);
+	for (k = 0; k < 3; ++k) { arm.rot[k] = rot[k]; arm.pivot[k] = pivot[k]; }
+	memset(&pose, 0, sizeof pose);
+	pose.held = m->wield;
+	if (m->found[4].item == m->wield) {
+		pose.held_wear = m->found[4].wear;
+		pose.held_ench = m->found[4].ench;
+	}
+	mob_scale_y = 1.0f;
+	mob_offset_y = 0.0f;
+	mob_roll = mob_roll_of(m);
+	draw_player_held(&pose, m, model, &arm, light);
 }
 
 void draw_player_model(const PlayerPose *p)

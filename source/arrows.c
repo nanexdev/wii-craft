@@ -1,5 +1,6 @@
 #include <math.h>
 #include <string.h>
+#include "projectiles.h"
 #include "arrows.h"
 #include "enchant.h"
 #include "blocks.h"
@@ -112,12 +113,13 @@ static Arrow *arrow_alloc(void)
 }
 
 /* Mob shot: EntityArrow(world, shooter, target, speed, inaccuracy). The arrow starts a block in front of the shooter at eye height minus 0.1, and aims at a third of the target's height with a lob that grows with distance. */
-void arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f32 tx, f32 ty, f32 tz, f32 target_height, f32 power)
+Arrow *arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f32 tx, f32 ty, f32 tz, f32 target_height, f32 power)
 {
 	Arrow *a = arrow_alloc();
 	f32 dx = tx - sx, dz = tz - sz, d3 = sqrtf(dx * dx + dz * dz), dy;
 	f32 inaccuracy = (f32)(14 - ARROW_SKELETON_DIFFICULTY * 4);
 	a->shooter = (s8)mob_index;
+	a->punch = a->flame = 0;
 	a->pickup = ARROW_NO_PICKUP;
 	a->x = sx;
 	a->y = sy + eye_height - 0.1f;
@@ -130,6 +132,7 @@ void arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f32 
 	a->damage = power * 2.0f + arrow_gauss() * 0.25f + (f32)ARROW_SKELETON_DIFFICULTY * 0.11f;
 	arrow_set_heading(a, dx, dy + d3 * 0.2f, dz, ARROW_SKELETON_SPEED, inaccuracy);
 	sound_play_bow(1.0f / (arrow_rand() * 0.4f + 0.8f));
+	return a;
 }
 
 void arrow_shoot_block(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
@@ -338,6 +341,10 @@ static void arrow_fly(Arrow *a, f32 ticks)
 	a->age += ticks;
 	block_t = arrow_block_hit(start, end, cell);
 	best_t = block_t >= 0.0f ? block_t : 2.0f;
+	if (a->shooter == ARROW_SHOOTER_PLAYER && projectile_deflect_path(start, end)) {
+		a->active = 0;
+		return;
+	}
 	/* Mobs, nearest first. The shooter is skipped for the first few ticks. */
 	{
 		int ignore = a->age >= ARROW_IGNORE_SHOOTER_TICKS ? -2 : a->shooter;
@@ -355,14 +362,28 @@ static void arrow_fly(Arrow *a, f32 ticks)
 			hit_player = 1;
 		}
 	}
+	/* EntityWither: armoured it turns every arrow, and it takes nothing from its own undead kind */
+	if (hit_mob >= 0 && (mobs_deflects_arrows(hit_mob) || (mobs[hit_mob].kind == MOB_WITHER && a->shooter >= 0 && mobs[a->shooter].kind == MOB_SKELETON))) {
+		/* EntityArrow: a blow that does nothing turns the arrow back */
+		a->vx *= -0.1f;
+		a->vy *= -0.1f;
+		a->vz *= -0.1f;
+		return;
+	}
 	if (hit_mob >= 0) {
 		if (a->shooter == ARROW_SHOOTER_PLAYER) {
+			damage_kind = DMG_PROJECTILE;
 			mobs_hurt_from(hit_mob, (f32)arrow_hit_damage(a, speed), player_x, player_z, 1); /* the knock comes from the shooter, not the arrow */
+			damage_kind = DMG_GENERIC;
 			mobs_arrow_landed(hit_mob);
 			if (a->punch) mobs_push(hit_mob, a->vx / speed * 0.6f * (f32)a->punch, 0.1f, a->vz / speed * 0.6f * (f32)a->punch);
 			if (a->flame) mobs_ignite(hit_mob, 100.0f);
 		}
-		else mobs_arrow_damage(hit_mob, (f32)arrow_hit_damage(a, speed), a->vx, a->vz);
+		else {
+			int alive = !mobs[hit_mob].dying;
+			mobs_arrow_damage(hit_mob, (f32)arrow_hit_damage(a, speed), a->vx, a->vz);
+			if (alive) mobs_shot_by_mob(hit_mob, a->shooter);
+		}
 		sound_play_bowhit();
 		a->active = 0;
 		return;
@@ -373,6 +394,8 @@ static void arrow_fly(Arrow *a, f32 ticks)
 			/* the knock comes from the shooter, as for DamageSource.causeArrowDamage; a shooter that is gone leaves the arrow's own line */
 			if (a->shooter >= 0 && a->shooter < MOB_MAX) player_knockback(mobs[a->shooter].x, mobs[a->shooter].z);
 			else player_knockback(a->x - a->vx, a->z - a->vz);
+			if (a->punch) player_push(a->vx / speed * 0.6f * (f32)a->punch, 0.1f, a->vz / speed * 0.6f * (f32)a->punch);
+			if (a->flame) player_burn_ticks = fmaxf(player_burn_ticks, 100.0f);
 		}
 		sound_play_bowhit();
 		a->active = 0;

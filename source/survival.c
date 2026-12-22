@@ -1,3 +1,4 @@
+#include "books.h"
 #include "progress.h"
 #include "trade.h"
 #include "relics.h"
@@ -117,6 +118,7 @@ void reset_survival_state(void)
 	bdata_reset();
 	tile_reset();
 	names_reset();
+	books_reset();
 	player_air = PLAYER_AIR_MAX;
 	hotbar_selection = 0;
 	inventory_open = 0;
@@ -206,7 +208,6 @@ void update_survival(f32 dt)
 {
 	if (!survival_active) return;
 	update_air(dt);
-	update_sleep(dt);
 	{
 		/* EntityPlayer.onLivingUpdate: peaceful gives a point back every second */
 		static f32 ease_timer;

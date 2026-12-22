@@ -10,10 +10,13 @@ void player_dismount_beside(f32 x, f32 y, f32 z, f32 top);
 void player_teleport(f32 x, f32 feet, f32 z);
 int hurt_player(f32 amount); /* 1 when the hit counted: armour and resistance apply */
 extern int bed_set, bed_x, bed_y, bed_z; /* respawn point set by sleeping */
-void update_sleep(f32 dt);
+void update_sleep(f32 ticks);
+int player_sleeping(void);
+void leave_bed(void);
+int bed_safe_exit(int x, int y, int z, int *out_x, int *out_z); /* from the head half */
 void jukebox_removed(int x, int y, int z, int data);
 f32 eating_ticks(void); /* ticks of the meal so far, 0 when not eating: drives the hand's bite animation */
-f32 sleep_fade(void); /* 0 to 1 black overlay while sleeping */
+f32 sleep_fade(void); /* opacity of the dark laid over the screen while sleeping */
 int hurt_player_raw(f32 amount); /* the same for damage that ignores armour: falling, hunger, poison, drowning */
 void player_hurt_tick(f32 ticks);
 /* Collision for any body: whether a model block's boxes overlap a box in a cell, and the top of the surface under a box. */

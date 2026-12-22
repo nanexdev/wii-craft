@@ -921,7 +921,7 @@ static void draw_menu_screen(void)
 	int dead = ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT;
 	if (over_world || dead) {
 		draw_world_view();
-		if (!spectator_mode) draw_first_person_hand();
+		if (!spectator_mode && !player_sleeping()) draw_first_person_hand();
 	}
 	begin_gui();
 	if (dead) draw_hud(); /* the empty hearts and hotbar stay behind the screen */

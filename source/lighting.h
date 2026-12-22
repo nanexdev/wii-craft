@@ -8,6 +8,7 @@ void update_light_curve(void);
 u8 light_curve(int level);
 GXColor light_color_at(int world_x, int y, int world_z);
 extern u64 day_epoch;
+int sky_subtracted(void); /* World.skylightSubtracted: the levels the hour, rain and thunder take off the sky's light */
 extern f32 frame_sun_dir[3];
 GXColor scale_color(GXColor color, f32 scale);
 /* Light multiplier per face, in face order top, bottom, +z, -z, -x, +x. */

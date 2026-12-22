@@ -192,6 +192,7 @@ int load_block_textures(void)
 	if (!sd_asset_open_tpl(&shadow_texture_tpl, "shadow.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&underwater_texture_tpl, "underwater.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&glint_texture_tpl, "glint.tpl", NULL)) return 0;
+	if (!sd_asset_open_tpl(&book_texture_tpl, "book.tpl", NULL)) return 0;
 	if (TPL_GetTexture(&block_texture_tpl, 0, &block_atlas_texture) < 0) return 0;
 	if (TPL_GetTexture(&tint_texture_tpl, 0, &tint_texture) < 0) return 0;
 	if (TPL_GetTexture(&water_texture_tpl, 0, &water_texture) < 0) return 0;
@@ -214,6 +215,8 @@ int load_block_textures(void)
 	if (TPL_GetTexture(&shadow_texture_tpl, 0, &shadow_texture) < 0) return 0;
 	if (TPL_GetTexture(&underwater_texture_tpl, 0, &underwater_texture) < 0) return 0;
 	if (TPL_GetTexture(&glint_texture_tpl, 0, &glint_texture) < 0) return 0;
+	if (TPL_GetTexture(&book_texture_tpl, 0, &book_texture) < 0) return 0;
+	GX_InitTexObjFilterMode(&book_texture, GX_NEAR, GX_NEAR);
 	GX_InitTexObjFilterMode(&glint_texture, GX_LINEAR, GX_LINEAR);
 	GX_InitTexObjWrapMode(&glint_texture, GX_REPEAT, GX_REPEAT);
 	GX_InitTexObjFilterMode(&xp_orb_texture, GX_NEAR, GX_NEAR);

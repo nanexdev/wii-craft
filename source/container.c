@@ -1,3 +1,4 @@
+#include "books.h"
 #include "progress.h"
 #include "redstone.h"
 #include "achievements.h"
@@ -407,6 +408,7 @@ void container_close(void)
 		if (ui_tile) chest_lid_set(ui_tile->x, ui_tile->y, ui_tile->z, 0);
 	}
 	if (container_kind == UI_SIGN) sign_edit_close();
+	if (container_kind == UI_BOOK) book_close();
 	/* a comparator reads what was put in or taken out */
 	if (ui_tile) redstone_notify(ui_tile->x, ui_tile->y, ui_tile->z);
 	container_kind = UI_NONE;
@@ -696,6 +698,10 @@ void container_input(const InputState *in)
 {
 	if (container_kind == UI_SIGN) {
 		sign_editor_input(in);
+		return;
+	}
+	if (container_kind == UI_BOOK) {
+		book_input(in);
 		return;
 	}
 	if (renaming) {

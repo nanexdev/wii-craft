@@ -84,6 +84,17 @@ GXColor light_color_at(int world_x, int y, int world_z)
 
 u64 day_epoch;
 
+int sky_subtracted(void)
+{
+	f32 turn = day_phase() - 0.25f, angle, dim;
+	if (turn < 0.0f) turn += 1.0f;
+	angle = turn + (1.0f - (cosf(turn * PI) + 1.0f) * 0.5f - turn) / 3.0f;
+	dim = 1.0f - (cosf(angle * 2.0f * PI) * 2.0f + 0.5f);
+	dim = 1.0f - (dim < 0.0f ? 0.0f : dim > 1.0f ? 1.0f : dim);
+	dim *= (1.0f - weather_rain() * 5.0f / 16.0f) * (1.0f - weather_thunder() * 5.0f / 16.0f);
+	return (int)((1.0f - dim) * 11.0f);
+}
+
 f32 frame_sun_dir[3];
 
 /* Time of day in [0, 1) counted from game start: 0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight. */

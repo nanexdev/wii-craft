@@ -246,7 +246,7 @@ mob_ocelot.tpl: textures/entity/cat/ocelot.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
 
 # Pets and horse armour. The vanilla sheets are converted to plain RGBA first, as some are paletted.
-PET_TPLS := mob_wolf_tame.tpl mob_wolf_angry.tpl mob_wolf_collar.tpl mob_cat_black.tpl mob_cat_red.tpl mob_cat_siamese.tpl mob_barding_iron.tpl mob_barding_gold.tpl mob_barding_diamond.tpl mob_donkey.tpl mob_mule.tpl mob_undead_zombie.tpl mob_undead_skeleton.tpl mob_lead_knot.tpl
+PET_TPLS := mob_wolf_tame.tpl mob_wolf_angry.tpl mob_wolf_collar.tpl mob_cat_black.tpl mob_cat_red.tpl mob_cat_siamese.tpl mob_barding_iron.tpl mob_barding_gold.tpl mob_barding_diamond.tpl mob_donkey.tpl mob_mule.tpl mob_undead_zombie.tpl mob_undead_skeleton.tpl mob_lead_knot.tpl mob_creeper_armor.tpl mob_zombie_villager.tpl mob_dragon_eyes.tpl mob_dragon_exploding.tpl mob_crystal_beam.tpl mob_wither_invulnerable.tpl
 define pet_texture
 $(1).tpl: $(2) | $$(BUILD)
 	python3 -c "from PIL import Image; import sys; Image.open(sys.argv[1]).convert('RGBA').save(sys.argv[2])" "$$<" "$$(BUILD)/$(1).png"
@@ -259,6 +259,12 @@ $(foreach n,iron gold diamond,$(eval $(call pet_texture,mob_barding_$(n),texture
 $(foreach n,donkey mule,$(eval $(call pet_texture,mob_$(n),textures/entity/horse/$(n).png)))
 $(foreach n,zombie skeleton,$(eval $(call pet_texture,mob_undead_$(n),textures/entity/horse/horse_$(n).png)))
 $(eval $(call pet_texture,mob_lead_knot,textures/entity/lead_knot.png))
+$(eval $(call pet_texture,mob_creeper_armor,textures/entity/creeper/creeper_armor.png))
+$(eval $(call pet_texture,mob_zombie_villager,textures/entity/zombie/zombie_villager.png))
+$(eval $(call pet_texture,mob_wither_invulnerable,textures/entity/wither/wither_invulnerable.png))
+$(eval $(call pet_texture,mob_dragon_eyes,textures/entity/enderdragon/dragon_eyes.png))
+$(eval $(call pet_texture,mob_dragon_exploding,textures/entity/enderdragon/dragon_exploding.png))
+$(eval $(call pet_texture,mob_crystal_beam,textures/entity/endercrystal/endercrystal_beam.png))
 
 mob_enderman.tpl: textures/entity/enderman/enderman.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
@@ -301,6 +307,16 @@ $(BUILD)/pumpkin_head.png: tools/prepare_pumpkin_head.py textures/blocks/pumpkin
 	python3 "$<" "$@"
 
 mob_pumpkin_head.tpl: $(BUILD)/pumpkin_head.png
+	gxtexconv -i "$<" -o "$@" colfmt=5
+
+# The same with the lit face, a Halloween zombie's jack o'lantern.
+$(BUILD)/jack_head.png: tools/prepare_pumpkin_head.py textures/blocks/pumpkin_top.png textures/blocks/pumpkin_side.png textures/blocks/pumpkin_face_on.png | $(BUILD)
+	python3 "$<" "$@" on
+
+book.tpl: textures/gui/book.png
+	gxtexconv -i "$<" -o "$@" colfmt=5
+
+mob_jack_head.tpl: $(BUILD)/jack_head.png
 	gxtexconv -i "$<" -o "$@" colfmt=5
 
 $(BUILD)/snowman_rgba.png: textures/entity/snowman.png | $(BUILD)
@@ -357,7 +373,7 @@ mob_iron_golem.tpl: textures/entity/iron_golem.png
 
 # Textures are read from the SD card at startup, so they are staged in build/sd rather than linked into the DOL.
 HORSE_TPLS := $(foreach n,white creamy chestnut brown black gray darkbrown markings_white markings_whitefield markings_whitedots markings_blackdots,mob_horse_$(n).tpl)
-TEXTURE_ASSETS := block_tiles.tpl tint_tiles.tpl water_strip.tpl lava_strip.tpl sky_sprites.tpl cloud_tile.tpl font.tpl destroy_stages.tpl hud_icons.tpl hud_widgets.tpl items.tpl legacy_ui.tpl container_ui.tpl skin.tpl mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl mob_creeper.tpl mob_spider.tpl mob_cave_spider.tpl mob_spider_eyes.tpl mob_silverfish.tpl mob_wolf.tpl mob_ocelot.tpl mob_enderman.tpl mob_enderman_eyes.tpl mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) $(PET_TPLS) arrow.tpl boat.tpl minecart.tpl painting.tpl armor.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl achievement.tpl menu_logo.tpl menu_widgets.tpl menu_panorama.tpl menu_options.tpl menu_controls_wii.tpl menu_controls_gc.tpl
+TEXTURE_ASSETS := block_tiles.tpl tint_tiles.tpl water_strip.tpl lava_strip.tpl sky_sprites.tpl cloud_tile.tpl font.tpl destroy_stages.tpl hud_icons.tpl hud_widgets.tpl items.tpl legacy_ui.tpl container_ui.tpl skin.tpl mob_pig.tpl mob_pig_saddle.tpl mob_cow.tpl mob_sheep.tpl mob_sheep_fur.tpl mob_chicken.tpl mob_zombie.tpl mob_skeleton.tpl mob_creeper.tpl mob_spider.tpl mob_cave_spider.tpl mob_spider_eyes.tpl mob_silverfish.tpl mob_wolf.tpl mob_ocelot.tpl mob_enderman.tpl mob_enderman_eyes.tpl mob_squid.tpl mob_bat.tpl mob_zombie_pigman.tpl mob_mooshroom.tpl mob_slime.tpl mob_magmacube.tpl mob_ghast.tpl mob_ghast_shooting.tpl mob_blaze.tpl mob_snowman.tpl mob_pumpkin_head.tpl mob_jack_head.tpl mob_villager.tpl mob_farmer.tpl mob_librarian.tpl mob_priest.tpl mob_smith.tpl mob_butcher.tpl mob_iron_golem.tpl mob_witch.tpl mob_wither.tpl mob_wither_skeleton.tpl mob_ender_crystal.tpl mob_ender_dragon.tpl $(HORSE_TPLS) $(PET_TPLS) arrow.tpl boat.tpl minecart.tpl painting.tpl armor.tpl sign.tpl rain.tpl snow.tpl xp_orb.tpl particles.tpl fire_strip.tpl explosion.tpl shadow.tpl underwater.tpl glint.tpl book.tpl achievement.tpl menu_logo.tpl menu_widgets.tpl menu_panorama.tpl menu_options.tpl menu_controls_wii.tpl menu_controls_gc.tpl
 SD_TEXTURES := $(addprefix $(BUILD)/sd/wii-blocks/textures/,$(TEXTURE_ASSETS))
 
 $(BUILD)/sd/wii-blocks/textures/%.tpl: %.tpl | $(BUILD)

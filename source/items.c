@@ -630,6 +630,7 @@ f32 block_break_seconds(int block)
 {
 	f32 hardness = block_hardness(block);
 	int level, tool = block_tool(block, &level);
+	/* BlockSilverfish: softer than the stone it passes for, which is how it shows, and any hand takes it */
 	if (hardness <= 0.0f) return 0.0f;
 	{
 		f32 speed = tool_speed(item_def(hand_item()), block, tool);
@@ -829,7 +830,7 @@ static int block_xp(int block)
 void break_target_block(void)
 {
 	int block = block_at(target_x, target_y, target_z);
-	int drop, count = 1;
+	int drop, count = 1, egg = block >= BLOCK_STONE_MONSTER_EGG && block <= BLOCK_CHISELED_STONE_BRICK_MONSTER_EGG;
 	/* what is left of a cut cane or cactus starts growing again, also one the world made */
 	if ((block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS) && block_at(target_x, target_y - 1, target_z) == block) farm_register(target_x, target_y - 1, target_z);
 	if (survival_active && farm_is_crop(block)) {
@@ -849,7 +850,18 @@ void break_target_block(void)
 		spawn_entity_flung(target_x + 0.5f, target_y + 0.3f, target_z + 0.5f, &worn, 0.0f, 0.15f, 0.0f);
 		drop = BLOCK_AIR;
 	}
+	/* BlockSilverfish.createStackedBlock: Silk Touch brings away the host block, and the silverfish comes out all the same */
+	if (egg && survival_active && held_ench(EN_SILK_TOUCH)) {
+		static const BlockId host[6] = { BLOCK_STONE, BLOCK_COBBLESTONE, BLOCK_STONEBRICK, BLOCK_MOSSY_STONEBRICK, BLOCK_CRACKED_STONEBRICK, BLOCK_CARVED_STONEBRICK };
+		drop = host[block - BLOCK_STONE_MONSTER_EGG];
+		count = 1;
+	}
 	set_block(target_x, target_y, target_z, BLOCK_AIR);
+	if (egg) {
+		/* one from being broken; broken by hand without Silk Touch, the drop lets out a second */
+		mobs_hatch_egg(target_x, target_y, target_z);
+		if (survival_active && !held_ench(EN_SILK_TOUCH)) mobs_hatch_egg(target_x, target_y, target_z);
+	}
 	stat_item(block, BY_MINED, 1);
 	spawn_break_particles(block, target_x, target_y, target_z);
 	sound_play_break(block);

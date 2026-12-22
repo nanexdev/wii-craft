@@ -56,6 +56,7 @@ void sound_play_fizz(void);
 void sound_play_fuse(void);
 void sound_play_fire(void);
 void sound_play_ignite(void);
+void sound_play_primed_at(f32 x, f32 y, f32 z); /* a creeper starting to swell */
 void sound_play_eat(void);
 void sound_play_burp(void);
 void sound_play_chest(int open);
@@ -87,5 +88,6 @@ void sound_play_bow(f32 pitch);
 /* Played when an arrow hits a block or a target, from random.bowhit. */
 void sound_play_bowhit(void);
 void sound_play_explosion(void);
+void sound_play_explosion_at(f32 x, f32 y, f32 z);
 u8 sound_get_category_volume(SoundCategory category);
 void sound_set_category_volume(SoundCategory category, u8 volume);

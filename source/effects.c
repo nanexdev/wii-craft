@@ -85,12 +85,13 @@ f32 effect_dig_scale(void)
 	return scale < 0.05f ? 0.05f : scale;
 }
 
-f32 effect_damage_scale(void)
+f32 effect_attack(f32 base)
 {
-	f32 scale = 1.0f;
-	if (effect_amp(FX_STRENGTH) >= 0) scale *= 1.0f + 1.3f * (f32)(effects[FX_STRENGTH].amp + 1);
-	if (effect_amp(FX_WEAKNESS) >= 0) scale *= 1.0f - 0.5f * (f32)(effects[FX_WEAKNESS].amp + 1);
-	return scale < 0.0f ? 0.0f : scale;
+	/* Weakness takes half a point a level off the attack attribute, then Strength adds 130 per cent a level */
+	if (effect_amp(FX_WEAKNESS) >= 0) base -= 0.5f * (f32)(effects[FX_WEAKNESS].amp + 1);
+	if (base < 0.0f) base = 0.0f;
+	if (effect_amp(FX_STRENGTH) >= 0) base *= 1.0f + 1.3f * (f32)(effects[FX_STRENGTH].amp + 1);
+	return base;
 }
 
 void effect_icon(int id, int *col, int *row)

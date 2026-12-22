@@ -135,7 +135,7 @@ static void summon_wither(int x, int y, int z)
 			}
 			set_block(cx, y - 2, cz, BLOCK_AIR);
 			achievement_unlock(ACH_SPAWN_WITHER);
-			mobs_spawn_egg(MOB_WITHER, cx + 0.5f, (f32)(y - 2), cz + 0.5f);
+			mobs_summon_wither(cx + 0.5f, (f32)(y - 2), cz + 0.5f);
 			return;
 		}
 }

@@ -128,7 +128,7 @@ int armor_ench(int ench)
 	return best;
 }
 
-f32 ench_protect(f32 damage, int kind)
+f32 ench_protect_worn(const ItemStack *worn, f32 damage, int kind)
 {
 	static const struct { u8 ench, kind; f32 scale; } protections[5] = {
 		{ EN_PROTECTION, DMG_GENERIC, 0.75f }, { EN_FIRE_PROTECTION, DMG_FIRE, 1.25f }, { EN_FEATHER_FALLING, DMG_FALL, 2.5f },
@@ -138,7 +138,7 @@ f32 ench_protect(f32 damage, int kind)
 	if (kind == DMG_STARVE) return damage;
 	for (i = 0; i < 4; ++i)
 		for (k = 0; k < 5; ++k) {
-			int level = ench_level(&armor[i], protections[k].ench);
+			int level = ench_level(&worn[i], protections[k].ench);
 			if (!level || (protections[k].ench != EN_PROTECTION && protections[k].kind != kind)) continue;
 			modifier += floor_to_int((f32)(6 + level * level) / 3.0f * protections[k].scale);
 		}
@@ -147,6 +147,11 @@ f32 ench_protect(f32 damage, int kind)
 	modifier = ((modifier + 1) >> 1) + rnd_int((modifier >> 1) + 1);
 	if (modifier > 20) modifier = 20;
 	return damage * (f32)(25 - modifier) / 25.0f;
+}
+
+f32 ench_protect(f32 damage, int kind)
+{
+	return ench_protect_worn(armor, damage, kind);
 }
 
 int ench_saves_use(const ItemStack *stack)
@@ -302,6 +307,17 @@ static u8 wear_of(int item, int used)
 {
 	int max = item_def(item)->durability;
 	return (u8)(max <= 255 ? used : used * 255 / max);
+}
+
+/* The uses a stack has had, and a setting of them, for gear a mob wears or lets fall. */
+int item_used(const ItemStack *stack)
+{
+	return used_of(stack);
+}
+
+void item_set_used(ItemStack *stack, int used)
+{
+	stack->wear = wear_of(stack->item, used);
 }
 
 /* Item.getIsRepairable: what mends a tool or armour piece on the anvil. */

@@ -4,7 +4,7 @@
 #include "trade.h"
 
 /* Container screens: the survival inventory with its 2x2 grid and armour slots, the crafting table, the furnace, the chest, the enchanting table, the anvil, the brewing stand and the horse. Slot positions are vanilla's, in texels from the panel's top left corner. */
-enum { UI_NONE, UI_INVENTORY, UI_TABLE, UI_FURNACE, UI_CHEST, UI_SIGN, UI_ENCHANT, UI_ANVIL, UI_BREWING, UI_HORSE, UI_DISPENSER, UI_HOPPER, UI_TRADE };
+enum { UI_NONE, UI_INVENTORY, UI_TABLE, UI_FURNACE, UI_CHEST, UI_SIGN, UI_ENCHANT, UI_ANVIL, UI_BREWING, UI_HORSE, UI_DISPENSER, UI_HOPPER, UI_TRADE, UI_BOOK };
 enum { UT_NORMAL, UT_GRID, UT_OUT_CRAFT, UT_OUT_FURNACE, UT_ARMOR, UT_FUEL, UT_INPUT, UT_OPTION, UT_ENCHANT, UT_ANVIL, UT_OUT_ANVIL, UT_BOTTLE, UT_INGREDIENT, UT_NAME, UT_SADDLE, UT_HORSE_ARMOR, UT_OUT_TRADE, UT_ARROW };
 enum { A_MAIN, A_HOTBAR, A_STORE, A_ARMOR, A_OUT, A_GRID };
 

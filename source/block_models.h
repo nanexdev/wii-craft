@@ -208,6 +208,17 @@ static const ModelBox cocoa_model[1] = { MODEL_BOX(6, 7, 1, 10, 12, 5, COCOA_TIL
 static const ModelBox jack_model[1] = {
 	{ {0, 0, 0}, {16, 16, 16}, {PUMPKIN_TOP_TILE, PUMPKIN_SIDE_TILE, PUMPKIN_TOP_TILE}, 0, 0, 1u << 2, JACK_FRONT_TILE },
 };
+/* RenderBlocks.renderBlockDragonEgg: eight slabs, narrow at the top and bottom. */
+static const ModelBox dragon_egg_model[8] = {
+	{ {6, 15, 6}, {10, 16, 10}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {5, 14, 5}, {11, 15, 11}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {4, 13, 4}, {12, 14, 12}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {3, 11, 3}, {13, 13, 13}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {2, 8, 2}, {14, 11, 14}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {1, 3, 1}, {15, 8, 15}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {2, 1, 2}, {14, 3, 14}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+	{ {5, 0, 5}, {11, 1, 11}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },
+};
 static const ModelBox ender_chest_model[2] = {
 	{ {1, 0, 1}, {15, 14, 15}, {ENDER_CHEST_TILE, ENDER_CHEST_TILE + 1, ENDER_CHEST_TILE + 4}, (1u << 3) | (1u << 5), 0, 1u << 2, ENDER_CHEST_TILE + 2 },
 	{ {7, 7, 15}, {9, 11, 16}, {ENDER_CHEST_TILE + 7, ENDER_CHEST_TILE + 7, ENDER_CHEST_TILE + 7}, (1u << 3) | (1u << 5) },

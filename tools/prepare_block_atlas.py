@@ -286,6 +286,8 @@ def main():
 	# Tiles 371 and up: mob heads, six faces each.
 	for name in ("skull_creeper_0.png", "skull_creeper_1.png", "skull_creeper_2.png", "skull_creeper_3.png", "skull_creeper_4.png", "skull_creeper_5.png", "skull_skeleton_0.png", "skull_skeleton_1.png", "skull_skeleton_2.png", "skull_skeleton_3.png", "skull_skeleton_4.png", "skull_skeleton_5.png", "skull_steve_0.png", "skull_steve_1.png", "skull_steve_2.png", "skull_steve_3.png", "skull_steve_4.png", "skull_steve_5.png", "skull_wither_0.png", "skull_wither_1.png", "skull_wither_2.png", "skull_wither_3.png", "skull_wither_4.png", "skull_wither_5.png", "skull_zombie_0.png", "skull_zombie_1.png", "skull_zombie_2.png", "skull_zombie_3.png", "skull_zombie_4.png", "skull_zombie_5.png"):
 		tiles.append(load_tile(texture_dir, name))
+	# Tile 401: the dragon egg.
+	tiles.append(load_tile(texture_dir, "dragon_egg.png"))
 	if len(tiles) > TILE_COLUMNS * TILE_ROWS:
 		raise SystemExit(f"{len(tiles)} tiles do not fit a {TILE_COLUMNS}x{TILE_ROWS} grid")
 

@@ -1,5 +1,6 @@
 #include <math.h>
 #include <string.h>
+#include "menu.h"
 #include "farming.h"
 #include "projectiles.h"
 #include "brewing.h"
@@ -85,11 +86,48 @@ static Projectile *proj_alloc(void)
 	return NULL;
 }
 
-void projectile_fireball(int kind, int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
+/* EntityFireball.attackEntityFrom: it takes the line of the player's look, and is theirs from then on. */
+static int deflect_along(const f32 origin[3], const f32 dir[3], f32 reach, const f32 heading[3], f32 width)
+{
+	int i;
+	for (i = 0; i < PROJECTILE_MAX; ++i) {
+		Projectile *p = &projectiles[i];
+		f32 dx, dy, dz, along;
+		if (!p->active || p->kind != PROJ_LARGE_FIREBALL) continue;
+		dx = p->x - origin[0]; dy = p->y - origin[1]; dz = p->z - origin[2];
+		along = dx * dir[0] + dy * dir[1] + dz * dir[2];
+		if (along < 0.0f || along > reach || dx * dx + dy * dy + dz * dz - along * along > width * width) continue;
+		p->vx = heading[0]; p->vy = heading[1]; p->vz = heading[2];
+		p->ax = heading[0] * PROJ_FIREBALL_PUSH; p->ay = heading[1] * PROJ_FIREBALL_PUSH; p->az = heading[2] * PROJ_FIREBALL_PUSH;
+		p->shooter = PROJECTILE_NO_SHOOTER;
+		p->deflected = 1;
+		p->age = 0.0f;
+		return 1;
+	}
+	return 0;
+}
+
+int projectile_deflect(const f32 origin[3], const f32 dir[3], f32 reach)
+{
+	return deflect_along(origin, dir, reach, dir, 1.5f);
+}
+
+/* An arrow or anything thrown that the player sent into a ghast's fireball turns it the way the player looks. */
+int projectile_deflect_path(const f32 a[3], const f32 b[3])
+{
+	f32 look[3] = { sinf(yaw) * cosf(pitch), sinf(pitch), cosf(yaw) * cosf(pitch) };
+	f32 dir[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+	f32 len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+	if (len < 1.0e-4f) return 0;
+	dir[0] /= len; dir[1] /= len; dir[2] /= len;
+	return deflect_along(a, dir, len, look, 0.8f);
+}
+
+Projectile *projectile_fireball(int kind, int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
 {
 	Projectile *p = proj_alloc();
 	f32 len;
-	if (!p) return;
+	if (!p) return NULL;
 	dx += proj_gauss() * 0.4f;
 	dy += proj_gauss() * 0.4f;
 	dz += proj_gauss() * 0.4f;
@@ -103,6 +141,7 @@ void projectile_fireball(int kind, int shooter, f32 x, f32 y, f32 z, f32 dx, f32
 	p->ax = dx / len * PROJ_FIREBALL_PUSH;
 	p->ay = dy / len * PROJ_FIREBALL_PUSH;
 	p->az = dz / len * PROJ_FIREBALL_PUSH;
+	return p;
 }
 
 Projectile *projectile_throw(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 speed, f32 inaccuracy)
@@ -125,7 +164,7 @@ Projectile *projectile_throw(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f
 	return p;
 }
 
-void projectile_potion(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
+void projectile_potion(int shooter, int potion, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
 {
 	Projectile *p = proj_alloc();
 	f32 len = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -135,7 +174,7 @@ void projectile_potion(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
 	dy = dy / len + proj_gauss() * 0.0075f * 8.0f;
 	dz = dz / len + proj_gauss() * 0.0075f * 8.0f;
 	p->kind = PROJ_POTION;
-	p->potion = POT_HARM;
+	p->potion = (u8)potion;
 	p->shooter = (s16)shooter;
 	p->x = x;
 	p->y = y;
@@ -156,6 +195,7 @@ static int proj_item(int kind)
 	switch (kind) {
 	case PROJ_SNOWBALL: return ITEM_SNOWBALL;
 	case PROJ_EGG: return ITEM_EGG;
+	case PROJ_WITHER_SKULL: return ITEM_SKULL_WITHER;
 	case PROJ_PEARL: return ITEM_ENDER_PEARL;
 	case PROJ_XP_BOTTLE: return ITEM_EXPERIENCE_BOTTLE;
 	case PROJ_POTION: return ITEM_SPLASH_POTION;
@@ -193,13 +233,60 @@ static void proj_burst(const Projectile *p)
 }
 
 /* Resistance of a block to an explosion. Vanilla values run about five times the hardness, and fluids hold at 100. */
+/* Block.getExplosionResistance: a block's hardness, unless the game gives it a resistance of its own (setResistance, of which three fifths count). */
 static f32 block_blast_resistance(int block)
 {
 	const BlockDef *def = block_def(block);
 	if (is_fluid(block)) return 100.0f;
 	if (def->hardness < 0.0f) return 3600000.0f;
-	if (def->hardness >= 40.0f) return 6000.0f; /* obsidian */
-	return def->hardness * 5.0f;
+	switch (block) {
+	case BLOCK_STONE: case BLOCK_COBBLESTONE: case BLOCK_GOLD_BLOCK: case BLOCK_IRON_BLOCK: case BLOCK_BRICKS:
+	case BLOCK_MOSSY_COBBLESTONE: case BLOCK_DIAMOND_BLOCK: case BLOCK_JUKEBOX: case BLOCK_STONEBRICK: case BLOCK_MOSSY_STONEBRICK:
+	case BLOCK_CRACKED_STONEBRICK: case BLOCK_CARVED_STONEBRICK: case BLOCK_NETHER_BRICK: case BLOCK_EMERALD_BLOCK: case BLOCK_REDSTONE_BLOCK:
+	case BLOCK_COAL_BLOCK: case BLOCK_STONE_SLAB: case BLOCK_STONE_SLAB_TOP: case BLOCK_COBBLE_SLAB: case BLOCK_COBBLE_SLAB_TOP:
+	case BLOCK_SANDSTONE_SLAB: case BLOCK_SANDSTONE_SLAB_TOP: case BLOCK_BRICK_SLAB: case BLOCK_BRICK_SLAB_TOP: case BLOCK_COBBLE_STAIRS:
+	case BLOCK_COBBLE_STAIRS_WEST_TOP: case BLOCK_COBBLE_STAIRS_EAST: case BLOCK_COBBLE_STAIRS_EAST_TOP: case BLOCK_COBBLE_STAIRS_NORTH: case BLOCK_COBBLE_STAIRS_NORTH_TOP:
+	case BLOCK_COBBLE_STAIRS_SOUTH: case BLOCK_COBBLE_STAIRS_SOUTH_TOP: case BLOCK_BRICK_STAIRS: case BLOCK_BRICK_STAIRS_WEST_TOP: case BLOCK_BRICK_STAIRS_EAST:
+	case BLOCK_BRICK_STAIRS_EAST_TOP: case BLOCK_BRICK_STAIRS_NORTH: case BLOCK_BRICK_STAIRS_NORTH_TOP: case BLOCK_BRICK_STAIRS_SOUTH: case BLOCK_BRICK_STAIRS_SOUTH_TOP:
+	case BLOCK_STONE_BRICK_STAIRS: case BLOCK_STONE_BRICK_STAIRS_WEST_TOP: case BLOCK_STONE_BRICK_STAIRS_EAST: case BLOCK_STONE_BRICK_STAIRS_EAST_TOP: case BLOCK_STONE_BRICK_STAIRS_NORTH:
+	case BLOCK_STONE_BRICK_STAIRS_NORTH_TOP: case BLOCK_STONE_BRICK_STAIRS_SOUTH: case BLOCK_STONE_BRICK_STAIRS_SOUTH_TOP: case BLOCK_NETHER_BRICK_STAIRS: case BLOCK_NETHER_BRICK_STAIRS_WEST_TOP:
+	case BLOCK_NETHER_BRICK_STAIRS_EAST: case BLOCK_NETHER_BRICK_STAIRS_EAST_TOP: case BLOCK_NETHER_BRICK_STAIRS_NORTH: case BLOCK_NETHER_BRICK_STAIRS_NORTH_TOP: case BLOCK_NETHER_BRICK_STAIRS_SOUTH:
+	case BLOCK_NETHER_BRICK_STAIRS_SOUTH_TOP: case BLOCK_STONE_BRICK_SLAB: case BLOCK_STONE_BRICK_SLAB_TOP: case BLOCK_NETHER_BRICK_SLAB: case BLOCK_NETHER_BRICK_SLAB_TOP:
+	case BLOCK_QUARTZ_SLAB: case BLOCK_QUARTZ_SLAB_TOP: case BLOCK_NETHER_BRICK_FENCE: case BLOCK_COBBLE_WALL: case BLOCK_MOSSY_COBBLE_WALL:
+	case BLOCK_IRON_BARS:
+		return 6.0f;
+	case BLOCK_COAL_ORE: case BLOCK_IRON_ORE: case BLOCK_GOLD_ORE: case BLOCK_DIAMOND_ORE: case BLOCK_REDSTONE_ORE:
+	case BLOCK_LAPIS_ORE: case BLOCK_OAK_PLANKS: case BLOCK_SPRUCE_PLANKS: case BLOCK_BIRCH_PLANKS: case BLOCK_JUNGLE_PLANKS:
+	case BLOCK_ACACIA_PLANKS: case BLOCK_DARK_OAK_PLANKS: case BLOCK_LAPIS_BLOCK: case BLOCK_EMERALD_ORE: case BLOCK_QUARTZ_ORE:
+	case BLOCK_OAK_SLAB: case BLOCK_OAK_SLAB_TOP: case BLOCK_SPRUCE_SLAB: case BLOCK_SPRUCE_SLAB_TOP: case BLOCK_BIRCH_SLAB:
+	case BLOCK_BIRCH_SLAB_TOP: case BLOCK_JUNGLE_SLAB: case BLOCK_JUNGLE_SLAB_TOP: case BLOCK_ACACIA_SLAB: case BLOCK_ACACIA_SLAB_TOP:
+	case BLOCK_DARK_OAK_SLAB: case BLOCK_DARK_OAK_SLAB_TOP: case BLOCK_OAK_STAIRS: case BLOCK_OAK_STAIRS_WEST_TOP: case BLOCK_OAK_STAIRS_EAST:
+	case BLOCK_OAK_STAIRS_EAST_TOP: case BLOCK_OAK_STAIRS_NORTH: case BLOCK_OAK_STAIRS_NORTH_TOP: case BLOCK_OAK_STAIRS_SOUTH: case BLOCK_OAK_STAIRS_SOUTH_TOP:
+	case BLOCK_OAK_FENCE: case BLOCK_FENCE_GATE: case BLOCK_SPRUCE_STAIRS: case BLOCK_SPRUCE_STAIRS_WEST_TOP: case BLOCK_SPRUCE_STAIRS_EAST:
+	case BLOCK_SPRUCE_STAIRS_EAST_TOP: case BLOCK_SPRUCE_STAIRS_NORTH: case BLOCK_SPRUCE_STAIRS_NORTH_TOP: case BLOCK_SPRUCE_STAIRS_SOUTH: case BLOCK_SPRUCE_STAIRS_SOUTH_TOP:
+	case BLOCK_BIRCH_STAIRS: case BLOCK_BIRCH_STAIRS_WEST_TOP: case BLOCK_BIRCH_STAIRS_EAST: case BLOCK_BIRCH_STAIRS_EAST_TOP: case BLOCK_BIRCH_STAIRS_NORTH:
+	case BLOCK_BIRCH_STAIRS_NORTH_TOP: case BLOCK_BIRCH_STAIRS_SOUTH: case BLOCK_BIRCH_STAIRS_SOUTH_TOP: case BLOCK_JUNGLE_STAIRS: case BLOCK_JUNGLE_STAIRS_WEST_TOP:
+	case BLOCK_JUNGLE_STAIRS_EAST: case BLOCK_JUNGLE_STAIRS_EAST_TOP: case BLOCK_JUNGLE_STAIRS_NORTH: case BLOCK_JUNGLE_STAIRS_NORTH_TOP: case BLOCK_JUNGLE_STAIRS_SOUTH:
+	case BLOCK_JUNGLE_STAIRS_SOUTH_TOP: case BLOCK_ACACIA_STAIRS: case BLOCK_ACACIA_STAIRS_WEST_TOP: case BLOCK_ACACIA_STAIRS_EAST: case BLOCK_ACACIA_STAIRS_EAST_TOP:
+	case BLOCK_ACACIA_STAIRS_NORTH: case BLOCK_ACACIA_STAIRS_NORTH_TOP: case BLOCK_ACACIA_STAIRS_SOUTH: case BLOCK_ACACIA_STAIRS_SOUTH_TOP: case BLOCK_DARK_OAK_STAIRS:
+	case BLOCK_DARK_OAK_STAIRS_WEST_TOP: case BLOCK_DARK_OAK_STAIRS_EAST: case BLOCK_DARK_OAK_STAIRS_EAST_TOP: case BLOCK_DARK_OAK_STAIRS_NORTH: case BLOCK_DARK_OAK_STAIRS_NORTH_TOP:
+	case BLOCK_DARK_OAK_STAIRS_SOUTH: case BLOCK_DARK_OAK_STAIRS_SOUTH_TOP: case BLOCK_COCOA:
+		return 3.0f;
+	case BLOCK_END_STONE: case BLOCK_DRAGON_EGG:
+		return 9.0f;
+	case BLOCK_OBSIDIAN: case BLOCK_ANVIL: case BLOCK_ENCHANTING_TABLE: case BLOCK_ANVIL_X:
+		return 1200.0f;
+	case BLOCK_ENDER_CHEST:
+		return 600.0f;
+	case BLOCK_HOPPER:
+		return 4.8f;
+	case BLOCK_TERRACOTTA: case BLOCK_WHITE_CLAY: case BLOCK_ORANGE_CLAY: case BLOCK_MAGENTA_CLAY: case BLOCK_LIGHT_BLUE_CLAY:
+	case BLOCK_YELLOW_CLAY: case BLOCK_LIME_CLAY: case BLOCK_PINK_CLAY: case BLOCK_GRAY_CLAY: case BLOCK_SILVER_CLAY:
+	case BLOCK_CYAN_CLAY: case BLOCK_PURPLE_CLAY: case BLOCK_BLUE_CLAY: case BLOCK_BROWN_CLAY: case BLOCK_GREEN_CLAY:
+	case BLOCK_RED_CLAY: case BLOCK_BLACK_CLAY:
+		return 4.2f;
+	default: return def->hardness;
+	}
 }
 
 /* True when no solid block lies between the explosion and a point, which halves nothing here: covered entities take no damage. */
@@ -253,14 +340,38 @@ static void blast_hit_entity(f32 x, f32 y, f32 z, f32 radius, f32 ex, f32 feet, 
 	}
 }
 
+/* Explosion.doExplosionB: one lost cell's share of the cloud, a white puff halfway out and smoke at the cell, faster the nearer the middle. */
+static void blast_puff(int bx, int by, int bz, f32 x, f32 y, f32 z, f32 power)
+{
+	f32 px = bx + proj_rand(), py = by + proj_rand(), pz = bz + proj_rand();
+	f32 ox = px - x, oy = py - y, oz = pz - z, len = sqrtf(ox * ox + oy * oy + oz * oz), speed;
+	if (len < 0.001f) return;
+	speed = 0.5f / (len / power + 0.1f) * (proj_rand() * proj_rand() + 0.3f) / len;
+	ox *= speed;
+	oy *= speed;
+	oz *= speed;
+	spawn_explode_puff((px + x) * 0.5f, (py + y) * 0.5f, (pz + z) * 0.5f, ox, oy, oz);
+	spawn_smoke(px, py, pz, ox, oy, oz, 1.0f);
+}
+
+static f32 soft_cap; /* the most any block resists the running blast, 0 for no limit */
+
+void explosion_soft_cap(f32 cap)
+{
+	soft_cap = cap;
+}
+
 void explosion(f32 x, f32 y, f32 z, f32 power)
 {
-	enum { RAYS = 16 };
+	enum { RAYS = 16, REACH = 12, PUFFS = 64 };
+	u32 lost[REACH * 2][REACH * 2]; /* the cells the rays got through, air too: a bit a cell along z */
+	int cx = floor_to_int(x) - REACH, cy = floor_to_int(y) - REACH, cz = floor_to_int(z) - REACH;
 	f32 radius = power * 2.0f;
-	int i, j, k, puffs = 0, destroyed = 0;
-	sound_play_explosion();
+	int i, j, k, cells = 0, stride, seen = 0;
+	memset(lost, 0, sizeof lost);
+	sound_play_explosion_at(x, y, z);
 	blast_effect(x, y, z, power);
-	/* Rays from the centre to the shell of a 16 cube; each loses strength per step and per block, and breaks what it still has strength for. */
+	/* Rays from the centre to the shell of a 16 cube; each loses strength per step and per block. Nothing breaks yet: walls still shield what stands behind them. */
 	for (i = 0; i < RAYS; ++i) {
 		for (j = 0; j < RAYS; ++j) {
 			for (k = 0; k < RAYS; ++k) {
@@ -275,40 +386,17 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 				dz = dz / len * 0.3f;
 				intensity = power * (0.7f + proj_rand() * 0.6f);
 				while (intensity > 0.0f) {
-					int bx = floor_to_int(px), by = floor_to_int(py), bz = floor_to_int(pz);
+					int bx = floor_to_int(px), by = floor_to_int(py), bz = floor_to_int(pz), block;
 					if (by < 0 || by >= CHUNK_HEIGHT) break;
-					{
-						int block = block_at(bx, by, bz);
-						if (block != BLOCK_AIR) {
-							intensity -= (block_blast_resistance(block) + 0.3f) * 0.3f;
-							if (intensity > 0.0f && block_def(block)->hardness >= 0.0f && !is_fluid(block)) {
-								if (block == BLOCK_TNT) {
-									set_block(bx, by, bz, BLOCK_AIR); /* before it is lit, so nothing can light the same block twice */
-									tnt_prime_chained(bx + 0.5f, by + 0.5f, bz + 0.5f); /* TNT in a blast is lit, with a short fuse */
-								} else spawn_break_particles(block, bx, by, bz);
-								/* Explosion.doExplosionB: each lost block throws a puff and smoke outward, faster the nearer the middle. Every third block here, to keep the particle count down. */
-								if (puffs < 40 && destroyed++ % 3 == 0) {
-									f32 ox = bx + 0.5f - x, oy = by + 0.5f - y, oz = bz + 0.5f - z, len = sqrtf(ox * ox + oy * oy + oz * oz), speed;
-									if (len > 0.001f) {
-										speed = 0.5f / (len / radius + 0.1f) * (proj_rand() * proj_rand() + 0.3f);
-										ox = ox / len * speed;
-										oy = oy / len * speed;
-										oz = oz / len * speed;
-										spawn_explode_puff((bx + 0.5f + x) * 0.5f, (by + 0.5f + y) * 0.5f, (bz + 0.5f + z) * 0.5f, ox, oy, oz);
-										spawn_smoke(bx + proj_rand(), by + proj_rand(), bz + proj_rand(), ox, oy, oz, 1.0f);
-										++puffs;
-									}
-								}
-								if (block != BLOCK_TNT) {
-									/* Explosion.doExplosionB: each lost block drops with a chance of one in the power */
-									if (survival_active && proj_rand() * power < 1.0f && !farm_is_crop(block) && block != BLOCK_SNOW_LAYER) {
-										int count, drop = block_natural_drop(block, &count);
-										if (drop != BLOCK_AIR && count > 0) spawn_entity_item(bx + 0.5f, by + 0.3f, bz + 0.5f, drop, count);
-									}
-									set_block(bx, by, bz, BLOCK_AIR);
-								}
-							}
-						}
+					block = block_at(bx, by, bz);
+					if (block != BLOCK_AIR) {
+						f32 resist = block_blast_resistance(block);
+						if (soft_cap > 0.0f && resist > soft_cap && block != BLOCK_BEDROCK) resist = soft_cap;
+						intensity -= (resist + 0.3f) * 0.3f;
+					}
+					if (intensity > 0.0f && (unsigned)(bx - cx) < REACH * 2u && (unsigned)(by - cy) < REACH * 2u && (unsigned)(bz - cz) < REACH * 2u && !(lost[bx - cx][by - cy] & 1u << (bz - cz))) {
+						lost[bx - cx][by - cy] |= 1u << (bz - cz);
+						++cells;
 					}
 					intensity -= 0.225f;
 					px += dx;
@@ -362,6 +450,32 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 		t->vy += dy / dist * share;
 		t->vz += dz / dist * share;
 	}
+	/* then the blocks go. Vanilla throws a puff from every cell; here an even sample of them does, to spare the particle pool. */
+	stride = cells / PUFFS + 1;
+	for (i = 0; i < REACH * 2; ++i) {
+		for (j = 0; j < REACH * 2; ++j) {
+			if (!lost[i][j]) continue;
+			for (k = 0; k < REACH * 2; ++k) {
+				int bx = cx + i, by = cy + j, bz = cz + k, block;
+				if (!(lost[i][j] & 1u << k)) continue;
+				if (seen++ % stride == 0) blast_puff(bx, by, bz, x, y, z, power);
+				block = block_at(bx, by, bz);
+				if (block == BLOCK_AIR || block_def(block)->hardness < 0.0f || is_fluid(block)) continue;
+				if (block == BLOCK_TNT) {
+					set_block(bx, by, bz, BLOCK_AIR); /* before it is lit, so nothing can light the same block twice */
+					tnt_prime_chained(bx + 0.5f, by + 0.5f, bz + 0.5f); /* TNT in a blast is lit, with a short fuse */
+					continue;
+				}
+				/* each lost block drops with a chance of one in the power */
+				if (survival_active && proj_rand() * power < 1.0f && !farm_is_crop(block) && block != BLOCK_SNOW_LAYER) {
+					int count, drop = block_natural_drop(block, &count);
+					if (drop != BLOCK_AIR && count > 0) spawn_entity_item(bx + 0.5f, by + 0.3f, bz + 0.5f, drop, count);
+				}
+				set_block(bx, by, bz, BLOCK_AIR);
+				if (block >= BLOCK_STONE_MONSTER_EGG && block <= BLOCK_CHISELED_STONE_BRICK_MONSTER_EGG) mobs_hatch_egg(bx, by, bz);
+			}
+		}
+	}
 }
 
 /* A blast set off by a creeper: its damage source carries the creeper, so each victim is also knocked back from it. */
@@ -402,21 +516,44 @@ static f32 proj_box_hit(const f32 a[3], const f32 b[3], const f32 lo[3], const f
 	return t0;
 }
 
+#define PROJ_SKULL_DAMAGE 8.0f
+
 /* Fire immunity of mobs: blazes, ghasts, magma cubes and pigmen shrug off fireballs. */
 static int mob_fire_immune(int kind)
 {
-	return kind == MOB_BLAZE || kind == MOB_GHAST || kind == MOB_MAGMA_CUBE || kind == MOB_PIGZOMBIE;
+	return kind == MOB_BLAZE || kind == MOB_GHAST || kind == MOB_MAGMA_CUBE || kind == MOB_PIGZOMBIE || kind == MOB_WITHER || kind == MOB_ENDER_DRAGON;
 }
 
 /* Applies a hit and ends the projectile. mob is the mob index hit, player says the player was hit. */
+void explosion_soft_cap(f32 cap);
+
 static void proj_hit(Projectile *p, int mob, int player)
 {
 	p->active = 0;
 	if (p->kind == PROJ_LARGE_FIREBALL) {
 		damage_kind = DMG_PROJECTILE;
 		if (player && hurt_player(PROJ_LARGE_DAMAGE)) player_knockback(p->x - p->vx, p->z - p->vz);
-		if (mob >= 0) mobs_arrow_damage(mob, PROJ_LARGE_DAMAGE, p->vx, p->vz);
+		if (mob >= 0) {
+			/* EntityLargeFireball.onImpact: one the player sent back does a ghast 1000 */
+			if (p->deflected) mobs_deflected_hit(mob, mobs[mob].kind == MOB_GHAST ? 1000.0f : PROJ_LARGE_DAMAGE);
+			else mobs_arrow_damage(mob, PROJ_LARGE_DAMAGE, p->vx, p->vz);
+		}
 		explosion(p->x, p->y, p->z, 1.0f);
+	} else if (p->kind == PROJ_WITHER_SKULL) {
+		/* EntityWitherSkull.onImpact: eight damage, the wither effect on normal and hard, and a small blast */
+		damage_kind = DMG_PROJECTILE;
+		if (player && hurt_player(PROJ_SKULL_DAMAGE)) {
+			player_knockback(p->x - p->vx, p->z - p->vz);
+			if (world_settings.difficulty >= DIFFICULTY_NORMAL) effect_add(FX_WITHER, world_settings.difficulty == DIFFICULTY_HARD ? 800 : 200, 1);
+		}
+		if (mob >= 0 && !mobs[mob].dying) {
+			mobs_arrow_damage(mob, PROJ_SKULL_DAMAGE, p->vx, p->vz);
+			if (mobs[mob].dying) mobs_heal(p->shooter, 5.0f);
+		}
+		/* EntityWitherSkull: a blue one's blast gets through anything but the unbreakable */
+		if (p->potion) explosion_soft_cap(0.8f);
+		explosion(p->x, p->y, p->z, 1.0f);
+		explosion_soft_cap(0.0f);
 	} else if (p->kind == PROJ_SMALL_FIREBALL) {
 		damage_kind = DMG_PROJECTILE;
 		if (player && hurt_player(PROJ_SMALL_DAMAGE)) player_knockback(p->x - p->vx, p->z - p->vz);
@@ -434,26 +571,38 @@ static void proj_hit(Projectile *p, int mob, int player)
 				if (fx == FX_HEAL) { health += floorf(reach * power + 0.5f); if (health > HEALTH_MAX) health = HEALTH_MAX; }
 				else if (hurt_player_raw(floorf(reach * power + 0.5f))) player_knockback(p->x, p->z);
 			}
-			/* on mobs: harming hurts and healing hurts the undead. Mobs keep no lasting effects. */
+			/* on mobs: harming hurts the living and healing the undead, and each mends the other */
 			for (i = 0; i < MOB_MAX; ++i) {
 				const Mob *m = &mobs[i];
 				f32 mx, my, mz, r;
 				int undead;
-				if (!m->active) continue;
+				if (!m->active || (i == p->shooter && m->kind == MOB_WITCH)) continue; /* its own magic cannot hurt a witch */
 				mx = m->x - p->x; my = m->y + 0.9f - p->y; mz = m->z - p->z;
 				r = 1.0f - sqrtf(mx * mx + my * my + mz * mz) / PROJ_POTION_RADIUS;
 				if (i == mob) r = 1.0f;
 				if (r <= 0.0f) continue;
 				undead = m->kind == MOB_ZOMBIE || m->kind == MOB_SKELETON || m->kind == MOB_PIGZOMBIE || m->kind == MOB_WITHER;
-				if ((fx == FX_HARM) != undead) mobs_arrow_damage(i, floorf(r * power + 0.5f), mx, mz);
+				if (m->kind == MOB_ENDER_DRAGON) continue;
+				if ((fx == FX_HARM) != undead) mobs_arrow_damage(i, floorf(r * power + 0.5f) * (m->kind == MOB_WITCH ? 0.15f : 1.0f), mx, mz); /* a witch shrugs off most magic */
+				else mobs_heal(i, floorf(r * power + 0.5f));
 			}
-		} else if (reach > 0.0f && !spectator_mode) {
-			int t = (int)(reach * (f32)(ticks * 3 / 4) + 0.5f);
-			if (t > 20) effect_add(fx, t, amp);
+		} else {
+			if (reach > 0.0f && !spectator_mode) {
+				int t = (int)(reach * (f32)(ticks * 3 / 4) + 0.5f);
+				if (t > 20) effect_add(fx, t, amp);
+			}
+			for (i = 0; i < MOB_MAX; ++i) {
+				const Mob *m = &mobs[i];
+				f32 mx = m->x - p->x, my = m->y + 0.9f - p->y, mz = m->z - p->z, r = i == mob ? 1.0f : 1.0f - sqrtf(mx * mx + my * my + mz * mz) / PROJ_POTION_RADIUS;
+				int t = (int)(r * (f32)(ticks * 3 / 4) + 0.5f);
+				if (m->active && r > 0.0f && t > 20) mobs_effect(i, fx, t, amp);
+			}
 		}
 	} else {
 		/* a thrown item only knocks what it hits, but snow hurts a blaze */
-		if (mob >= 0) mobs_arrow_damage(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);
+		/* thrown by the player, so it counts as the player's blow on a dragon */
+		if (mob >= 0 && mobs[mob].kind == MOB_ENDER_DRAGON && p->shooter == PROJECTILE_NO_SHOOTER) mobs_hurt_from(mob, 0.0f, player_x, player_z, 1);
+		else if (mob >= 0) mobs_arrow_damage(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);
 		proj_burst(p);
 		if (p->kind == PROJ_EGG && (proj_next() >> 8) % 8 == 0) {
 			/* EntityEgg.onImpact: one in eight hatches, and one in 32 of those gives four chicks */
@@ -497,6 +646,10 @@ static void proj_step(Projectile *p, f32 s)
 		p->x = a[0] + d[0] * best;
 		p->y = a[1] + d[1] * best;
 		p->z = a[2] + d[2] * best;
+		proj_hit(p, -1, 0);
+		return;
+	}
+	if (p->shooter == PROJECTILE_NO_SHOOTER && (proj_thrown(p->kind) || p->kind == PROJ_POTION) && projectile_deflect_path(a, b)) {
 		proj_hit(p, -1, 0);
 		return;
 	}
@@ -554,7 +707,7 @@ void projectiles_update(f32 ticks)
 					p->vz *= drag;
 				}
 			} else {
-				f32 drag = powf(wet ? PROJ_WATER_DRAG : PROJ_FIREBALL_DRAG, s);
+				f32 drag = powf(wet ? PROJ_WATER_DRAG : p->kind == PROJ_WITHER_SKULL && p->potion ? 0.73f : PROJ_FIREBALL_DRAG, s);
 				p->vx = (p->vx + p->ax * s) * drag;
 				p->vy = (p->vy + p->ay * s) * drag;
 				p->vz = (p->vz + p->az * s) * drag;
@@ -581,6 +734,10 @@ void projectiles_draw(void)
 		if (!pipeline) {
 			setup_mob_pipeline();
 			pipeline = 1;
+		}
+		if (p->kind == PROJ_WITHER_SKULL) {
+			mobs_draw_wither_skull(p->x, p->y, p->z, p->vx, p->vy, p->vz, p->potion);
+			continue;
 		}
 		size = p->kind == PROJ_LARGE_FIREBALL ? 2.0f : 0.5f;
 		light = proj_thrown(p->kind) || p->kind == PROJ_POTION ? light_color_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)) : (GXColor){ 255, 255, 255, 255 };

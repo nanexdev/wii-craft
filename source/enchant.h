@@ -24,6 +24,10 @@ int held_ench(int ench); /* level on the held stack */
 int armor_ench(int ench); /* highest level among the worn pieces */
 /* Damage after the worn protection enchantments, as EnchantmentHelper.getEnchantmentModifierDamage and applyPotionDamageCalculations roll it. */
 f32 ench_protect(f32 damage, int kind);
+/* The same for any four worn stacks, a mob's too. */
+f32 ench_protect_worn(const ItemStack *worn, f32 damage, int kind);
+int item_used(const ItemStack *stack);
+void item_set_used(ItemStack *stack, int used);
 /* Unbreaking: 1 when a use of the stack is let off. */
 int ench_saves_use(const ItemStack *stack);
 

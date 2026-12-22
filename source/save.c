@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include "books.h"
 #include "progress.h"
 #include "trade.h"
 #include "relics.h"
@@ -327,6 +328,8 @@ static u8 *pending_signs;
 static u32 pending_signs_bytes;
 static char pending_world_name[WORLD_NAME_CHARS + 1];
 static u8 *pending_names;
+static u8 *pending_books;
+static u32 pending_books_bytes;
 static u32 pending_names_bytes;
 
 static u8 *read_blob(FILE *file, u32 bytes)
@@ -384,6 +387,8 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 	pending_has_armor = 0;
 	free(pending_names);
 	pending_names = NULL;
+	free(pending_books);
+	pending_books = NULL;
 	memset(pending_world_name, 0, sizeof pending_world_name);
 	pending_has_bed = 0;
 	memset(pending_effects, 0, sizeof pending_effects);
@@ -437,6 +442,10 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			pending_has_armor = 1;
 		} else if (header.id == SECTION_WORLD_NAME && header.bytes == sizeof pending_world_name) {
 			if (fread(pending_world_name, sizeof pending_world_name, 1, file) != 1) return;
+		} else if (header.id == SECTION_BOOKS && header.bytes <= BOOK_MAX * (2 + BOOK_PAGES * BOOK_LINES * (BOOK_LINE_CHARS + 1))) {
+			pending_books = read_blob(file, header.bytes);
+			pending_books_bytes = header.bytes;
+			if (!pending_books) return;
 		} else if (header.id == SECTION_NAMES && header.bytes <= ITEM_NAMES_MAX * (ITEM_NAME_CHARS + 1)) {
 			pending_names = read_blob(file, header.bytes);
 			pending_names_bytes = header.bytes;
@@ -461,8 +470,9 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			if (!pending_signs) return;
 		} else if ((header.id == SECTION_MOBS && header.bytes % MOB_RECORD_OLD_BYTES == 0 && header.bytes < (1u << 16)) ||
 			(header.id == SECTION_PETS && header.bytes % MOB_RECORD_PET_BYTES == 0 && header.bytes < (1u << 16)) ||
-			(header.id == SECTION_LEASHED_PETS && header.bytes % sizeof(MobRecord) == 0 && header.bytes < (1u << 16))) {
-			pending_mobs_stride = header.id == SECTION_LEASHED_PETS ? (int)sizeof(MobRecord) : header.id == SECTION_PETS ? MOB_RECORD_PET_BYTES : MOB_RECORD_OLD_BYTES;
+			(header.id == SECTION_LEASHED_PETS && header.bytes % MOB_RECORD_LEASH_BYTES == 0 && header.bytes < (1u << 16)) ||
+			(header.id == SECTION_GEARED_MOBS && header.bytes % sizeof(MobRecord) == 0 && header.bytes < (1u << 18))) {
+			pending_mobs_stride = header.id == SECTION_GEARED_MOBS ? (int)sizeof(MobRecord) : header.id == SECTION_LEASHED_PETS ? MOB_RECORD_LEASH_BYTES : header.id == SECTION_PETS ? MOB_RECORD_PET_BYTES : MOB_RECORD_OLD_BYTES;
 			free(pending_mobs);
 			pending_mobs = read_blob(file, header.bytes);
 			pending_mobs_bytes = header.bytes;
@@ -565,6 +575,11 @@ int save_world(void)
 		u8 *blob = names_pack(&bytes);
 		if (blob) { if (bytes) ok = write_section(file, SECTION_NAMES, blob, bytes); free(blob); } else ok = 0; /* out of memory: a file without this section would lose it */
 	}
+	if (ok) {
+		u32 bytes;
+		u8 *blob = books_pack(&bytes);
+		if (blob) { if (bytes) ok = write_section(file, SECTION_BOOKS, blob, bytes); free(blob); } else ok = 0;
+	}
 	if (ok) ok = write_section(file, SECTION_EFFECTS, effects, sizeof effects);
 	if (ok) ok = write_section(file, SECTION_ABSORPTION, &absorption, sizeof absorption);
 	if (ok) {
@@ -623,7 +638,7 @@ int save_world(void)
 		ok = records != NULL;
 		if (ok) {
 			int count = mobs_pack(records);
-			if (count) ok = write_section(file, SECTION_LEASHED_PETS, records, (u32)count * sizeof *records);
+			if (count) ok = write_section(file, SECTION_GEARED_MOBS, records, (u32)count * sizeof *records);
 			free(records);
 		}
 	}
@@ -777,6 +792,9 @@ int load_world(u32 seed)
 	}
 	if (pending_signs) signs_unpack(pending_signs, pending_signs_bytes);
 	if (pending_names) names_unpack(pending_names, pending_names_bytes);
+	if (pending_books) books_unpack(pending_books, pending_books_bytes);
+	free(pending_books);
+	pending_books = NULL;
 	free(pending_names);
 	pending_names = NULL;
 	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs); free(pending_packs);

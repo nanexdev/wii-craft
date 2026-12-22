@@ -20,6 +20,6 @@ void effects_clear(void);
 void effects_update(f32 ticks);
 f32 effect_speed_scale(void); /* walking speed factor from speed and slowness */
 f32 effect_dig_scale(void); /* mining speed factor from haste and fatigue */
-f32 effect_damage_scale(void); /* attack damage factor from strength and weakness */
+f32 effect_attack(f32 base); /* a blow of this much after strength and weakness */
 /* Status icon cell in the inventory sheet for an effect, as column and row of 18 texel icons. */
 void effect_icon(int id, int *col, int *row);

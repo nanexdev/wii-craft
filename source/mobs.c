@@ -1,3 +1,4 @@
+#include <time.h>
 #include <limits.h>
 #include "progress.h"
 #include "trade.h"
@@ -23,6 +24,11 @@
 #include "world.h"
 #include "world_edit.h"
 #include "worldgen.h"
+#include "player_view.h"
+#include "brewing.h"
+#include "blast.h"
+#include <ogc/lwp_watchdog.h>
+#include "menu.h"
 
 #define MOB_NO_GOAL 0x7fffffff /* goal sentinel that forces a new path search */
 #define MOB_PI 3.1415927f
@@ -47,8 +53,8 @@
 #define MOB_WANDER_RANGE 10.0f /* blocks, Minecraft wander range */
 #define MOB_FLEE_RANGE 8.0f
 #define MOB_FLEE_TICKS 60.0f
-#define MOB_FUSE_START 3.0f /* blocks; the fuse burns inside this range */
-#define MOB_FUSE_ABORT 7.0f /* blocks; the fuse cools outside this range */
+#define MOB_FUSE_START 3.0f /* blocks; EntityAICreeperSwell starts inside this range */
+#define MOB_FUSE_ABORT 7.0f /* blocks; and gives up beyond this one */
 #define MOB_CREEPER_POWER 3.0f /* EntityCreeper explosionRadius */
 #define MOB_HURT_TICKS 10.0f /* red flash after a hit */
 #define MOB_GROW_TICKS 24000.0f /* a baby grows up after 20 minutes */
@@ -60,7 +66,7 @@
 #define MOB_FALL_SAFE 3.0f /* blocks a mob falls unharmed */
 #define MOB_TALK_INTERVAL 80.0f /* getTalkInterval */
 #define MOB_ENDER_ANGER 1200.0f /* ticks an enderman stays angry after a stare or a hit */
-#define MOB_SPIDER_LIGHT 128 /* red light channel above which spiders ignore the player, brightness 0.5 */
+#define MOB_SPIDER_LIGHT 12 /* the light level at which brightness passes 0.5: from here spiders leave the player alone */
 #define MOB_DESPAWN_NEAR 32.0f /* blocks inside which a mob never despawns at random */
 #define MOB_DESPAWN_AGE 600.0f /* ticks a mob lives before it may despawn at random */
 #define MOB_ATTACK_TICKS 20.0f
@@ -162,7 +168,7 @@ static const MobDef mob_defs[MOB_COUNT] = {
 	{ 10.0f, MOB_WALK_OCELOT, 0.0f, 0.0f, 0.3f, 0.8f, 0 }, /* ocelot, attribute 0.3 */
 	{ 40.0f, MOB_WALK_ENDERMAN, 7.0f, 1.6f, 0.3f, 2.9f, 0 }, /* enderman, attribute 0.3; angry only when stared at or hurt */
 	{ 12.0f, MOB_WALK_SPIDER, 2.0f, 1.6f, 0.35f, 0.5f, 1 }, /* cave spider; mineshaft-spawner only */
-	{ 8.0f, MOB_WALK_SILVERFISH, 1.0f, 0.8f, 0.15f, 0.7f, 1 }, /* silverfish, attribute 0.6; stronghold/infested-stone only */
+	{ 8.0f, MOB_WALK_SILVERFISH, 1.0f, 1.2f, 0.15f, 0.7f, 1 }, /* silverfish, attribute 0.6; stronghold/infested-stone only */
 	{ 20.0f, MOB_WALK_PIGZOMBIE, 5.0f, 2.0f, 0.3f, 1.8f, 0 }, /* zombie pigman, attack 5, neutral until hit */
 	{ 10.0f, 0.0f, 0.0f, 0.0f, 0.475f, 0.95f, 0 }, /* squid, swims by its own rules */
 	{ 10.0f, MOB_WALK_COW, 0.0f, 0.0f, 0.45f, 1.3f, 0 }, /* mooshroom, a cow */
@@ -177,9 +183,9 @@ static const MobDef mob_defs[MOB_COUNT] = {
 	{ 22.0f, MOB_WALK_HORSE, 0.0f, 0.0f, 0.7f, 1.6f, 0 }, /* horse: 15 to 30 health, a 1.4 by 1.6 box */
 	{ 26.0f, MOB_WALK_WITCH, 0.0f, 0.0f, 0.3f, 1.8f, 1 }, /* witch, attribute 0.25; throws potions */
 	{ 100.0f, 0.0f, 0.0f, 0.0f, 1.8f, 10.8f, 0 }, /* giant: six times a zombie, with no AI at all in 1.7.10 */
-	{ 300.0f, 0.0f, 0.0f, 0.0f, 0.45f, 3.5f, 0 }, /* wither, without its AI */
-	{ 200.0f, 0.0f, 0.0f, 0.0f, 2.0f, 8.0f, 0 }, /* ender dragon, without its AI; the hit box is narrower than the 16 block vanilla one so it can stand on the ground */
-	{ 10.0f, 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 0 }, /* ender crystal */
+	{ 300.0f, 0.0f, 0.0f, 0.0f, 0.45f, 4.0f, 0 }, /* wither, see boss.inc */
+	{ 200.0f, 0.0f, 0.0f, 0.0f, 8.0f, 8.0f, 0 }, /* ender dragon, see boss.inc; blows meet its parts, not this box */
+	{ 5.0f, 0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 0 }, /* ender crystal */
 };
 
 /* Slimes and magma cubes grow their hit box with size. */
@@ -516,6 +522,22 @@ static void mob_flee(Mob *m, f32 px, f32 pz)
 /* Chooses the next goal. Runs every few ticks, so the cost stays small for all mobs. */
 static int mob_line_clear(f32 x0, f32 y0, f32 z0, f32 x1, f32 y1, f32 z1);
 int mob_is_monster(int kind);
+
+/* EntitySpider: the light it stands in, by the sun as it is now, against a brightness of 0.5. */
+static int mob_bright_spider(const Mob *m)
+{
+	int x = floor_to_int(m->x), y = floor_to_int(m->y + 0.5f), z = floor_to_int(m->z), sky, block;
+	if (m->kind != MOB_SPIDER && m->kind != MOB_CAVE_SPIDER) return 0;
+	sky = light_level_at(LIGHT_SKY, x, y, z) - sky_subtracted();
+	block = light_level_at(LIGHT_BLOCK, x, y, z);
+	return (sky > block ? sky : block) >= MOB_SPIDER_LIGHT;
+}
+
+/* Which hostiles must see the player to go after them. */
+static int mob_needs_sight(int kind)
+{
+	return kind == MOB_ZOMBIE || kind == MOB_SKELETON || kind == MOB_CREEPER || kind == MOB_WITCH || kind == MOB_BLAZE;
+}
 
 /* EntityEnderman.shouldAttackPlayer: the player's look passes within a hair of the enderman's middle, and nothing blocks the line. */
 static int mob_stared_at(const Mob *m, f32 px, f32 py, f32 pz)
@@ -1092,7 +1114,7 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 {
 	const MobDef *d = &mob_defs[m->kind];
 	int gx, gy, gz;
-	f32 sight = m->kind == MOB_ZOMBIE ? MOB_ZOMBIE_SIGHT_RANGE : MOB_SIGHT_RANGE;
+	f32 sight = (m->kind == MOB_ZOMBIE ? MOB_ZOMBIE_SIGHT_RANGE : m->kind == MOB_SILVERFISH ? 8.0f : MOB_SIGHT_RANGE) * (1.0f + m->sight_bonus);
 	int calm_spider;
 	/* EntityMob: an invisible player is only seen at 7 in 100 of the range, a little further in armour */
 	if (effect_amp(FX_INVIS) >= 0) {
@@ -1100,11 +1122,7 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 		for (i = 0; i < 4; ++i) worn += armor[i].count ? 1 : 0;
 		sight *= 0.07f * (f32)(worn > 1 ? worn : 1);
 	}
-	calm_spider = (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) && light_color_at(floor_to_int(m->x), floor_to_int(m->y + 0.5f), floor_to_int(m->z)).r >= MOB_SPIDER_LIGHT;
-	if (m->kind == MOB_ENDERMAN && m->anger <= 0.0f && hostile_on && dist_sq < 64.0f * 64.0f && mob_stared_at(m, px, py, pz)) {
-		m->anger = MOB_ENDER_ANGER;
-		mob_say(m, SOUND_MOB_ATTACK); /* the scream */
-	}
+	calm_spider = m->state != MOB_CHASE && mob_bright_spider(m); /* one that already hunts keeps at it */
 	if (m->kind == MOB_VILLAGER && mob_villager_avoid(m)) return;
 	if (m->kind == MOB_CREEPER) {
 		/* EntityAIAvoidEntity: a creeper will not come within six blocks of a cat */
@@ -1149,7 +1167,34 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 	}
 	if ((m->kind == MOB_WOLF || m->kind == MOB_OCELOT) && mob_pet_think(m, px, py, pz, dist_sq, hostile_on)) return;
 	if (mob_social(m, px, py, pz, dist_sq)) return;
-	if ((d->hostile && hostile_on && dist_sq < sight * sight && !calm_spider) || m->anger > 0.0f) {
+	/* EntityAINearestAttackableTarget and EntityMob.findPlayerToAttack: these have to see the player, and remember them for sixty ticks. Spiders, silverfish and slimes sense them through walls, as in 1.7.10. */
+	if (mob_needs_sight(m->kind) && hostile_on && dist_sq < sight * sight && mob_line_clear(m->x, m->y + mob_box_height(m) * 0.85f, m->z, px, py + PLAYER_EYE_HEIGHT, pz)) m->alert_until = m->age + 60.0f;
+	int after_player = (d->hostile && hostile_on && dist_sq < sight * sight && !calm_spider && (!mob_needs_sight(m->kind) || m->age < m->alert_until)) || m->anger > 0.0f;
+	if (m->kind == MOB_ZOMBIE) {
+		/* EntityAINearestAttackableTarget: with no player to go for, the nearest villager within sixteen blocks */
+		Mob *prey;
+		if (after_player) m->prey = 0;
+		prey = mob_prey_of(m);
+		if (!prey && !after_player) {
+			f32 best = 256.0f;
+			int i;
+			for (i = 0; i < MOB_MAX; ++i) {
+				const Mob *o = &mobs[i];
+				f32 dx = o->x - m->x, dz = o->z - m->z;
+				if (!o->active || o->dying || o->kind != MOB_VILLAGER || dx * dx + dz * dz >= best) continue;
+				best = dx * dx + dz * dz;
+				mob_set_prey(m, o);
+			}
+			prey = mob_prey_of(m);
+		}
+		if (prey) {
+			mob_path_near(m, prey->x, prey->y, prey->z);
+			m->follow = MOB_GOAL_PREY;
+			m->state = MOB_CHASE;
+			return;
+		}
+	}
+	if (after_player) {
 		if (m->state == MOB_IDLE) m->turn_before_walk = 1;
 		m->state = MOB_CHASE;
 		gx = floor_to_int(px);
@@ -1451,6 +1496,7 @@ static f32 mob_panic_scale(int kind)
 	}
 }
 
+static int mob_fx_level(const Mob *m, int fx, f32 left);
 static void mob_steer(Mob *m, const MobDef *d, f32 ticks, f32 px, f32 pz)
 {
 	f32 tx = 0.0f, tz = 0.0f, dx, dz, diff, turn, remaining, speed;
@@ -1507,7 +1553,7 @@ static void mob_steer(Mob *m, const MobDef *d, f32 ticks, f32 px, f32 pz)
 	}
 	m->turn_before_walk = 0;
 	m->pace = ease_toward(m->pace, 1.0f, ticks);
-	speed = d->speed * ticks * m->pace * (m->state != MOB_FLEE ? mob_follow_scale(m) : m->kind == MOB_OCELOT ? (m->follow == MOB_GOAL_BOLT ? 1.77f : 0.64f) : mob_panic_scale(m->kind)) * (m->kind == MOB_ZOMBIE && mobs_is_baby(m) ? 2.25f : 1.0f) * (m->in_water ? 0.5f : 1.0f) * (m->anger > 0.0f && m->kind != MOB_WOLF ? 2.0f : 1.0f) * (m->kind == MOB_IRON_GOLEM && m->has_target ? MOB_GOLEM_CHASE_BOOST : 1.0f);
+	speed = d->speed * ticks * m->pace * (m->state != MOB_FLEE ? mob_follow_scale(m) : m->kind == MOB_OCELOT ? (m->follow == MOB_GOAL_BOLT ? 1.77f : 0.64f) : mob_panic_scale(m->kind)) * (m->kind == MOB_ZOMBIE && mobs_is_baby(m) ? 2.25f : 1.0f) * (m->in_water ? 0.5f : 1.0f) * (m->anger > 0.0f && m->kind != MOB_WOLF ? (m->kind == MOB_ENDERMAN ? 3.33f : 2.0f) : 1.0f) * (m->kind == MOB_IRON_GOLEM && m->has_target ? MOB_GOLEM_CHASE_BOOST : 1.0f) * (m->drink ? 0.0f : 1.0f + 0.2f * (f32)(m->effect == 1 ? 1 : mob_fx_level(m, FX_SPEED, m->swift_time))) * (1.0f - 0.15f * (f32)mob_fx_level(m, FX_SLOWNESS, m->slow_time)); /* a drinking witch stands */
 	if (mob_step(m, sinf(m->yaw) * speed, cosf(m->yaw) * speed)) {
 		m->moving = 1;
 		m->move_speed = speed / ticks;
@@ -1553,6 +1599,11 @@ static void mob_fall(Mob *m, f32 ticks)
 			m->y = top;
 			m->vy = 0.0f;
 			m->on_ground = 1;
+			if (!was_ground && !m->in_water && m->kind == MOB_CREEPER && m->fall_peak > top) {
+				/* EntityCreeper.fall: a drop burns some of the fuse, never to the last five ticks */
+				m->fuse += floorf((m->fall_peak - top) * 1.5f);
+				if (m->fuse > MOB_FUSE_TICKS - 5.0f) m->fuse = MOB_FUSE_TICKS - 5.0f;
+			}
 			if (!was_ground && !m->in_water && !m->dying && m->kind == MOB_HORSE && m->fall_peak - top > 1.0f) {
 				/* EntityHorse.fall: half the drop, less three, hurts the horse and its rider */
 				f32 cost = ceilf((m->fall_peak - top) * 0.5f - 3.0f);
@@ -1582,12 +1633,11 @@ static void mob_fall(Mob *m, f32 ticks)
 }
 
 /* Creeper blast: the shared explosion, radius twice the power, which breaks blocks and hurts everything near, as EntityCreeper.func_146077_cc. */
-static void mob_explode(Mob *m, f32 dist_sq)
+static void mob_explode(Mob *m)
 {
 	f32 x = m->x, y = m->y, z = m->z;
-	(void)dist_sq;
 	m->active = 0;
-	explosion_by_mob(x, y, z, MOB_CREEPER_POWER);
+	explosion_by_mob(x, y, z, m->variant ? MOB_CREEPER_POWER * 2.0f : MOB_CREEPER_POWER); /* a charged one blows twice as hard */
 }
 
 /* A mob hits the player: difficulty scaling, then the hit itself and, when it lands, the shove away from the mob. */
@@ -1595,9 +1645,21 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 
 static void mob_hit_player(const Mob *m, f32 amount)
 {
+	const ItemStack *blade = m->wield && m->found[4].item == m->wield ? &m->found[4] : NULL;
+	int sharp = blade ? ench_level(blade, EN_SHARPNESS) : 0, knock = blade ? ench_level(blade, EN_KNOCKBACK) : 0, fire = blade ? ench_level(blade, EN_FIRE_ASPECT) : 0;
+	amount += 1.25f * (f32)sharp;
+	/* 1.7.10's potions: Weakness takes half a point a level off, then Strength adds 130 per cent a level */
+	amount = fmaxf(0.0f, amount - 0.5f * (f32)mob_fx_level(m, FX_WEAKNESS, m->weak_time));
+	amount *= 1.0f + 1.3f * (f32)(m->effect == 2 ? 1 : mob_fx_level(m, FX_STRENGTH, m->strength_time));
 	stat_attacked_by(m->kind);
 	if (hurt_player(difficulty_scaled_damage(amount))) {
 		int i, thorns = armor_ench(EN_THORNS);
+		if (knock) player_push((player_x - m->x) * 0.5f * (f32)knock / fmaxf(sqrtf((player_x - m->x) * (player_x - m->x) + (player_z - m->z) * (player_z - m->z)), 0.001f), 0.1f, (player_z - m->z) * 0.5f * (f32)knock / fmaxf(sqrtf((player_x - m->x) * (player_x - m->x) + (player_z - m->z) * (player_z - m->z)), 0.001f));
+		if (fire) player_burn_ticks = fmaxf(player_burn_ticks, 80.0f * (f32)fire);
+		/* EntityCaveSpider, EntitySkeleton and EntityZombie.attackEntityAsMob: what else the blow carries */
+		if (m->kind == MOB_CAVE_SPIDER && world_settings.difficulty >= DIFFICULTY_NORMAL) effect_add(FX_POISON, world_settings.difficulty == DIFFICULTY_HARD ? 300 : 140, 0);
+		if (m->kind == MOB_SKELETON && m->variant == 1) effect_add(FX_WITHER, 200, 0);
+		if (m->kind == MOB_ZOMBIE && m->burn > 0.0f && mob_rand() < (f32)world_settings.difficulty * 0.3f) player_burn_ticks = fmaxf(player_burn_ticks, 40.0f * (f32)world_settings.difficulty);
 		player_knockback(m->x, m->z);
 		mobs_pets_attack(m);
 		/* EnchantmentThorns: 15 in 100 a level to hurt the attacker for 1 to 4, at a price in durability */
@@ -1647,12 +1709,50 @@ static void mob_ranged(Mob *m, f32 ticks, f32 dist_sq)
 		m->shoot_timer = -1.0f;
 		return;
 	}
-	arrow_shoot_mob((int)(m - mobs), m->x, m->y, m->z, SKELETON_EYE_HEIGHT, player_x, player_y - PLAYER_EYE_HEIGHT, player_z, PLAYER_HEIGHT, clamp_f(share, 0.1f, 1.0f));
+	{
+		/* EntitySkeleton.attackEntityWithRangedAttack: the bow's Power, Punch and Flame go with the arrow; a wither skeleton's arrows burn */
+		Arrow *a = arrow_shoot_mob((int)(m - mobs), m->x, m->y, m->z, SKELETON_EYE_HEIGHT, player_x, player_y - PLAYER_EYE_HEIGHT, player_z, PLAYER_HEIGHT, clamp_f(share, 0.1f, 1.0f));
+		int power = ench_level(&m->found[4], EN_POWER);
+		if (power) a->damage += (f32)power * 0.5f + 0.5f;
+		a->punch = (u8)ench_level(&m->found[4], EN_PUNCH);
+		a->flame = (u8)(ench_level(&m->found[4], EN_FLAME) || m->variant == 1);
+	}
 	m->shoot_timer = floorf(share * 40.0f + 20.0f);
 }
 
 static void mob_hurt(Mob *m, f32 amount);
 static void mob_finish_death(Mob *m);
+static void mob_habits(Mob *m, f32 ticks, f32 dist_sq);
+static int is_monster_egg(int block);
+static int mob_pick_cell(const Mob *m, int *gx, int *gy, int *gz);
+static void mob_path_to(Mob *m, int gx, int gy, int gz);
+static int mob_box_solid(f32 x, f32 y, f32 z, f32 hw, f32 h);
+static void mob_hit_player(const Mob *m, f32 amount);
+static void mob_wither_tick(Mob *m, f32 ticks, int hostile_on);
+static void mob_dragon_tick(Mob *m, f32 ticks, int hostile_on);
+static f32 boss_damage(Mob *m, f32 amount, int by_player, int knock);
+static int boss_ray_hit(const Mob *m, const f32 o[3], const f32 dir[3], f32 margin, f32 limit, f32 *t_out);
+static void dragon_death(Mob *m, f32 ticks);
+static int boss_blasting;
+static void mob_equip(Mob *m);
+static void mob_ride_along(Mob *m);
+static int mob_wears_gear(int kind);
+static f32 mob_armour_scale(const Mob *m);
+static void mob_call_help(Mob *m);
+static void mob_drop_worn(const Mob *m, int item, const ItemStack *kept, int found);
+/* What a pack shares, IEntityLivingData: set by the first of it, -1 while nothing is */
+static int pack_zombie = -1, pack_effect = -1;
+static int in_pack, restoring; /* the spawner is filling a pack; a saved mob is coming back, which brings no new company */
+/* ItemArmor by material and slot, as gear[] counts them */
+static const u16 gear_items[5][4] = {
+	{ ITEM_LEATHER_HELMET, ITEM_LEATHER_CHESTPLATE, ITEM_LEATHER_LEGGINGS, ITEM_LEATHER_BOOTS },
+	{ ITEM_CHAINMAIL_HELMET, ITEM_CHAINMAIL_CHESTPLATE, ITEM_CHAINMAIL_LEGGINGS, ITEM_CHAINMAIL_BOOTS },
+	{ ITEM_IRON_HELMET, ITEM_IRON_CHESTPLATE, ITEM_IRON_LEGGINGS, ITEM_IRON_BOOTS },
+	{ ITEM_GOLD_HELMET, ITEM_GOLD_CHESTPLATE, ITEM_GOLD_LEGGINGS, ITEM_GOLD_BOOTS },
+	{ ITEM_DIAMOND_HELMET, ITEM_DIAMOND_CHESTPLATE, ITEM_DIAMOND_LEGGINGS, ITEM_DIAMOND_BOOTS }
+};
+static void mob_enderman_teleport(Mob *m);
+static void mob_enderman_jump(Mob *m, f32 x, f32 y, f32 z);
 static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z);
 
 /* Zombies and skeletons catch fire in open daylight, as EntityZombie.onLivingUpdate: a share of ticks ignites them for eight seconds and fire costs a heart a second. */
@@ -1665,6 +1765,7 @@ static int mob_fire_proof(const Mob *m)
 /* Fire for every mob: lava sets it alight and hurts it four points every half second (Entity.setOnFireFromLava), a burning mob loses a point a second, water puts it out, and zombies and skeletons catch fire in daylight. */
 static void mob_sun_burn(Mob *m, f32 ticks)
 {
+	if (m->fireproof_time > 0.0f) { m->burn = 0.0f; return; }
 	if (m->kind == MOB_SQUID || m->kind == MOB_ENDER_CRYSTAL || m->kind == MOB_ENDER_DRAGON || mob_fire_proof(m)) {
 		m->burn = 0.0f;
 		return;
@@ -1699,7 +1800,23 @@ static void mob_sun_burn(Mob *m, f32 ticks)
 	if (m->kind != MOB_ZOMBIE && m->kind != MOB_SKELETON) return;
 	if (frame_daylight_color.r < 200) return;
 	if (light_level_at(LIGHT_SKY, floor_to_int(m->x), floor_to_int(m->y + 1.0f), floor_to_int(m->z)) < 15) return;
-	if (mob_rand() * 30.0f < 1.2f * ticks) m->burn = MOB_BURN_TICKS;
+	if (m->kind == MOB_ZOMBIE && mobs_is_baby(m)) return;
+	if (mob_rand() * 30.0f >= 1.2f * ticks) return;
+	if (m->gear[0] || m->found[0].item == BLOCK_PUMPKIN || m->found[0].item == BLOCK_JACK_O_LANTERN) {
+		/* what is on its head wears away instead of it catching fire */
+		int uses = m->gear[0] ? item_def(gear_items[m->gear[0] - 1][0])->durability : 0;
+		if (uses) {
+			int used = item_used(&m->found[0]) + mob_rand_int(2);
+			if (used >= uses) {
+				m->gear[0] = 0;
+				m->gear_found &= (u8)~1u;
+				memset(&m->found[0], 0, sizeof m->found[0]);
+				sound_play_item_break();
+			} else item_set_used(&m->found[0], used);
+		}
+		return;
+	}
+	m->burn = MOB_BURN_TICKS;
 }
 
 
@@ -2037,7 +2154,15 @@ static void mob_golem_environment(Mob *m, f32 t)
 		return;
 	}
 	if (m->burn >= 10.0f) m->burn = 0.0f;
-	if (temperature < 0.8f && m->on_ground && block_at(x, y, z) == BLOCK_AIR && solid_at(x, y - 1, z) && block_at(x, y - 1, z) != BLOCK_SNOW_LAYER) set_block(x, y, z, BLOCK_SNOW_LAYER);
+	/* EntitySnowman.onLivingUpdate: a layer under each of the four corners a quarter block out */
+	if (temperature < 0.8f) {
+		int i;
+		for (i = 0; i < 4; ++i) {
+			x = floor_to_int(m->x + (f32)(i % 2 * 2 - 1) * 0.25f);
+			z = floor_to_int(m->z + (f32)(i / 2 % 2 * 2 - 1) * 0.25f);
+			if (block_at(x, y, z) == BLOCK_AIR && solid_at(x, y - 1, z) && block_at(x, y - 1, z) != BLOCK_SNOW_LAYER) set_block(x, y, z, BLOCK_SNOW_LAYER);
+		}
+	}
 }
 
 int mobs_try_build_golem(int x, int y, int z)
@@ -2069,12 +2194,12 @@ int mobs_try_build_golem(int x, int y, int z)
 	return 0;
 }
 
-/* Melee for zombies and spiders, arrows for skeletons. Creepers burn a fuse and then explode. */
 /* EntityAILeapAtTarget: from two to four blocks off, now and then. */
 static void mob_leap(Mob *m, f32 tx, f32 tz, f32 dist_sq, f32 ticks)
 {
 	f32 dx = tx - m->x, dz = tz - m->z, len = sqrtf(dx * dx + dz * dz);
-	if (!m->on_ground || dist_sq < 4.0f || dist_sq > 16.0f || len < 0.01f || mob_rand() * 15.0f >= ticks) return;
+	int spider = m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER; /* EntitySpider pounces from two to six blocks, one tick in ten */
+	if (!m->on_ground || dist_sq < 4.0f || dist_sq > (spider ? 36.0f : 16.0f) || len < 0.01f || mob_rand() * (spider ? 10.0f : 15.0f) >= ticks) return;
 	m->kvx += dx / len * 0.4f;
 	m->kvz += dz / len * 0.4f;
 	m->vy = 0.4f;
@@ -2091,18 +2216,49 @@ static void mob_pet_fight(Mob *m, f32 ticks)
 	dz = o->z - m->z;
 	d2 = dx * dx + dz * dz;
 	reach = 1.2f + mob_half_width(o);
-	mob_leap(m, o->x, o->z, d2, ticks);
+	if (m->kind != MOB_ZOMBIE) mob_leap(m, o->x, o->z, d2, ticks);
 	if (d2 <= reach * reach && fabsf(dy) < 2.0f && m->attack_cd <= 0.0f) {
 		f32 damage = m->kind == MOB_OCELOT ? 3.0f : (m->tame ? 4.0f : 2.0f);
 		if (o->kind == MOB_WOLF) damage = (damage + 1.0f) * 0.5f; /* a wolf shrugs off half of what is not a player */
 		if (m->tame) o->by_player = 1; /* a pet's kill drops experience */
+		if (m->kind == MOB_ZOMBIE) damage = 3.0f + (m->wield ? (f32)item_def(m->wield)->attack : 0.0f);
 		mob_hurt_from(o, damage, m->x, m->z, 1, 0);
 		m->attack_cd = MOB_ATTACK_TICKS;
+		/* EntityZombie.onKillEntity: a villager it kills rises as one of them, always on hard and half the time on normal */
+		if (m->kind == MOB_ZOMBIE && o->kind == MOB_VILLAGER && o->dying && (world_settings.difficulty == DIFFICULTY_HARD || (world_settings.difficulty == DIFFICULTY_NORMAL && mob_rand_int(2)))) {
+			f32 ox = o->x, oy = o->y, oz = o->z, grow = o->grow_age;
+			Mob *risen;
+			o->active = 0;
+			risen = mob_spawn(MOB_ZOMBIE, ox, oy, oz);
+			if (risen) {
+				risen->variant = 1;
+				risen->grow_age = grow < 0.0f ? MOB_BABY_FOREVER : 0.0f;
+			}
+			m->prey = 0;
+		}
 	}
 }
 
+/* EntityAICreeperSwell and EntityCreeper.onUpdate: within three blocks of its target the creeper stops and swells. It keeps on until the target is seven blocks off or out of sight, then the fuse burns back down. Touching does nothing: only the fuse sets it off. */
+static void mob_creeper_fuse(Mob *m, f32 ticks, f32 dist_sq, int hostile_on)
+{
+	int target = m->state == MOB_CHASE && (hostile_on || m->anger > 0.0f), burning;
+	if (m->swell > 0 || (target && dist_sq < MOB_FUSE_START * MOB_FUSE_START))
+		m->swell = target && dist_sq <= MOB_FUSE_ABORT * MOB_FUSE_ABORT && mob_line_clear(m->x, m->y + 1.45f, m->z, player_x, player_y, player_z) ? 1 : -1;
+	burning = m->swell > 0 || m->ignited;
+	if (burning && m->fuse <= 0.0f) sound_play_primed_at(m->x, m->y, m->z);
+	m->fuse += burning ? ticks : -ticks;
+	if (m->fuse < 0.0f) m->fuse = 0.0f;
+	if (m->fuse >= MOB_FUSE_TICKS) mob_explode(m);
+}
+
+/* Melee for zombies and spiders, arrows for skeletons, the fuse for creepers. */
 static void mob_combat(Mob *m, const MobDef *d, f32 ticks, f32 dist_sq, int hostile_on)
 {
+	if (m->kind == MOB_CREEPER) {
+		mob_creeper_fuse(m, ticks, dist_sq, hostile_on);
+		return;
+	}
 	if (m->kind == MOB_SNOW_GOLEM) {
 		mob_golem_combat(m, ticks);
 		return;
@@ -2117,7 +2273,14 @@ static void mob_combat(Mob *m, const MobDef *d, f32 ticks, f32 dist_sq, int host
 	}
 	if (m->anger > 0.0f) m->anger -= ticks;
 	if (!(d->hostile && hostile_on) && m->anger <= 0.0f) return;
-	if (m->kind == MOB_WOLF && m->state == MOB_CHASE) mob_leap(m, player_x, player_z, dist_sq, ticks);
+	if (m->state == MOB_CHASE && mob_bright_spider(m) && mob_rand() * 100.0f < ticks) {
+		/* EntitySpider.attackEntity: in the light it loses interest, one tick in a hundred */
+		m->state = MOB_IDLE;
+		m->timer = mob_idle_ticks();
+		mob_halt(m);
+		return;
+	}
+	if ((m->kind == MOB_WOLF || m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) && m->state == MOB_CHASE) mob_leap(m, player_x, player_z, dist_sq, ticks);
 	if (m->kind == MOB_BLAZE) {
 		mob_blaze_attack(m, ticks, player_x, player_y, player_z, dist_sq);
 		return;
@@ -2130,26 +2293,16 @@ static void mob_combat(Mob *m, const MobDef *d, f32 ticks, f32 dist_sq, int host
 		mob_witch_throw(m, ticks, dist_sq);
 		return;
 	}
-	if (m->kind == MOB_CREEPER) {
-		if (m->state == MOB_CHASE && dist_sq < MOB_FUSE_START * MOB_FUSE_START) {
-			m->fuse += ticks;
-		} else if (m->fuse > 0.0f && (m->state != MOB_CHASE || dist_sq > MOB_FUSE_ABORT * MOB_FUSE_ABORT)) {
-			m->fuse -= ticks;
-			if (m->fuse < 0.0f) m->fuse = 0.0f;
-		}
-		if (m->fuse >= MOB_FUSE_TICKS) mob_explode(m, dist_sq);
-		return;
-	}
 	if (m->kind == MOB_SKELETON && m->variant == 1) {
-		/* The wither skeleton fights with a stone sword: four damage at arm's length. */
+		/* The wither skeleton: four damage of its own and the stone sword's. */
 		if (m->state == MOB_CHASE && m->attack_cd <= 0.0f && dist_sq <= 2.4f * 2.4f) {
-			mob_hit_player(m, 4.0f);
+			mob_hit_player(m, 4.0f + (m->wield ? (f32)item_def(m->wield)->attack : 0.0f));
 			m->attack_cd = MOB_ATTACK_TICKS;
 		}
 		return;
 	}
 	if (m->state == MOB_CHASE && m->attack_cd <= 0.0f && dist_sq <= d->reach * d->reach) {
-		mob_hit_player(m, d->attack);
+		mob_hit_player(m, d->attack + (m->wield && (m->kind == MOB_ZOMBIE || m->kind == MOB_PIGZOMBIE) ? (f32)item_def(m->wield)->attack : 0.0f));
 		m->attack_cd = MOB_ATTACK_TICKS;
 	}
 }
@@ -2159,7 +2312,7 @@ static void mob_witch_throw(Mob *m, f32 ticks, f32 dist_sq)
 {
 	const f32 range = 10.0f;
 	int sees = mob_line_clear(m->x, m->y + SKELETON_EYE_HEIGHT, m->z, player_x, player_y, player_z);
-	if (m->state != MOB_CHASE) {
+	if (m->state != MOB_CHASE || m->drink) {
 		m->see_time = 0.0f;
 		m->shoot_timer = -1.0f;
 		m->ranged_hold = 0;
@@ -2179,7 +2332,12 @@ static void mob_witch_throw(Mob *m, f32 ticks, f32 dist_sq)
 	}
 	{
 		f32 sy = m->y + 1.52f, dx = player_x - m->x, dz = player_z - m->z, dy = player_y - 1.1f - sy, flat = sqrtf(dx * dx + dz * dz);
-		projectile_potion((int)(m - mobs), m->x, sy, m->z, dx, dy + flat * 0.2f, dz);
+		/* EntityWitch.attackEntityWithRangedAttack: slow a far target, poison a healthy one, sometimes weaken a near one, else harm */
+		int potion = POT_HARM;
+		if (flat >= 8.0f && effect_amp(FX_SLOWNESS) < 0) potion = POT_SLOW;
+		else if (health >= 8.0f && effect_amp(FX_POISON) < 0) potion = POT_POISON;
+		else if (flat <= 3.0f && effect_amp(FX_WEAKNESS) < 0 && mob_rand() < 0.25f) potion = POT_WEAK;
+		projectile_potion((int)(m - mobs), potion, m->x, sy, m->z, dx, dy + flat * 0.2f, dz);
 		mob_say(m, SOUND_MOB_ATTACK);
 	}
 	m->shoot_timer = 60.0f;
@@ -2187,7 +2345,9 @@ static void mob_witch_throw(Mob *m, f32 ticks, f32 dist_sq)
 
 static void mob_look(Mob *m, const MobDef *d, f32 ticks, f32 py, f32 dx, f32 dz, f32 dist_sq);
 
-/* Mobs without an AI in this port: the giant stands (it has no tasks in 1.7.10), the wither, dragon and crystal hang where they were put. */
+#include "boss.inc"
+
+/* What has no AI: the giant stands (it has no tasks in 1.7.10) and a crystal hangs where it was put. */
 static void mob_static_tick(Mob *m, const MobDef *d, f32 ticks, f32 py, f32 dx, f32 dz, f32 dist_sq)
 {
 	if (m->kind == MOB_ENDER_CRYSTAL) return;
@@ -2263,6 +2423,7 @@ static void mob_look(Mob *m, const MobDef *d, f32 ticks, f32 py, f32 dx, f32 dz,
 /* EntityLiving.canDespawn: animals, villagers and golems stay; everything else may go. */
 static int mob_can_despawn(const Mob *m)
 {
+	if (m->gear_found || m->cure_time > 0.0f) return 0;
 	switch (m->kind) {
 	/* a wild wolf or ocelot goes after two minutes, as canDespawn has it */
 	case MOB_WOLF: case MOB_OCELOT:
@@ -2309,6 +2470,9 @@ static void record_mob(const Mob *m, MobRecord *r)
 	r->horse_type = m->horse_type; r->pack = m->pack; r->name = m->name;
 	r->post[0] = m->post[0]; r->post[1] = m->post[1]; r->post[2] = m->post[2];
 	r->max_health = m->max_health; r->run_speed = m->run_speed; r->jump_strength = m->jump_strength;
+	memcpy(r->gear, m->gear, sizeof r->gear);
+	r->gear_found = m->gear_found; r->loots = m->loots; r->wield = m->wield; r->cure_time = m->cure_time;
+	memcpy(r->found, m->found, sizeof r->found);
 }
 
 static void stash_record(const MobRecord *r)
@@ -2539,9 +2703,16 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		m->active = 0; /* peaceful difficulty clears the hostiles */
 		return;
 	}
+	if (m->effect == 3 && !m->dying && floorf((m->age + ticks) / 50.0f) != floorf(m->age / 50.0f)) m->health = fminf(mob_defs[m->kind].health, m->health + 1.0f);
 	m->age += ticks;
 	if (m->invuln > 0.0f) m->invuln -= ticks;
 	if (m->hurt_time > 0.0f) m->hurt_time -= ticks;
+	if (m->kind == MOB_ENDER_DRAGON) {
+		/* it flies through fire, water and walls alike, and never goes away of itself */
+		if (m->dying) dragon_death(m, ticks);
+		else mob_dragon_tick(m, ticks, hostile_on);
+		return;
+	}
 	if (mob_breedable(m->kind) && !m->dying) {
 		/* EntityAgeable: a baby counts up to adulthood, a parent counts its rest down. */
 		if (m->grow_age < 0.0f) {
@@ -2677,7 +2848,8 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		mob_ghast_tick(m, ticks, px, py, pz, dist_sq, hostile_on);
 		return;
 	}
-	if (m->kind == MOB_GIANT || m->kind == MOB_WITHER || m->kind == MOB_ENDER_DRAGON || m->kind == MOB_ENDER_CRYSTAL) {
+	if (m->kind == MOB_WITHER) { mob_wither_tick(m, ticks, hostile_on); return; }
+	if (m->kind == MOB_GIANT || m->kind == MOB_ENDER_CRYSTAL) {
 		mob_static_tick(m, d, ticks, py, dx, dz, dist_sq);
 		return;
 	}
@@ -2703,7 +2875,9 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 		else if (ridden && m->kind == MOB_PIG && hand_item() == ITEM_CARROT_ON_A_STICK && m->state != MOB_FLEE) mob_ride(m, ticks);
 		else {
 			if (ridden) ride_reset();
-			if (!(m->kind == MOB_HORSE && m->graze_time > 0.0f)) mob_steer(m, d, ticks, px, pz);
+			/* a swelling creeper stands where it is */
+			if (m->kind == MOB_CREEPER && m->swell > 0) m->pace = 0.0f;
+			else if (!(m->kind == MOB_HORSE && m->graze_time > 0.0f)) mob_steer(m, d, ticks, px, pz);
 		}
 	}
 	if (m->kind == MOB_BLAZE) mob_blaze_float(m, ticks, py);
@@ -2731,8 +2905,11 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	else mob_look(m, d, ticks, py, dx, dz, dist_sq);
 	mob_combat(m, d, ticks, dist_sq, hostile_on);
 	mob_sun_burn(m, ticks);
+	if (m->dying) return;
+	mob_habits(m, ticks, dist_sq);
+	if (m->dying || !m->active) return;
 	if (m->active && !m->dying && (mob_touches_cactus(m) || mob_head_in_block(m))) mob_hurt(m, 1.0f);
-	if (m->kind == MOB_CHICKEN && !m->dying && !mobs_is_baby(m)) {
+	if (m->kind == MOB_CHICKEN && !m->dying && !mobs_is_baby(m) && !m->glue) { /* a jockey's mount lays nothing */
 		/* EntityChicken.onLivingUpdate: an egg every 6000 to 12000 ticks */
 		if (m->egg_time <= 0.0f) m->egg_time = 6000.0f + (f32)mob_rand_int(6000);
 		m->egg_time -= ticks;
@@ -2795,6 +2972,7 @@ static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z)
 	m->size = 1;
 	if (kind == MOB_VILLAGER) m->variant = (u8)(mob_rand() * 5.0f);
 	if ((kind == MOB_ZOMBIE || kind == MOB_PIGZOMBIE) && mob_rand() < 0.05f) m->grow_age = MOB_BABY_FOREVER; /* EntityZombie: one in twenty is a baby */
+	mob_equip(m);
 	if (kind == MOB_SHEEP) {
 		/* EntitySheep.getRandomFleeceColor */
 		int roll = mob_rand_int(100);
@@ -2807,6 +2985,7 @@ static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z)
 	}
 	if (kind == MOB_SLIME || kind == MOB_MAGMA_CUBE) m->size = (u8)(1 << (int)(mob_rand() * 3.0f));
 	m->health = mob_defs[kind].health * (f32)m->size * (f32)m->size;
+	if ((kind == MOB_ZOMBIE || kind == MOB_PIGZOMBIE) && m->max_health > 0.0f) m->health = m->max_health; /* a leader */
 	if (kind == MOB_HORSE) {
 		m->health = m->max_health = horse_health_roll();
 		m->jump_strength = horse_jump_roll();
@@ -2879,7 +3058,7 @@ void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z)
 {
 	if (kind == MOBS_EGG_WITHER_SKELETON) {
 		Mob *m = mob_spawn(MOB_SKELETON, x, y, z);
-		if (m) m->variant = 1;
+		if (m) { m->variant = 1; m->wield = ITEM_STONE_SWORD; }
 		return;
 	}
 	if (kind == MOBS_EGG_SKELETON_HORSE || kind == MOBS_EGG_ZOMBIE_HORSE) {
@@ -2947,7 +3126,9 @@ static void stash_restore(f32 px, f32 pz)
 		if (!find_loaded_chunk(chunk_coordinate(floor_to_int(r->x)), chunk_coordinate(floor_to_int(r->z)))) continue;
 		while (slot < MOB_MAX && mobs[slot].active) ++slot;
 		if (slot >= MOB_MAX) return;
+		restoring = 1;
 		m = mob_spawn(r->kind, r->x, r->y, r->z);
+		restoring = 0;
 		if (!m) return;
 		m->yaw = m->body_yaw = r->yaw;
 		m->health = r->health;
@@ -2965,6 +3146,16 @@ static void stash_restore(f32 px, f32 pz)
 		m->temper = r->temper;
 		m->horse_type = r->horse_type;
 		m->pack = r->pack <= PACK_MAX ? r->pack : 0;
+		/* what the undead wore and held; older records have none, and keep what the spawn gave */
+		if (mob_wears_gear(m->kind)) {
+			memcpy(m->gear, r->gear, sizeof m->gear);
+			for (slot = 0; slot < 4; ++slot)
+				if (m->gear[slot] > 5) m->gear[slot] = 0;
+			slot = (int)(m - mobs);
+			m->gear_found = r->gear_found; m->loots = r->loots; m->wield = r->wield; m->cure_time = r->cure_time;
+			memcpy(m->found, r->found, sizeof m->found);
+			if (r->max_health > 0.0f) m->max_health = r->max_health; /* a leader stays one */
+		}
 		m->name = r->name;
 		m->leash = r->leash <= LEASH_POST ? r->leash : 0;
 		m->post[0] = r->post[0];
@@ -3012,6 +3203,50 @@ int mob_spawn_light(int x, int y, int z)
 }
 
 static int mob_spawned_flag; /* set when an attempt placed a mob, so the caller can stop retrying */
+static f32 land_share = -1.0f; /* how much of the ground around the player is not open water, -1 before the first look */
+
+/* The mob caps count the whole loaded land in vanilla. Here they shrink with it, so an island or a shore is not packed with what a continent would hold. */
+static void mob_measure_land(f32 px, f32 pz)
+{
+	int i, dry = 0;
+	for (i = 0; i < 8; ++i) {
+		f32 angle = mob_rand() * MOB_TWO_PI, dist = sqrtf(mob_rand()) * MOB_ACTIVE_RANGE;
+		if (!mob_water_at(floor_to_int(px + cosf(angle) * dist), SEA_LEVEL - 1, floor_to_int(pz + sinf(angle) * dist))) ++dry;
+	}
+	if (land_share < 0.0f) land_share = (f32)dry / 8.0f;
+	else land_share += ((f32)dry / 8.0f - land_share) * 0.25f;
+}
+
+static int mob_cap(int full)
+{
+	int cap = (int)((f32)full * land_share + 0.5f);
+	return cap < 2 ? 2 : cap;
+}
+
+/* Vanilla keeps 24 blocks from the player and from the world spawn. It does not mind being watched; here nothing appears where the player can see it. */
+static int mob_spawn_allowed(f32 x, f32 y, f32 z)
+{
+	f32 dx = x - player_x, dy = y - (player_y - PLAYER_EYE_HEIGHT), dz = z - player_z;
+	f32 sx = x - spawn_x, sz = z - spawn_z, ahead, len, cp = cosf(pitch);
+	if (dx * dx + dy * dy + dz * dz < MOB_SPAWN_NEAR * MOB_SPAWN_NEAR) return 0;
+	if (y > (f32)SEA_LEVEL - 4.0f && sx * sx + sz * sz < MOB_SPAWN_NEAR * MOB_SPAWN_NEAR) return 0;
+	dy = y + 1.0f - player_y;
+	len = sqrtf(dx * dx + dy * dy + dz * dz);
+	ahead = (dx * sinf(yaw) * cp + dy * sinf(pitch) + dz * cosf(yaw) * cp) * (view_mode == VIEW_FRONT ? -1.0f : 1.0f);
+	/* within sixty degrees of the look, a little past the screen's corners, and nothing in the way */
+	return ahead < len * 0.5f || !mob_line_clear(player_x, player_y, player_z, x, y + 1.0f, z);
+}
+
+/* Mobs of the same group already round a spot: a pack goes no further than the four to a chunk of vanilla. */
+static int mob_crowd(f32 x, f32 y, f32 z, int hostile)
+{
+	int i, count = 0;
+	for (i = 0; i < MOB_MAX; ++i) {
+		const Mob *o = &mobs[i];
+		if (o->active && o->kind != MOB_SQUID && o->kind != MOB_BAT && !mob_is_monster(o->kind) == !hostile && fabsf(o->x - x) < 12.0f && fabsf(o->y - y) < 8.0f && fabsf(o->z - z) < 12.0f) ++count;
+	}
+	return count;
+}
 
 /* One spawn try 24 to 36 blocks from the player, then a pack of up to four around it, as the vanilla SpawnerAnimals groups. Passive mobs need grass in daylight, hostiles need darkness. */
 static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
@@ -3024,13 +3259,14 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 	WorldChunk *chunk;
 	int lit;
 	int passive_kind = 0, hostile_kind = 0, bat_kind = 0;
+	int passive_cap = mob_cap(MOB_PASSIVE_CAP), hostile_cap = MOB_HOSTILE_CAP, crowd = 0, room = 4;
 	if (spectator_mode) return;
 	mob_count(&n);
 	angle = mob_rand() * MOB_TWO_PI;
 	dist = MOB_SPAWN_NEAR + mob_rand() * MOB_SPAWN_SPAN;
 	x = floor_to_int(px + cosf(angle) * dist);
 	z = floor_to_int(pz + sinf(angle) * dist);
-	if (n.squids < MOB_SQUID_CAP && mob_rand() < 0.25f) {
+	if (n.squids < MOB_SQUID_CAP && mob_rand() < 0.25f && mob_spawn_allowed(x + 0.5f, (f32)(SEA_LEVEL - 2), z + 0.5f)) {
 		int wy;
 		for (wy = 62; wy > 44; --wy) {
 			if (mob_water_at(x, wy, z) && !mob_water_at(x, wy + 1, z)) break;
@@ -3041,8 +3277,10 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 		}
 	}
 	if (!mob_surface(x, floor_to_int(py), z, &gy)) return;
+	if (!mob_spawn_allowed(x + 0.5f, (f32)gy, z + 0.5f)) return;
+	if (gy > SEA_LEVEL - 4) hostile_cap = mob_cap(MOB_HOSTILE_CAP); /* caves under the sea keep the full count */
 	lit = mob_spawn_light(x, gy, z);
-	if (lit >= MOB_LIGHT_DAY && n.passive < MOB_PASSIVE_CAP && (block_at(x, gy - 1, z) == BLOCK_GRASS || block_at(x, gy - 1, z) == BLOCK_MYCELIUM)) {
+	if (lit >= MOB_LIGHT_DAY && n.passive < passive_cap && (block_at(x, gy - 1, z) == BLOCK_GRASS || block_at(x, gy - 1, z) == BLOCK_MYCELIUM)) {
 		chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
 		if (!chunk) return;
 		biome = chunk->biome[x - chunk->chunk_x * CHUNK_SIZE][z - chunk->chunk_z * CHUNK_SIZE];
@@ -3059,7 +3297,7 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 		kind = MOB_BAT;
 		bat_kind = 1;
 		pack = 1;
-	} else if (hostile_on && lit < MOB_LIGHT_DARK && n.hostile < MOB_HOSTILE_CAP) {
+	} else if (hostile_on && lit < MOB_LIGHT_DARK && n.hostile < hostile_cap) {
 		kind = mob_pick_hostile();
 		if (kind == MOB_SLIME && !mob_slime_spawn_ok(x, gy, z)) return;
 		if (kind == MOB_ENDERMAN) pack = 1 + (int)(mob_rand() * 4.0f);
@@ -3070,7 +3308,14 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 	} else {
 		return;
 	}
+	if (!bat_kind) {
+		room = kind == MOB_HORSE ? 6 : 4;
+		crowd = mob_crowd(x + 0.5f, (f32)gy, z + 0.5f, hostile_kind);
+		if (crowd >= room) return;
+	}
 	coat = -1;
+	pack_zombie = pack_effect = -1;
+	in_pack = 1;
 	herd_type = mob_rand_int(10) == 0 ? HORSE_DONKEY : HORSE_HORSE;
 	for (i = 0; i < pack; ++i) {
 		int mx = x, mz = z, my = gy;
@@ -3081,8 +3326,9 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 			lit = mob_spawn_light(mx, my, mz);
 			if (passive_kind && (lit < MOB_LIGHT_DAY || block_at(mx, my - 1, mz) != block_at(x, gy - 1, z))) continue;
 			if ((hostile_kind || bat_kind) && lit >= MOB_LIGHT_DARK) continue;
+			if (!mob_spawn_allowed(mx + 0.5f, (f32)my, mz + 0.5f)) continue;
 		}
-		if ((passive_kind && n.passive + spawned >= MOB_PASSIVE_CAP) || (hostile_kind && n.hostile + spawned >= MOB_HOSTILE_CAP)) break;
+		if (crowd + spawned >= room || (passive_kind && n.passive + spawned >= passive_cap) || (hostile_kind && n.hostile + spawned >= hostile_cap)) break;
 		{
 			Mob *made = mob_spawn(kind, mx + 0.5f, (f32)my, mz + 0.5f);
 			if (made) {
@@ -3107,15 +3353,20 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 			}
 		}
 	}
+	in_pack = 0;
 }
+
+
 
 void mobs_reset(void)
 {
+	boss_bar.time = 0.0f;
 	memset(mobs, 0, sizeof(mobs));
 	memset(packs, 0, sizeof packs);
 	memset(pack_used, 0, sizeof pack_used);
 	stash_count = 0;
 	stash_timer = 0.0f;
+	land_share = -1.0f;
 	ridden_mob = -1;
 	ride_reset();
 	mob_seed = world_seed ^ 0x9e3779b9u;
@@ -3125,6 +3376,7 @@ void mobs_reset(void)
 
 void mobs_update(f32 ticks)
 {
+	if (boss_bar.time > 0.0f) boss_bar.time -= ticks;
 	int i;
 	f32 px = player_x, py = player_y - PLAYER_EYE_HEIGHT, pz = player_z; /* py is the player's feet */
 	int hostile_on = survival_active && !survival_peaceful;
@@ -3139,13 +3391,16 @@ void mobs_update(f32 ticks)
 		spawn_timer = MOB_SPAWN_INTERVAL;
 		/* A random column 24 to 36 blocks away is usually solid rock when the player is underground, so a few columns are tried, each looking for a floor at a different height around the player. */
 		/* Hostiles spawn in creative worlds too, as in the real game; they just ignore a creative player (hostile_on below is what makes them hunt). */
-		int tries = py < 56.0f ? MOB_CAVE_SPAWN_TRIES : 1, k;
+		int tries = py < 56.0f ? MOB_CAVE_SPAWN_TRIES : 3, k; /* a spot in view is refused, so the open air gets a few tries too */
+		mob_measure_land(px, pz);
 		mob_spawned_flag = 0;
 		for (k = 0; k < tries && !mob_spawned_flag; ++k) mob_spawn_attempt(px, k ? py + (mob_rand() * 2.0f - 1.0f) * 16.0f : py, pz, !survival_peaceful);
 	}
 	for (i = 0; i < MOB_MAX; ++i) {
 		if (mobs[i].active) mob_tick(&mobs[i], ticks, px, py, pz, hostile_on);
 	}
+	for (i = 0; i < MOB_MAX; ++i)
+		if (mobs[i].active) mob_ride_along(&mobs[i]);
 	if (ridden_mob >= 0) {
 		const Mob *m = &mobs[ridden_mob];
 		if (!m->active) ridden_mob = -1;
@@ -3256,6 +3511,7 @@ static int mob_ray_hit(const Mob *m, const f32 o[3], const f32 dir[3], f32 limit
 	f32 lo[3], hi[3], t0 = 0.0f, t1 = limit;
 	int k;
 	f32 hw = mob_half_width(m);
+	if (m->kind == MOB_ENDER_DRAGON) return boss_ray_hit(m, o, dir, 0.0f, limit, t_out);
 	lo[0] = m->x - hw; hi[0] = m->x + hw;
 	lo[1] = m->y; hi[1] = m->y + mob_box_height(m);
 	lo[2] = m->z - hw; hi[2] = m->z + hw;
@@ -3281,6 +3537,8 @@ static int mob_ray_hit(const Mob *m, const f32 o[3], const f32 dir[3], f32 limit
 }
 
 /* Experience and items of a death, EntityLiving.onDeathUpdate and dropFewItems. Survival only. */
+/* What a mob of each material puts on, head first, in the order armor.tpl has them: leather, chain, iron, gold, diamond. */
+
 static void mob_drop(Mob *m, int item, int count)
 {
 	if (m->looting && item != ITEM_SADDLE) count += mob_rand_int(m->looting + 1);
@@ -3320,6 +3578,7 @@ static void mob_drops(Mob *m)
 		mob_drop(m, ITEM_FEATHER, mob_rand_int(3));
 		mob_drop(m, cooked ? ITEM_COOKED_CHICKEN : ITEM_RAW_CHICKEN, 1);
 		xp = 1 + mob_rand_int(3);
+		if (m->glue) xp = 10; /* a jockey's mount is worth more */
 		break;
 	case MOB_ZOMBIE:
 		mob_drop(m, ITEM_ROTTEN_FLESH, mob_rand_int(3));
@@ -3347,18 +3606,26 @@ static void mob_drops(Mob *m)
 		static const int reagents[8] = { ITEM_GLOWSTONE_DUST, ITEM_SUGAR, ITEM_REDSTONE, ITEM_SPIDER_EYE, ITEM_GLASS_BOTTLE, ITEM_GUNPOWDER, ITEM_STICK, ITEM_STICK };
 		int picks = 1 + mob_rand_int(3), k;
 		for (k = 0; k < picks; ++k) mob_drop(m, reagents[mob_rand_int(8)], mob_rand_int(3));
+		if (m->drink && m->by_player && mob_rand() < 0.085f + 0.01f * (f32)m->looting) {
+			ItemStack bottle;
+			memset(&bottle, 0, sizeof bottle);
+			bottle.item = ITEM_POTION;
+			bottle.count = 1;
+			bottle.wear = m->drink;
+			spawn_entity_flung(m->x, m->y + 0.6f, m->z, &bottle, 0.0f, 0.1f, 0.0f);
+		}
 		xp = 5;
 		break;
 	}
 	case MOB_GIANT: xp = 5; break;
 	case MOB_SQUID: mob_drop(m, ITEM_DYE_BLACK, 1 + mob_rand_int(3 + m->looting)); xp = 1 + mob_rand_int(3); break;
 	case MOB_WITHER: mob_drop(m, ITEM_NETHER_STAR, 1); xp = 50; break;
-	case MOB_ENDER_DRAGON: xp = 12000; break;
 	case MOB_CREEPER: mob_drop(m, ITEM_GUNPOWDER, mob_rand_int(3)); xp = 5; break;
 	case MOB_SPIDER:
 	case MOB_CAVE_SPIDER:
 		mob_drop(m, ITEM_STRING, mob_rand_int(3));
-		if (m->by_player && mob_rand_int(3) == 0) mob_drop(m, ITEM_SPIDER_EYE, 1);
+		/* one at most, however much Looting */
+		if (m->by_player && (mob_rand_int(3) == 0 || mob_rand_int(1 + m->looting) > 0)) spawn_entity_item(m->x, m->y + 0.3f, m->z, ITEM_SPIDER_EYE, 1);
 		xp = 5;
 		break;
 	case MOB_ENDERMAN: mob_drop(m, ITEM_ENDER_PEARL, mob_rand_int(2)); xp = 5; break;
@@ -3379,6 +3646,13 @@ static void mob_drops(Mob *m)
 	case MOB_SNOW_GOLEM: mob_drop(m, ITEM_SNOWBALL, mob_rand_int(16)); break;
 	case MOB_IRON_GOLEM: mob_drop(m, ITEM_IRON_INGOT, 3 + mob_rand_int(3)); break;
 	default: break;
+	}
+	{
+		int i;
+		for (i = 0; i < 4; ++i)
+			if (m->gear[i]) mob_drop_worn(m, gear_items[m->gear[i] - 1][i], &m->found[i], m->gear_found >> i & 1);
+		if (m->wield) mob_drop_worn(m, m->wield, &m->found[4], m->gear_found >> 4 & 1);
+		else if (m->kind == MOB_SKELETON && m->found[4].item == ITEM_BOW) mob_drop_worn(m, ITEM_BOW, &m->found[4], 0);
 	}
 	/* Only a kill by the player pays experience. */
 	if (xp > 0 && m->by_player) spawn_entity_xp(m->x, m->y + 0.3f, m->z, xp);
@@ -3411,7 +3685,7 @@ static void mob_finish_death(Mob *m)
 static void mob_knockback(Mob *m, f32 from_x, f32 from_z)
 {
 	f32 dx = from_x - m->x, dz = from_z - m->z, len = sqrtf(dx * dx + dz * dz);
-	if (m->kind == MOB_IRON_GOLEM || m->kind == MOB_SQUID) return;
+	if (m->kind == MOB_IRON_GOLEM || m->kind == MOB_SQUID || mob_rand() * 100.0f < (f32)m->kb_resist) return;
 	if (len < 0.001f) {
 		f32 angle = mob_rand() * MOB_TWO_PI;
 		dx = sinf(angle);
@@ -3438,6 +3712,17 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 {
 	f32 applied = amount;
 	if (m->dying) return 0;
+	if (m->kind == MOB_ENDER_CRYSTAL) {
+		/* EntityEnderCrystal.attackEntityFrom: any blow sets it off; a dragon it was feeding sees to its own loss */
+		f32 x = m->x, y = m->y, z = m->z;
+		m->active = 0;
+		explosion(x, y + 1.0f, z, 6.0f);
+		return 1;
+	}
+	if (m->kind == MOB_WITHER || m->kind == MOB_ENDER_DRAGON) {
+		amount = applied = boss_damage(m, amount, by_player, knock);
+		if (amount <= 0.0f) return 0;
+	}
 	if (m->invuln > 10.0f) {
 		if (amount <= m->last_damage) return 0;
 		applied = amount - m->last_damage;
@@ -3452,9 +3737,18 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 		static const f32 points[4] = { 0.0f, 5.0f, 7.0f, 11.0f };
 		applied *= (25.0f - points[m->horse_armour & 3]) / 25.0f;
 	}
+	if (knock) applied *= mob_armour_scale(m); /* blows and arrows, not fire or falls */
+	if (mob_wears_gear(m->kind)) {
+		int i, thorns = 0;
+		applied = ench_protect_worn(m->found, applied, boss_blasting ? DMG_BLAST : damage_kind);
+		for (i = 0; i < 4; ++i)
+			if (m->gear[i] && ench_level(&m->found[i], EN_THORNS) > thorns) thorns = ench_level(&m->found[i], EN_THORNS);
+		if (by_player && knock && thorns && mob_rand() < 0.15f * (f32)thorns) hurt_player(1.0f + (f32)mob_rand_int(4));
+	}
 	m->hurt_time = MOB_HURT_TICKS;
 	if (by_player) {
 		m->by_player = 1;
+		m->alert_until = m->age + 60.0f; /* EntityAIHurtByTarget: a blow gives the player away */
 		stat_add(STAT_DEALT, (u32)(amount * 10.0f + 0.5f));
 	}
 	if (m->kind == MOB_WOLF || m->kind == MOB_OCELOT) {
@@ -3472,12 +3766,18 @@ static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, 
 		mob_drops(m);
 		if (m->by_player && mob_is_monster(m->kind)) achievement_unlock(ACH_KILL_ENEMY);
 		if (m->by_player) stat_killed(m->kind);
-		if (m->by_player && m->kind == MOB_WITHER) achievement_unlock(ACH_KILL_WITHER);
+		if (m->kind == MOB_WITHER && fabsf(player_x - m->x) < 50.0f && fabsf(player_y - m->y) < 100.0f && fabsf(player_z - m->z) < 50.0f) achievement_unlock(ACH_KILL_WITHER);
 		return 1;
 	}
 	mob_say(m, SOUND_MOB_HURT);
 	if (m->kind == MOB_BAT) m->hanging = 0;
-	if (m->kind == MOB_ENDERMAN || m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) m->anger = MOB_ENDER_ANGER;
+	if (m->kind == MOB_SILVERFISH && by_player && m->summon_time <= 0.0f) m->summon_time = 20.0f;
+	if (m->kind == MOB_ZOMBIE && by_player) {
+		m->prey = 0; /* it turns from the villager to whoever struck it */
+		mob_call_help(m);
+	}
+	if (m->kind == MOB_ENDERMAN) m->anger = MOB_ENDER_ANGER;
+	if (by_player && (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER)) m->state = MOB_CHASE; /* struck, it turns on the player in any light */
 	if (m->kind == MOB_PIGZOMBIE) {
 		int i;
 		if (m->anger <= 0.0f) mob_say(m, SOUND_MOB_ATTACK); /* zpigangry */
@@ -3510,6 +3810,545 @@ static void mob_hurt(Mob *m, f32 amount)
 	mob_hurt_from(m, amount, 0.0f, 0.0f, 0, 0);
 }
 
+static int mob_wears_gear(int kind) { return kind == MOB_ZOMBIE || kind == MOB_SKELETON || kind == MOB_PIGZOMBIE; }
+
+/* World.func_147462_b, how hard a place has become: from the time played and the moon, nothing in the first hour. */
+static f32 mob_regional_factor(void)
+{
+	static const f32 moon[8] = { 1.0f, 0.75f, 0.5f, 0.25f, 0.0f, 0.25f, 0.5f, 0.75f };
+	f32 played = (f32)progress.stats[STAT_PLAYED], age = clamp_f((played - 72000.0f) / 1440000.0f, 0.0f, 1.0f) * 0.25f, factor;
+	int phase = (int)(ticks_to_millisecs(diff_ticks(day_epoch, gettime())) / DAY_LENGTH_MS % 8);
+	factor = age + clamp_f(played / 3600000.0f, 0.0f, 1.0f) * (world_settings.difficulty == DIFFICULTY_HARD ? 1.0f : 0.75f) + fminf(moon[phase] * 0.25f, age);
+	if (world_settings.difficulty <= DIFFICULTY_EASY) factor *= 0.5f;
+	return clamp_f(factor, 0.0f, 1.0f);
+}
+
+static void mob_glue(Mob *rider, const Mob *under)
+{
+	rider->glue = (u8)(under - mobs + 1);
+	rider->glue_kind = under->kind;
+}
+
+/* A rider or mount is only brought when there is a place free: making room could take the mob it is for. */
+static int mob_room(void)
+{
+	int i;
+	for (i = 0; i < MOB_MAX; ++i)
+		if (!mobs[i].active) return 1;
+	return 0;
+}
+
+static void mob_give(Mob *m, int slot, int item)
+{
+	memset(&m->found[slot], 0, sizeof m->found[slot]);
+	m->found[slot].item = (u16)item;
+	m->found[slot].count = 1;
+}
+
+/* EntityLiving.enchantEquipment: what is in the slot may come enchanted, at a level from 5 to 22 by how hard the place is. */
+static void mob_enchant(Mob *m, int slot, f32 chance, f32 factor)
+{
+	if (m->found[slot].count && mob_rand() < chance * factor) ench_apply_random(&m->found[slot], (int)(5.0f + factor * (f32)mob_rand_int(18)));
+}
+
+static int halloween(void)
+{
+	time_t now = time(NULL);
+	const struct tm *date = localtime(&now);
+	return date && date->tm_mon == 9 && date->tm_mday == 31;
+}
+
+/* onSpawnWithEgg: villagers among zombies, what the undead carry and how it is enchanted, the jockeys, and the spiders' potions. */
+static void mob_equip(Mob *m)
+{
+	f32 factor = mob_regional_factor();
+	int hard = world_settings.difficulty == DIFFICULTY_HARD, i;
+	if (!in_pack) pack_zombie = pack_effect = -1;
+	if (m->kind == MOB_SPIDER) {
+		if (!restoring && mob_rand_int(100) == 0 && mob_room()) {
+			Mob *rider = mob_spawn(MOB_SKELETON, m->x, m->y + 0.7f, m->z);
+			if (rider) mob_glue(rider, m);
+		}
+		if (pack_effect < 0) {
+			pack_effect = 0;
+			if (hard && mob_rand() < 0.1f * factor) {
+				int r = mob_rand_int(5);
+				pack_effect = r <= 1 ? 1 : r;
+			}
+		}
+		m->effect = (u8)pack_effect;
+		return;
+	}
+	if (!mob_wears_gear(m->kind)) return;
+	m->loots = mob_rand() < 0.55f * factor;
+	if (m->kind == MOB_SKELETON && m->variant == 1) {
+		m->wield = ITEM_STONE_SWORD;
+		mob_give(m, 4, ITEM_STONE_SWORD);
+	} else if (m->kind == MOB_PIGZOMBIE) {
+		/* EntityPigZombie.addRandomArmor: the sword and nothing else */
+		m->wield = ITEM_GOLD_SWORD;
+		mob_give(m, 4, ITEM_GOLD_SWORD);
+		mob_enchant(m, 4, 0.25f, factor);
+	} else {
+		if (mob_rand() < 0.15f * factor) {
+			static const u8 tier_material[5] = { 0, 3, 1, 2, 4 }; /* vanilla's tiers run leather, gold, chain, iron, diamond */
+			int tier = mob_rand_int(2);
+			for (i = 0; i < 3; ++i)
+				if (mob_rand() < 0.095f) ++tier;
+			for (i = 0; i < 4; ++i) {
+				if (i > 0 && mob_rand() < (hard ? 0.1f : 0.25f)) break;
+				m->gear[i] = (u8)(1 + tier_material[tier]);
+				mob_give(m, i, gear_items[m->gear[i] - 1][i]);
+			}
+		}
+		if (m->kind == MOB_SKELETON) mob_give(m, 4, ITEM_BOW);
+		else if (mob_rand() < (hard ? 0.05f : 0.01f)) {
+			m->wield = mob_rand_int(3) == 0 ? ITEM_IRON_SWORD : ITEM_IRON_SHOVEL;
+			mob_give(m, 4, m->wield);
+		}
+		mob_enchant(m, 4, 0.25f, factor);
+		for (i = 0; i < 4; ++i) mob_enchant(m, i, 0.5f, factor);
+	}
+	if (!m->gear[0] && halloween() && mob_rand() < 0.25f) mob_give(m, 0, mob_rand() < 0.1f ? BLOCK_JACK_O_LANTERN : BLOCK_PUMPKIN);
+	if (m->kind == MOB_SKELETON) return;
+	/* a zombie's and pigman's own attributes */
+	m->reinforce = mob_rand() * 0.1f;
+	if (m->kind == MOB_ZOMBIE) {
+		if (pack_zombie < 0) pack_zombie = (m->grow_age < 0.0f) | (mob_rand() < 0.05f) << 1;
+		m->grow_age = pack_zombie & 1 ? MOB_BABY_FOREVER : 0.0f;
+		m->variant = (u8)(pack_zombie >> 1 & 1);
+	}
+	m->breaker = mob_rand() < factor * 0.1f;
+	m->kb_resist = (u8)(mob_rand() * 5.0f + 0.5f);
+	{
+		f32 reach = mob_rand() * 1.5f * factor;
+		if (reach > 1.0f) m->sight_bonus = reach;
+	}
+	if (mob_rand() < factor * 0.05f) {
+		/* the leader: twice to five times the health, far readier to call for help, and a door breaker */
+		m->reinforce += mob_rand() * 0.25f + 0.5f;
+		m->max_health = mob_defs[m->kind].health * (2.0f + mob_rand() * 3.0f);
+		m->breaker = 1;
+	}
+	/* a baby zombie on a chicken: one in twenty takes one that is near, one in twenty brings its own */
+	if (!restoring && m->kind == MOB_ZOMBIE && m->grow_age < 0.0f) {
+		Mob *bird = NULL;
+		if (mob_rand() < 0.05f) {
+			for (i = 0; i < MOB_MAX && !bird; ++i) {
+				Mob *o = &mobs[i];
+				if (o->active && !o->dying && o->kind == MOB_CHICKEN && !o->glue && fabsf(o->x - m->x) < 5.0f && fabsf(o->z - m->z) < 5.0f && fabsf(o->y - m->y) < 3.0f) bird = o;
+			}
+		} else if (mob_rand() < 0.05f && mob_room()) bird = mob_spawn(MOB_CHICKEN, m->x, m->y, m->z);
+		if (bird) mob_glue(bird, m);
+	}
+}
+
+/* A jockey moves as one: the second of the pair takes its place from the first. */
+static void mob_ride_along(Mob *m)
+{
+	Mob *o;
+	if (!m->glue) return;
+	o = &mobs[m->glue - 1];
+	if (!o->active || o->dying || o->kind != m->glue_kind) { m->glue = 0; return; }
+	m->x = o->x;
+	m->z = o->z;
+	if (m->kind == MOB_CHICKEN) {
+		m->y = o->y;
+		m->yaw = m->body_yaw = o->body_yaw;
+		m->walk = o->walk;
+		m->walk_amount = o->walk_amount;
+		o->lift = 0.35f; /* the zombie sits on top */
+	} else {
+		m->y = o->y + 0.7f;
+	}
+	m->vy = 0.0f;
+	m->fall_peak = m->y;
+}
+
+/* How much of a blow gets through: the armour worn, over the two points a zombie's hide has. */
+static f32 mob_armour_scale(const Mob *m)
+{
+	int i, points = m->kind == MOB_ZOMBIE || m->kind == MOB_PIGZOMBIE ? 2 : 0;
+	for (i = 0; i < 4; ++i)
+		if (m->gear[i]) points += item_def(gear_items[m->gear[i] - 1][i])->armor;
+	if (points > 20) points = 20;
+	return (f32)(25 - points) / 25.0f;
+}
+
+/* EntityLiving.dropEquipment: found things come back as they were and for certain; its own 85 times in 1000 when the player struck it, well used, enchantments and all. */
+static void mob_drop_worn(const Mob *m, int item, const ItemStack *kept, int found)
+{
+	ItemStack stack;
+	int uses = item_def(item)->durability;
+	if (!found && !(m->by_player && mob_rand() < 0.085f + 0.01f * (f32)m->looting)) return;
+	if (kept->item == item) {
+		stack = *kept;
+	} else {
+		memset(&stack, 0, sizeof stack);
+		stack.item = (u16)item;
+	}
+	stack.count = 1;
+	if (!found && uses > 1) {
+		int k = uses - 25 > 1 ? uses - 25 : 1, used = uses - mob_rand_int(mob_rand_int(k) + 1);
+		item_set_used(&stack, used > k ? k : used < 1 ? 1 : used);
+	}
+	spawn_entity_flung(m->x, m->y + 0.6f, m->z, &stack, 0.0f, 0.1f, 0.0f);
+}
+
+/* Keeps a picked up stack as it lay, wear and enchantments and name. */
+static void mob_take(ItemStack *into, const Entity *e)
+{
+	memset(into, 0, sizeof *into);
+	into->item = e->item;
+	into->count = 1;
+	into->wear = e->wear;
+	memcpy(into->ench, e->ench, sizeof into->ench);
+	into->repair = e->repair;
+	into->name = e->name;
+}
+
+/* EntityLiving.onLivingUpdate with canPickUpLoot: a better piece or blade lying at its feet is taken up, and the old one let go. */
+static void mob_loot(Mob *m)
+{
+	int i, slot;
+	for (i = 0; i < ENTITY_MAX; ++i) {
+		Entity *e = &entities[i];
+		const ItemDef *def;
+		if (!e->active || e->kind != ENTITY_ITEM || e->age < 0.5f) continue;
+		if (fabsf(e->x - m->x) > 1.3f || fabsf(e->z - m->z) > 1.3f || fabsf(e->y - m->y) > 1.5f) continue;
+		def = item_def(e->item);
+		if (def->armor_slot) {
+			int material;
+			slot = def->armor_slot - 1;
+			for (material = 0; material < 5 && gear_items[material][slot] != e->item; ++material) {}
+			if (material == 5 || (m->gear[slot] && item_def(gear_items[m->gear[slot] - 1][slot])->armor >= def->armor)) continue;
+			if (m->gear[slot]) mob_drop_worn(m, gear_items[m->gear[slot] - 1][slot], &m->found[slot], m->gear_found >> slot & 1);
+			m->gear[slot] = (u8)(1 + material);
+			m->gear_found |= (u8)(1u << slot);
+			mob_take(&m->found[slot], e);
+		} else if (m->kind == MOB_ZOMBIE && def->tool && def->attack > 0 && (!m->wield || item_def(m->wield)->attack < def->attack)) {
+			if (m->wield) mob_drop_worn(m, m->wield, &m->found[4], m->gear_found >> 4 & 1);
+			m->wield = e->item;
+			m->gear_found |= 16;
+			mob_take(&m->found[4], e);
+		} else continue;
+		sound_play_pop();
+		if (--e->count == 0) e->active = 0;
+		return;
+	}
+}
+
+/* EntityAIBreakDoor: on hard a breaker takes twelve seconds to knock a wooden door in. */
+static void mob_break_door(Mob *m, f32 ticks)
+{
+	int x = floor_to_int(m->x + sinf(m->yaw) * 0.7f), y = floor_to_int(m->y + 0.1f), z = floor_to_int(m->z + cosf(m->yaw) * 0.7f), block = block_at(x, y, z);
+	if (world_settings.difficulty != DIFFICULTY_HARD || !m->breaker || m->state != MOB_CHASE || !(block_def(block)->flags & BF_DOOR) || block == BLOCK_IRON_DOOR) {
+		m->door_time = 0.0f;
+		return;
+	}
+	if (mob_rand() * 20.0f < ticks) sound_play_place(block);
+	m->door_time += ticks;
+	if (m->door_time < 240.0f) return;
+	sound_play_break(block);
+	set_block(x, y, z, BLOCK_AIR);
+	if (block_at(x, y + 1, z) == block) set_block(x, y + 1, z, BLOCK_AIR);
+	m->door_time = 0.0f;
+}
+
+/* EntityZombie.attackEntityFrom on hard: a struck zombie may bring another out of the ground seven to forty blocks off. */
+static void mob_call_help(Mob *m)
+{
+	int tries;
+	if (world_settings.difficulty != DIFFICULTY_HARD || mob_rand() >= m->reinforce) return;
+	for (tries = 0; tries < 50; ++tries) {
+		int x = floor_to_int(m->x) + (7 + mob_rand_int(34)) * (mob_rand_int(3) - 1), y = floor_to_int(m->y) + (7 + mob_rand_int(34)) * (mob_rand_int(3) - 1), z = floor_to_int(m->z) + (7 + mob_rand_int(34)) * (mob_rand_int(3) - 1);
+		Mob *other;
+		/* solid footing, light under ten, and room free of blocks, fluid and the player */
+		if (y <= 0 || y >= CHUNK_HEIGHT - 2 || !solid_at(x, y - 1, z) || mob_spawn_light(x, y, z) >= 10 || mob_box_solid(x + 0.5f, (f32)y, z + 0.5f, 0.3f, 1.95f) || is_fluid(block_at(x, y, z)) || is_fluid(block_at(x, y + 1, z))) continue;
+		if (fabsf(x + 0.5f - player_x) < 0.6f && fabsf(z + 0.5f - player_z) < 0.6f && fabsf((f32)y - (player_y - PLAYER_EYE_HEIGHT)) < 1.95f) continue;
+		other = mob_spawn(MOB_ZOMBIE, x + 0.5f, (f32)y, z + 0.5f);
+		if (!other) return;
+		m->reinforce -= 0.05f;
+		other->reinforce -= 0.05f;
+		other->alert_until = other->age + 60.0f;
+		other->state = MOB_CHASE;
+		return;
+	}
+}
+
+/* EntityZombie.convertToVillager: the cure has run its course. */
+static void mob_cure(Mob *m)
+{
+	m->kind = MOB_VILLAGER;
+	m->variant = (u8)(mob_rand() * 5.0f);
+	m->health = m->max_health = mob_defs[MOB_VILLAGER].health;
+	m->color = m->marking = 0;
+	m->wield = 0;
+	memset(m->gear, 0, sizeof m->gear);
+	m->cure_time = m->burn = m->anger = 0.0f;
+	m->state = MOB_IDLE;
+	m->path_len = 0;
+	spawn_explode_puff(m->x, m->y + 1.0f, m->z, 0.0f, 0.02f, 0.0f);
+}
+
+/* EntityLivingBase.addPotionEffect and isPotionApplicable */
+void mobs_effect(int index, int fx, int ticks, int amp)
+{
+	Mob *m;
+	f32 *left;
+	int undead;
+	if (index < 0 || index >= MOB_MAX || !mobs[index].active) return;
+	m = &mobs[index];
+	undead = m->kind == MOB_ZOMBIE || m->kind == MOB_SKELETON || m->kind == MOB_PIGZOMBIE;
+	if (m->kind == MOB_WITHER || m->kind == MOB_ENDER_DRAGON || m->kind == MOB_ENDER_CRYSTAL) return;
+	if ((fx == FX_POISON || fx == FX_REGEN) && undead) return;
+	if (fx == FX_POISON && (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER)) return;
+	left = fx == FX_SPEED ? &m->swift_time : fx == FX_SLOWNESS ? &m->slow_time : fx == FX_STRENGTH ? &m->strength_time : fx == FX_REGEN ? &m->regen_time
+		: fx == FX_POISON ? &m->poison_time : fx == FX_INVIS ? &m->invis_time : fx == FX_WEAKNESS ? &m->weak_time : fx == FX_FIRE_RES ? &m->fireproof_time
+		: fx == FX_WATER_BREATH ? &m->breath_time : NULL;
+	if (!left) return;
+	/* a stronger one takes over, a longer one of the same strength extends it */
+	if (*left <= 0.0f) m->fx_strong &= ~(1u << fx);
+	else if (amp < (int)(m->fx_strong >> fx & 1) || (amp == (int)(m->fx_strong >> fx & 1) && (f32)ticks <= *left)) return;
+	*left = (f32)ticks;
+	if (amp) m->fx_strong |= 1u << fx;
+}
+
+/* 0 without the effect, else its level */
+static int mob_fx_level(const Mob *m, int fx, f32 left)
+{
+	return left > 0.0f ? 1 + (int)(m->fx_strong >> fx & 1) : 0;
+}
+
+/* EntityWitch.onLivingUpdate: it drinks against fire, wounds, and a target that is far off. */
+static void mob_witch_drink(Mob *m, f32 ticks, f32 dist_sq)
+{
+	if (m->fireproof_time > 0.0f) { m->fireproof_time -= ticks; m->burn = 0.0f; }
+	if (m->swift_time > 0.0f) m->swift_time -= ticks;
+	if (m->breath_time > 0.0f) m->breath_time -= ticks;
+	if (mob_rand() < 7.5e-4f * ticks) {
+		/* entity state 15: a flurry of purple witch magic over its hat */
+		int i, n = 10 + mob_rand_int(35);
+		for (i = 0; i < n; ++i) spawn_spark(m->x + mob_gauss() * 0.13f, m->y + mob_box_height(m) + 0.5f + mob_gauss() * 0.13f, m->z + mob_gauss() * 0.13f, 0.0f, 0.0f, 0.0f, 0x800080);
+	}
+	if (m->drink) {
+		m->drink_time -= ticks;
+		if (m->drink_time > 0.0f) return;
+		if (m->drink == POT_FIRE_RES) m->fireproof_time = 3600.0f;
+		else if (m->drink == POT_SWIFT) m->swift_time = 3600.0f;
+		else if (m->drink == POT_BREATH) m->breath_time = 3600.0f;
+		else m->health = fminf(m->health + 4.0f, mob_defs[MOB_WITCH].health);
+		m->drink = 0;
+		return;
+	}
+	if (m->breath_time <= 0.0f && mob_water_at(floor_to_int(m->x), floor_to_int(m->y + mob_box_height(m) * 0.85f), floor_to_int(m->z)) && mob_rand() < 0.15f * ticks) m->drink = POT_BREATH;
+	else if (m->burn > 0.0f && m->fireproof_time <= 0.0f && mob_rand() < 0.15f * ticks) m->drink = POT_FIRE_RES;
+	else if (m->health < mob_defs[MOB_WITCH].health && mob_rand() < 0.05f * ticks) m->drink = POT_HEAL;
+	else if (m->state == MOB_CHASE && m->swift_time <= 0.0f && dist_sq > 121.0f && mob_rand() < 0.25f * ticks) m->drink = POT_SWIFT;
+	if (m->drink) m->drink_time = 32.0f;
+}
+
+static int enderman_can_carry(int block)
+{
+	return block == BLOCK_GRASS || block == BLOCK_DIRT || block == BLOCK_SAND || block == BLOCK_GRAVEL || block == BLOCK_DANDELION || block == BLOCK_ROSE || block == BLOCK_BROWN_MUSHROOM
+		|| block == BLOCK_RED_MUSHROOM || block == BLOCK_TNT || block == BLOCK_CACTUS || block == BLOCK_CLAY || block == BLOCK_PUMPKIN || block == BLOCK_MELON || block == BLOCK_MYCELIUM;
+}
+
+static int is_monster_egg(int block)
+{
+	return block >= BLOCK_STONE_MONSTER_EGG && block <= BLOCK_CHISELED_STONE_BRICK_MONSTER_EGG;
+}
+
+/* BlockSilverfish.onBlockDestroyedByPlayer and dropBlockAsItemWithChance: a silverfish comes out where the block was. */
+void mobs_hatch_egg(int x, int y, int z)
+{
+	mob_spawn(MOB_SILVERFISH, x + 0.5f, (f32)y, z + 0.5f);
+	spawn_explode_puff(x + 0.5f, y + 0.5f, z + 0.5f, 0.0f, 0.02f, 0.0f);
+}
+
+/* EntitySilverfish.updateEntityActionState: 20 ticks after a blow it breaks open infested blocks within 10 across and 5 up and down, nearest first,
+ * stopping at each with an even chance; idle with no path, it tries to creep into the block on one face, else sets off walking. Returns 1 when it has gone in. */
+static int mob_silverfish(Mob *m, f32 ticks)
+{
+	static const s8 faces[6][3] = { { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { -1, 0, 0 }, { 1, 0, 0 } };
+	int x = floor_to_int(m->x), y = floor_to_int(m->y), z = floor_to_int(m->z);
+	if (m->summon_time > 0.0f) {
+		int dx, dy, dz;
+		m->summon_time -= ticks;
+		if (m->summon_time > 0.0f) return 0;
+		/* 0, 1, -1, 2, -2 and so on */
+		for (dy = 0; dy <= 5 && dy >= -5; dy = dy <= 0 ? 1 - dy : -dy)
+			for (dx = 0; dx <= 10 && dx >= -10; dx = dx <= 0 ? 1 - dx : -dx)
+				for (dz = 0; dz <= 10 && dz >= -10; dz = dz <= 0 ? 1 - dz : -dz) {
+					if (!is_monster_egg(block_at(x + dx, y + dy, z + dz))) continue;
+					spawn_break_particles(block_at(x + dx, y + dy, z + dz), x + dx, y + dy, z + dz);
+					set_block(x + dx, y + dy, z + dz, BLOCK_AIR);
+					mobs_hatch_egg(x + dx, y + dy, z + dz);
+					if (mob_rand() < 0.5f) return 0;
+				}
+		return 0;
+	}
+	if (m->state == MOB_IDLE && !m->name) {
+		const s8 *f = faces[mob_rand_int(6)];
+		int bx = x + f[0], by = floor_to_int(m->y + 0.5f) + f[1], bz = z + f[2], block = block_at(bx, by, bz), egg;
+		egg = block == BLOCK_STONE ? BLOCK_STONE_MONSTER_EGG : block == BLOCK_COBBLESTONE ? BLOCK_COBBLESTONE_MONSTER_EGG : block == BLOCK_STONEBRICK ? BLOCK_STONE_BRICK_MONSTER_EGG
+			: block == BLOCK_MOSSY_STONEBRICK ? BLOCK_MOSSY_STONE_BRICK_MONSTER_EGG : block == BLOCK_CRACKED_STONEBRICK ? BLOCK_CRACKED_STONE_BRICK_MONSTER_EGG
+			: block == BLOCK_CARVED_STONEBRICK ? BLOCK_CHISELED_STONE_BRICK_MONSTER_EGG : 0;
+		if (egg) {
+			set_block(bx, by, bz, (BlockId)egg);
+			spawn_explode_puff(m->x, m->y + 0.3f, m->z, 0.0f, 0.02f, 0.0f);
+			mob_release(m);
+			m->active = 0;
+			return 1;
+		}
+		if (mob_pick_cell(m, &bx, &by, &bz)) {
+			m->state = MOB_WANDER;
+			mob_path_to(m, bx, by, bz);
+		}
+	}
+	return 0;
+}
+
+/* EntityEnderman: a look held for five ticks sets it off, unless through a pumpkin; then it jumps aside when watched up close and after a foe that keeps away. */
+static void mob_enderman_watch(Mob *m, f32 ticks, f32 dist_sq)
+{
+	int hunted = survival_active && !survival_peaceful && dist_sq < 64.0f * 64.0f;
+	int stared = hunted && armor[0].item != BLOCK_PUMPKIN && mob_stared_at(m, player_x, player_y - PLAYER_EYE_HEIGHT, player_z);
+	if (dist_sq < 16.0f * 16.0f) {
+		/* two motes of portal a tick, seen from within sixteen blocks */
+		int i, n = (int)(2.0f * ticks + mob_rand());
+		for (i = 0; i < n; ++i) spawn_spark(m->x + (mob_rand() - 0.5f) * 2.0f * mob_half_width(m), m->y - 0.25f + mob_rand() * mob_box_height(m), m->z + (mob_rand() - 0.5f) * 2.0f * mob_half_width(m),
+			(mob_rand() - 0.5f) * 0.1f, -mob_rand() * 0.05f, (mob_rand() - 0.5f) * 0.1f, 0x9932CC);
+	}
+	if (m->anger <= 0.0f) {
+		if (!stared) { m->stare = 0.0f; return; }
+		if (m->stare <= 0.0f) mob_say(m, SOUND_MOB_SPECIAL_BIG); /* mob.endermen.stare */
+		m->stare += ticks;
+		if (m->stare >= 5.0f) {
+			m->stare = 0.0f;
+			m->anger = MOB_ENDER_ANGER;
+			mob_say(m, SOUND_MOB_ATTACK); /* the scream */
+		}
+		return;
+	}
+	if (!hunted) return;
+	if (stared) {
+		m->chase_delay = 0.0f;
+		if (dist_sq < 16.0f) mob_enderman_teleport(m);
+	} else if (dist_sq > 256.0f) {
+		m->chase_delay += ticks;
+		if (m->chase_delay >= 30.0f) {
+			/* teleportToEntity: sixteen blocks nearer, give or take */
+			f32 dx = m->x - player_x, dy = m->y + 1.45f - player_y, dz = m->z - player_z, d = sqrtf(dx * dx + dy * dy + dz * dz);
+			int x = floor_to_int(m->x + (mob_rand() - 0.5f) * 8.0f - dx / d * 16.0f), z = floor_to_int(m->z + (mob_rand() - 0.5f) * 8.0f - dz / d * 16.0f), gy;
+			if (mob_surface(x, floor_to_int(m->y + (f32)(mob_rand_int(16) - 8) - dy / d * 16.0f), z, &gy)) {
+				mob_enderman_jump(m, x + 0.5f, (f32)gy, z + 0.5f);
+				m->chase_delay = 0.0f;
+			}
+		}
+	} else m->chase_delay = 0.0f;
+}
+
+/* The per tick odds and ends of a few mobs: water that burns, and what an enderman and a witch do on their own. */
+static void mob_habits(Mob *m, f32 ticks, f32 dist_sq)
+{
+	int x = floor_to_int(m->x), y = floor_to_int(m->y), z = floor_to_int(m->z), wet;
+	if (m->kind == MOB_WITCH) mob_witch_drink(m, ticks, dist_sq);
+	if (m->weak_time > 0.0f) m->weak_time -= ticks;
+	if (m->slow_time > 0.0f) m->slow_time -= ticks;
+	if (m->strength_time > 0.0f) m->strength_time -= ticks;
+	if (m->invis_time > 0.0f) m->invis_time -= ticks;
+	if (m->kind != MOB_WITCH) { /* the witch's drinking counts these down itself */
+		if (m->fireproof_time > 0.0f) { m->fireproof_time -= ticks; m->burn = 0.0f; }
+		if (m->swift_time > 0.0f) m->swift_time -= ticks;
+		if (m->breath_time > 0.0f) m->breath_time -= ticks;
+	}
+	if (m->regen_time > 0.0f) {
+		int every = 50 >> (mob_fx_level(m, FX_REGEN, m->regen_time) - 1);
+		if (floorf((m->regen_time - ticks) / (f32)every) != floorf(m->regen_time / (f32)every)) mobs_heal((int)(m - mobs), 1.0f);
+		m->regen_time -= ticks;
+	}
+	if (m->poison_time > 0.0f) {
+		int every = 25 >> (mob_fx_level(m, FX_POISON, m->poison_time) - 1);
+		int bite = floorf((m->poison_time - ticks) / (f32)every) != floorf(m->poison_time / (f32)every);
+		m->poison_time -= ticks;
+		if (bite && m->health > 1.0f) mob_hurt(m, fminf(1.0f, m->health - 1.0f));
+	}
+	/* EntityLivingBase.onEntityUpdate: 300 ticks of air and 20 more, then 2 damage every 20. Water mobs, the iron golem and the wither never drown. */
+	if (m->kind != MOB_SQUID && m->kind != MOB_IRON_GOLEM && m->kind != MOB_WITHER && m->breath_time <= 0.0f && mob_water_at(x, floor_to_int(m->y + mob_box_height(m) * 0.85f), z)) {
+		m->under += ticks / (f32)(1 + (mob_wears_gear(m->kind) ? ench_level(&m->found[0], EN_RESPIRATION) : 0));
+		if (m->under >= 320.0f) {
+			m->under = 300.0f;
+			mob_hurt(m, 2.0f);
+			if (m->dying) return;
+		}
+	} else m->under = 0.0f;
+	/* the swirls of a potion on it, one tick in two, or in fifteen for the unseen */
+	{
+		int brew = m->effect == 1 || m->swift_time > 0.0f ? POT_SWIFT : m->effect == 2 || m->strength_time > 0.0f ? POT_STRENGTH : m->effect == 3 || m->regen_time > 0.0f ? POT_REGEN : m->effect == 4 || m->invis_time > 0.0f ? POT_INVIS
+			: m->fireproof_time > 0.0f ? POT_FIRE_RES : m->breath_time > 0.0f ? POT_BREATH : m->poison_time > 0.0f ? POT_POISON : m->slow_time > 0.0f ? POT_SLOW : m->weak_time > 0.0f ? POT_WEAK : -1;
+		if (brew >= 0 && mob_rand() * (brew == POT_INVIS ? 15.0f : 2.0f) < ticks)
+			spawn_spark(m->x + (mob_rand() - 0.5f) * 2.0f * mob_half_width(m), m->y + mob_rand() * mob_box_height(m), m->z + (mob_rand() - 0.5f) * 2.0f * mob_half_width(m), 0.0f, 0.02f, 0.0f, potion_color(brew));
+	}
+	if (m->kind == MOB_ZOMBIE && m->cure_time > 0.0f) {
+		m->cure_time -= ticks;
+		if (m->cure_time <= 0.0f) { mob_cure(m); return; }
+	}
+	if (m->kind == MOB_ZOMBIE) mob_break_door(m, ticks);
+	if (m->kind == MOB_SILVERFISH && mob_silverfish(m, ticks)) return;
+	if (m->loots && mob_rand() * 5.0f < ticks) mob_loot(m);
+	if (m->kind == MOB_BLAZE) {
+		/* EntityBlaze.onLivingUpdate: it crackles and sheds two puffs of smoke a tick */
+		int i, n = (int)(2.0f * ticks + mob_rand());
+		for (i = 0; i < n; ++i) spawn_smoke(m->x + (mob_rand() - 0.5f) * 2.0f * mob_half_width(m), m->y + mob_rand() * mob_box_height(m), m->z + (mob_rand() - 0.5f) * 2.0f * mob_half_width(m), 0.0f, 0.0f, 0.0f, 2.5f);
+		if (mob_rand() * 24.0f < ticks && dist_sq < 16.0f * 16.0f) sound_play_fire();
+	}
+	if (m->kind != MOB_BLAZE && m->kind != MOB_SNOW_GOLEM && m->kind != MOB_ENDERMAN) return;
+	wet = m->in_water || weather_rains_on(x, y + 1, z);
+	if (wet) mob_hurt(m, 1.0f);
+	if (m->dying || m->kind != MOB_ENDERMAN) return;
+	/* EntityEnderman.onLivingUpdate: wet or alight it jumps away, and in full daylight it now and then leaves */
+	if (wet || m->burn > 0.0f || (sky_subtracted() < 4 && light_level_at(LIGHT_SKY, x, y + 1, z) >= 15 && mob_rand() * 25.0f < ticks)) {
+		m->anger = 0.0f;
+		m->state = MOB_IDLE;
+		if (mob_rand() < 0.5f * ticks) mob_enderman_teleport(m);
+		return;
+	}
+	mob_enderman_watch(m, ticks, dist_sq);
+	if (!m->carried) {
+		if (mob_rand() * 20.0f < ticks) {
+			int bx = floor_to_int(m->x - 2.0f + mob_rand() * 4.0f), by = floor_to_int(m->y + mob_rand() * 3.0f), bz = floor_to_int(m->z - 2.0f + mob_rand() * 4.0f), block = block_at(bx, by, bz);
+			if (enderman_can_carry(block)) {
+				m->carried = (u16)block;
+				set_block(bx, by, bz, BLOCK_AIR);
+			}
+		}
+	} else if (mob_rand() * 2000.0f < ticks) {
+		int bx = floor_to_int(m->x - 1.0f + mob_rand() * 2.0f), by = floor_to_int(m->y + mob_rand() * 2.0f), bz = floor_to_int(m->z - 1.0f + mob_rand() * 2.0f);
+		if (block_at(bx, by, bz) == BLOCK_AIR && solid_at(bx, by - 1, bz)) {
+			set_block(bx, by, bz, m->carried);
+			m->carried = 0;
+		}
+	}
+}
+
+int mobs_carried(int index, f32 at[3], f32 *yaw_out)
+{
+	const Mob *m = &mobs[index];
+	if (!m->active || m->kind != MOB_ENDERMAN || !m->carried) return 0;
+	at[0] = m->x + sinf(m->body_yaw) * 0.55f;
+	at[1] = m->y + 1.3f;
+	at[2] = m->z + cosf(m->body_yaw) * 0.55f;
+	*yaw_out = m->body_yaw;
+	return m->carried;
+}
+
+void mobs_deflected_hit(int index, f32 amount)
+{
+	if (index < 0 || index >= MOB_MAX || !mobs[index].active) return;
+	mob_hurt_from(&mobs[index], amount, 0.0f, 0.0f, 0, 1);
+}
+
 /* Segment against every mob box grown by margin. Returns the nearest mob index. */
 int mobs_segment_hit(const f32 a[3], const f32 b[3], f32 margin, int ignore, f32 *t_out)
 {
@@ -3521,6 +4360,10 @@ int mobs_segment_hit(const f32 a[3], const f32 b[3], f32 margin, int ignore, f32
 		f32 lo[3], hi[3], t0 = 0.0f, t1 = 1.0f;
 		int miss = 0;
 		if (!m->active || m->dying || i == ignore || i == ridden_mob) continue;
+		if (m->kind == MOB_ENDER_DRAGON) {
+			if (boss_ray_hit(m, a, d, margin, 1.0f, &t0) && t0 < best) { best = t0; found = i; }
+			continue;
+		}
 		lo[0] = m->x - mob_half_width(m) - margin; hi[0] = m->x + mob_half_width(m) + margin;
 		lo[1] = m->y - margin; hi[1] = m->y + mob_box_height(m) + margin;
 		lo[2] = m->z - mob_half_width(m) - margin; hi[2] = m->z + mob_half_width(m) + margin;
@@ -3550,6 +4393,25 @@ int mobs_segment_hit(const f32 a[3], const f32 b[3], f32 margin, int ignore, f32
 	return found;
 }
 
+/* EntityEnderman.teleportTo: the sound at both ends and a trail of portal motes between them. */
+static void mob_enderman_jump(Mob *m, f32 x, f32 y, f32 z)
+{
+	int i;
+	mob_say(m, SOUND_MOB_SPECIAL); /* the portal sound plays where it left and where it lands */
+	if ((m->x - player_x) * (m->x - player_x) + (m->z - player_z) * (m->z - player_z) < 16.0f * 16.0f || (x - player_x) * (x - player_x) + (z - player_z) * (z - player_z) < 16.0f * 16.0f)
+		for (i = 0; i < 128; ++i) {
+			f32 t = (f32)i / 127.0f;
+			spawn_spark(m->x + (x - m->x) * t + (mob_rand() - 0.5f) * 1.2f, m->y + (y - m->y) * t + mob_rand() * 2.9f, m->z + (z - m->z) * t + (mob_rand() - 0.5f) * 1.2f,
+				(mob_rand() - 0.5f) * 0.1f, (mob_rand() - 0.5f) * 0.1f, (mob_rand() - 0.5f) * 0.1f, 0x9932CC);
+		}
+	m->x = x;
+	m->y = y;
+	m->z = z;
+	m->path_len = 0;
+	m->goal[0] = MOB_NO_GOAL;
+	mob_say(m, SOUND_MOB_SPECIAL);
+}
+
 /* EntityEnderman.teleportRandomly: a free spot within 32 blocks, tried a few times. */
 static void mob_enderman_teleport(Mob *m)
 {
@@ -3557,13 +4419,7 @@ static void mob_enderman_teleport(Mob *m)
 	for (tries = 0; tries < 8; ++tries) {
 		int x = floor_to_int(m->x + (mob_rand() - 0.5f) * 64.0f), z = floor_to_int(m->z + (mob_rand() - 0.5f) * 64.0f);
 		if (!mob_surface(x, floor_to_int(m->y), z, &gy)) continue;
-		mob_say(m, SOUND_MOB_SPECIAL); /* the portal sound plays where it left and where it lands */
-		m->x = x + 0.5f;
-		m->y = (f32)gy;
-		m->z = z + 0.5f;
-		m->path_len = 0;
-		m->goal[0] = MOB_NO_GOAL;
-		mob_say(m, SOUND_MOB_SPECIAL);
+		mob_enderman_jump(m, x + 0.5f, (f32)gy, z + 0.5f);
 		return;
 	}
 }
@@ -3581,15 +4437,23 @@ void mobs_lightning(f32 x, f32 y, f32 z)
 	for (i = 0; i < MOB_MAX; ++i) {
 		Mob *m = &mobs[i];
 		if (!m->active || fabsf(m->x - x) > 3.0f || fabsf(m->z - z) > 3.0f || fabsf(m->y - y) > 6.0f) continue;
-		if (m->kind == MOB_PIG && !m->saddled) {
+		if (m->kind == MOB_PIG) {
 			f32 mx = m->x, my = m->y, mz = m->z;
+			if (ridden_mob == i) { ridden_mob = -1; ride_reset(); }
 			m->active = 0;
 			mob_spawn(MOB_PIGZOMBIE, mx, my, mz);
 			continue;
 		}
 		mob_hurt_from(m, 5.0f, x, z, 0, 0);
 		mobs_ignite(i, 160.0f);
+		if (m->kind == MOB_CREEPER) m->variant = 1; /* EntityCreeper.onStruckByLightning: charged */
 	}
+}
+
+/* EntityWither below half health: arrows glance off its armour. */
+int mobs_deflects_arrows(int index)
+{
+	return index >= 0 && index < MOB_MAX && mobs[index].active && mobs[index].kind == MOB_WITHER && mobs[index].health <= mob_defs[MOB_WITHER].health * 0.5f;
 }
 
 void mobs_arrow_damage(int index, f32 amount, f32 dx, f32 dz)
@@ -3640,14 +4504,18 @@ void mobs_hurt_from(int index, f32 amount, f32 from_x, f32 from_z, int by_player
 void mobs_hurt_blast(int index, f32 amount, f32 from_x, f32 from_z, int knock)
 {
 	if (index < 0 || index >= MOB_MAX || !mobs[index].active) return;
+	bosses[index].head_hit = 0; /* a blast catches the body */
+	boss_blasting = 1;
 	mob_hurt_from(&mobs[index], amount, from_x, from_z, knock, 0);
+	boss_blasting = 0;
 }
 
 /* Attack damage of the selected item: 1 bare handed, 4 plus the material for swords, 3 for axes, 2 for pickaxes, 1 for shovels. */
 static f32 mob_held_damage(void)
 {
 	const ItemDef *def = item_def(hand_item());
-	return (def->attack ? (f32)def->attack : MOB_PLAYER_HIT) * effect_damage_scale();
+	/* the player's own point of attack, plus what the weapon or tool adds */
+	return effect_attack(MOB_PLAYER_HIT + (f32)def->attack);
 }
 
 /* Fist hit on the mob under the crosshair, when it is nearer than the targeted block. */
@@ -3911,6 +4779,13 @@ int mobs_use_view(void)
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
+	if (m->kind == MOB_CREEPER && hand_item() == ITEM_FLINT_AND_STEEL) {
+		/* EntityCreeper.interact */
+		m->ignited = 1;
+		sound_play_ignite();
+		hand_item_damage(1);
+		return 1;
+	}
 	if (m->kind == MOB_SHEEP && !m->sheared && !mobs_is_baby(m) && hand_item() == ITEM_SHEARS) {
 		/* EntitySheep.interact: one to three wool of its colour, and the fleece is gone until it grazes. */
 		m->sheared = 1;
@@ -3919,7 +4794,34 @@ int mobs_use_view(void)
 		if (survival_active) spawn_entity_item(m->x, m->y + 0.8f, m->z, BLOCK_WHITE_WOOL + m->color, 1 + mob_rand_int(3));
 		return 1;
 	}
-	if (m->kind == MOB_COW && !mobs_is_baby(m) && hand_item() == ITEM_BUCKET) {
+	if (m->kind == MOB_ZOMBIE && m->variant == 1 && hand_item() == ITEM_GOLDEN_APPLE && m->weak_time > 0.0f && m->cure_time <= 0.0f) {
+		/* EntityZombie.interact: a weakened zombie villager fed a golden apple is a villager again in three to five minutes */
+		if (survival_active) consume_hand_item();
+		m->cure_time = 3600.0f + (f32)mob_rand_int(2401);
+		mob_say(m, SOUND_MOB_SPECIAL);
+		return 1;
+	}
+	if (m->kind == MOB_MUSHROOM_COW && !mobs_is_baby(m) && hand_item() == ITEM_BOWL) {
+		/* EntityMooshroom.interact: a bowl comes back full of stew */
+		if (survival_active && inventory[hotbar_selection].count > 1) {
+			consume_hand_item();
+			if (inventory_give(ITEM_MUSHROOM_STEW, 1)) spawn_entity_item(m->x, m->y + 0.8f, m->z, ITEM_MUSHROOM_STEW, 1);
+		} else {
+			inventory[hotbar_selection].item = ITEM_MUSHROOM_STEW;
+			selected_block = hand_block();
+		}
+		return 1;
+	}
+	if (m->kind == MOB_MUSHROOM_COW && !mobs_is_baby(m) && hand_item() == ITEM_SHEARS) {
+		/* shorn, it is an ordinary cow and leaves five red mushrooms */
+		mob_say(m, SOUND_MOB_SPECIAL); /* mob.sheep.shear */
+		m->kind = MOB_COW;
+		blast_effect(m->x, m->y + mob_box_height(m) * 0.5f, m->z, 1.0f); /* largeexplode */
+		hand_item_damage(1);
+		spawn_entity_item(m->x, m->y + 1.3f, m->z, BLOCK_RED_MUSHROOM, 5);
+		return 1;
+	}
+	if ((m->kind == MOB_COW || m->kind == MOB_MUSHROOM_COW) && !mobs_is_baby(m) && hand_item() == ITEM_BUCKET) {
 		/* EntityCow.interact: an empty bucket becomes a bucket of milk */
 		if (survival_active) {
 			consume_hand_item();
@@ -3948,6 +4850,10 @@ int mobs_in_view(void)
 int mobs_attack_view(void)
 {
 	int best = mob_under_crosshair();
+	if (!spectator_mode) {
+		f32 origin[3] = { player_x, player_y, player_z }, dir[3] = { sinf(yaw) * cosf(pitch), sinf(pitch), cosf(yaw) * cosf(pitch) };
+		if (projectile_deflect(origin, dir, MOB_REACH)) return 1;
+	}
 	if (best < 0) return 0;
 	{
 		/* EntityPlayer.attackTargetEntityWithCurrentItem: the held tool's damage, half again when the blow lands while falling. */
@@ -3989,9 +4895,18 @@ int mobs_monster_near(int x, int y, int z)
 	int i;
 	for (i = 0; i < MOB_MAX; ++i) {
 		const Mob *m = &mobs[i];
-		if (m->active && !m->dying && mob_is_monster(m->kind) && m->kind != MOB_SLIME && m->kind != MOB_MAGMA_CUBE && fabsf(m->x - (x + 0.5f)) <= 8.0f && fabsf(m->y - (f32)y) <= 5.0f && fabsf(m->z - (z + 0.5f)) <= 8.0f) return 1;
+		f32 near = 8.0f + mob_half_width(m); /* EntityMob only, within eight blocks of the head and five up or down */
+		if (m->active && !m->dying && mob_is_monster(m->kind) && m->kind != MOB_SLIME && m->kind != MOB_MAGMA_CUBE && m->kind != MOB_GHAST && fabsf(m->x - (f32)x) < near && m->y < (f32)y + 5.0f && m->y + mob_box_height(m) > (f32)y - 5.0f && fabsf(m->z - (f32)z) < near) return 1;
 	}
 	return 0;
+}
+
+/* EntityCreeper.onDeath: a creeper that a skeleton's arrow kills leaves one of the twelve music discs. */
+void mobs_shot_by_mob(int index, int shooter)
+{
+	Mob *m = &mobs[index];
+	if (survival_active && m->kind == MOB_CREEPER && m->dying && shooter >= 0 && shooter < MOB_MAX && mobs[shooter].kind == MOB_SKELETON)
+		mob_drop(m, ITEM_RECORD_11 + mob_rand_int(ITEM_RECORD_WARD - ITEM_RECORD_11 + 1), 1);
 }
 
 void mobs_arrow_landed(int index)

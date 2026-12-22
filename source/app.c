@@ -171,7 +171,7 @@ void draw_world_view(void)
 	configure_game_viewport();
 	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
 	render_world();
-	if (option_on[OPT_TARGET_OUTLINE]) draw_target_outline();
+	if (option_on[OPT_TARGET_OUTLINE] && !player_sleeping()) draw_target_outline();
 	if (option_on[OPT_BREAK_OVERLAY]) draw_break_overlay();
 	draw_entities();
 	arrows_draw();
@@ -216,6 +216,11 @@ int main(void)
 		PAD_ScanPads();
 		read_input(&input);
 		sound_update(ui_screen == UI_GAME && world_load_urgent());
+		/* GuiSleepMP: in bed there is nothing to do but leave it */
+		if (ui_screen == UI_GAME && player_sleeping()) {
+			if (input.pressed & (IN_SELECT | IN_JUMP | IN_BACK | IN_INVENTORY | IN_PAUSE)) leave_bed();
+			memset(&input, 0, sizeof input);
+		}
 		if (ui_screen == UI_GAME && (input.pressed & IN_PAUSE)) {
 			open_pause_menu();
 			input.pressed &= ~IN_PAUSE;
@@ -255,6 +260,7 @@ int main(void)
 		progress_update(simulation_ticks_per_frame);
 		spawner_update(simulation_ticks_per_frame);
 		update_view_fov();
+		update_sleep(simulation_ticks_per_frame);
 		update_survival(simulation_ticks_per_frame / 20.0f);
 		effects_update(simulation_ticks_per_frame);
 		chest_lid_update(simulation_ticks_per_frame / 20.0f);

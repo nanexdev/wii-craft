@@ -1,4 +1,5 @@
 #include <string.h>
+#include "books.h"
 #include "progress.h"
 #include "relics.h"
 #include "achievements.h"
@@ -1617,6 +1618,20 @@ void gui_map(GXTexObj *tex, f32 x, f32 y, f32 size, f32 at_x, f32 at_y, f32 head
 	for (i = 1; i <= 3; ++i) draw_gui_box(mx + dx * (f32)i * 1.5f - 0.75f, my + dy * (f32)i * 1.5f - 0.75f, 1.5f, 1.5f, i == 3 ? rim : mark);
 }
 
+/* GuiIngame.renderBossHealth: the bar of the icon sheet at (0, 74), filled from the row below, with the name over it. */
+static void draw_boss_bar(f32 gui_width)
+{
+	f32 share, left = floorf(gui_width * 0.5f) - 91.0f, full;
+	const char *name;
+	if (!mobs_boss(&share, &name)) return;
+	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
+	gui_bind(&hud_icons_texture);
+	full = floorf(share * 183.0f);
+	gui_sprite(left, 12.0f, 182.0f, 5.0f, 0.0f, 74.0f, 182.0f, 5.0f, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+	if (full > 0.0f) gui_sprite(left, 12.0f, full, 5.0f, 0.0f, 79.0f, full, 5.0f, HUD_ICONS_SIZE, HUD_ICONS_SIZE, MENU_WHITE);
+	gui_text_shadow(name, floorf((gui_width - (f32)font_text_width(name)) * 0.5f), 2.0f, MENU_WHITE);
+}
+
 void draw_hud(void)
 {
 	f32 gui_width = (f32)viewport_width / GUI_SCALE;
@@ -1652,14 +1667,22 @@ void draw_hud(void)
 		if (player_air < PLAYER_AIR_MAX) draw_air_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 27.0f - mount_rise);
 		if (horse && horse->saddled) draw_jump_bar(left, top - HUD_XP_GAP);
 		else draw_xp_bar(left, top - HUD_XP_GAP, gui_width);
-		if (sleep_fade() > 0.0f) {
-			GXColor black = { 0, 0, 0, (u8)(sleep_fade() * 255.0f) };
-			draw_gui_box(0.0f, 0.0f, gui_width, gui_height, black);
-		}
 	} else if (mobs_ridden_horse() && mobs_ridden_horse()->saddled) {
 		draw_jump_bar(left, top - HUD_XP_GAP); /* the jump bar shows in creative too */
 	}
-	draw_crosshair(gui_width, gui_height);
+	if (!player_sleeping()) draw_crosshair(gui_width, gui_height);
+	draw_boss_bar(gui_width);
+	if (sleep_fade() > 0.0f) {
+		GXColor dark = { 0x10, 0x10, 0x20, (u8)(sleep_fade() * 255.0f) };
+		draw_gui_box(0.0f, 0.0f, gui_width, gui_height, dark);
+	}
+	if (player_sleeping()) {
+		/* GuiSleepMP: the one button, two hundred wide, forty from the bottom */
+		f32 x = gui_width * 0.5f - 100.0f, y = gui_height - 40.0f;
+		gui_bind(&widgets_texture);
+		draw_button_sprite(x, y, 200.0f, WIDGET_HOVER_V);
+		gui_text_centered("Leave Bed", gui_width * 0.5f, y + (20.0f - FONT_CELL) * 0.5f, MENU_WHITE);
+	}
 	if (player_burn_ticks > 0.0f) draw_fire_overlay(gui_width, gui_height);
 }
 
@@ -1844,12 +1867,15 @@ static void draw_keyboard(f32 gui_width, f32 gui_height, GXColor board, GXColor 
 	f32 cx = floorf(gui_width * 0.5f), top = floorf((gui_height - 200.0f) * 0.5f) + 8.0f, keys_x, keys_y, board_w = 120.0f;
 	int actions[KEY_ACTION_COUNT], count = keyboard_actions(actions), lines = keyboard_lines(), r, c, line;
 	char hint[96];
-	for (line = 0; line < lines; ++line)
+	/* a long text, a page of a book, shows the lines about the one being typed */
+	int first = lines > 8 ? key_line < 4 ? 0 : key_line > lines - 4 ? lines - 8 : key_line - 4 : 0, total = lines;
+	if (lines > 8) lines = 8;
+	for (line = 0; line < total; ++line)
 		if ((f32)font_text_width(keyboard_text(line)) + 30.0f > board_w) board_w = (f32)font_text_width(keyboard_text(line)) + 30.0f;
 	draw_gui_box(cx - floorf(board_w * 0.5f), top, board_w, 8.0f + (f32)lines * 11.0f, board);
 	for (line = 0; line < lines; ++line) {
 		char shown[ITEM_NAME_CHARS + 6];
-		snprintf(shown, sizeof shown, line == key_line ? "> %s <" : "%s", keyboard_text(line));
+		snprintf(shown, sizeof shown, line + first == key_line ? "> %s <" : "%s", keyboard_text(line + first));
 		gui_text(shown, cx - floorf((f32)font_text_width(shown) * 0.5f), top + 5.0f + (f32)line * 11.0f, ink);
 	}
 	keys_x = cx - KEY_COLUMNS * 9.0f;
@@ -1884,6 +1910,32 @@ void draw_menu_keyboard(f32 gui_width, f32 gui_height)
 	draw_keyboard(gui_width, gui_height, field, MENU_WHITE, "B Done");
 }
 
+/* GuiScreenBook: the page and its number on paper, or the keyboard over it. */
+static void draw_book(f32 gui_width, f32 gui_height)
+{
+	GXColor paper = { 236, 224, 196, 255 }, ink = { 0, 0, 0, 255 };
+	const char (*lines)[BOOK_LINE_CHARS + 1];
+	/* GuiScreenBook: the 192 pixel book two down from the top, the text 36 in and 32 down, lines nine apart */
+	f32 cx = floorf(gui_width * 0.5f), left = cx - 96.0f, top = 2.0f;
+	int mode, page, count, line;
+	char text[96];
+	if (!book_view(&mode, &page, &count, &lines)) return;
+	if (mode == BOOK_TYPE || mode == BOOK_SIGN) {
+		draw_keyboard(gui_width, gui_height, paper, ink, "B Done");
+		if (mode == BOOK_SIGN) gui_text_shadow("Enter Book Title:", cx - floorf((f32)font_text_width("Enter Book Title:") * 0.5f), 6.0f, MENU_WHITE);
+		return;
+	}
+	gui_bind(&book_texture);
+	gui_sprite(left, top, 192.0f, 192.0f, 0.0f, 0.0f, 192.0f, 192.0f, 256.0f, 256.0f, MENU_WHITE);
+	if (page + 1 < count || (mode == BOOK_VIEW && count < BOOK_PAGES)) gui_sprite(left + 120.0f, top + 154.0f, 23.0f, 13.0f, 0.0f, 192.0f, 23.0f, 13.0f, 256.0f, 256.0f, MENU_WHITE);
+	if (page > 0) gui_sprite(left + 38.0f, top + 154.0f, 23.0f, 13.0f, 0.0f, 205.0f, 23.0f, 13.0f, 256.0f, 256.0f, MENU_WHITE);
+	snprintf(text, sizeof text, "Page %d of %d", page + 1, count);
+	gui_text(text, left + 148.0f - (f32)font_text_width(text), top + 16.0f, ink);
+	for (line = 0; line < BOOK_LINES; ++line) gui_text(lines[line], left + 36.0f, top + 32.0f + (f32)line * 9.0f, ink);
+	snprintf(text, sizeof text, mode == BOOK_VIEW ? (input_gamecube ? "A Edit  Y Sign  B Close" : "A Edit  1 Sign  B Close") : "Left/Right Turn  B Close");
+	gui_text_shadow(text, cx - floorf((f32)font_text_width(text) * 0.5f), top + 182.0f, MENU_WHITE);
+}
+
 static void draw_sign_editor(f32 gui_width, f32 gui_height)
 {
 	GXColor board = { 170, 135, 83, 255 }, black = { 0, 0, 0, 255 };
@@ -1899,6 +1951,7 @@ static void draw_item_tooltip(const ItemStack *stack, f32 x, f32 y, f32 gui_widt
 	f32 w = 0.0f, h;
 	stack_display_name(stack, lines[0], sizeof lines[0]);
 	for (i = 0; i < ENCH_SLOTS && stack->ench[i]; ++i) ench_name(stack, i, lines[count++], sizeof lines[0]);
+	if (stack->item == ITEM_WRITTEN_BOOK && stack->wear) snprintf(lines[count++], sizeof lines[0], "by Player"); /* book.byAuthor */
 	for (i = 0; i < count; ++i)
 		if ((f32)font_text_width(lines[i]) > w) w = (f32)font_text_width(lines[i]);
 	h = (f32)(FONT_CELL + (count - 1) * 10);
@@ -2076,6 +2129,10 @@ static void draw_container_screen(void)
 	if (effect_panels) px = floorf(160.0f + (gui_width - 176.0f - 200.0f) * 0.5f); /* the inventory moves right to make room */
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	draw_gui_box(0.0f, 0.0f, gui_width, gui_height, dim);
+	if (container_kind == UI_BOOK) {
+		draw_book(gui_width, gui_height);
+		return;
+	}
 	if (container_kind == UI_SIGN) {
 		draw_sign_editor(gui_width, gui_height);
 		return;

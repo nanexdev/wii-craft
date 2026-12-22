@@ -51,9 +51,37 @@ typedef struct {
 	f32 timer; /* ticks left in the idle, wander or flee state */
 	f32 attack_cd; /* ticks until the next melee hit */
 	f32 fuse; /* creeper fuse, ticks */
+	s8 swell; /* EntityCreeper's state: 1 while the fuse burns, otherwise it burns back down */
+	u8 ignited; /* lit with flint and steel: nothing puts it out */
+	u16 carried; /* enderman: the block in its arms, 0 for none */
+	u8 drink; /* witch: the potion it is drinking, 0 for none */
+	f32 drink_time, fireproof_time, swift_time; /* witch: ticks left to swallow, and on what it drank */
+	u8 gear[4]; /* what it wears on head, chest, legs and feet: 1 + material as armor.tpl orders them, 0 for bare */
+	u8 gear_found; /* a bit for each of those, and 16 for the weapon, picked up off the ground: always dropped */
+	u8 loots; /* it picks up what it finds */
+	u8 breaker; /* a zombie that breaks wooden doors on hard */
+	u16 wield; /* the weapon in its hand, 0 for none */
+	ItemStack found[5]; /* what it picked up, as it lay: head, chest, legs, feet, hand */
+	u8 glue, glue_kind; /* 1 + the index of the mob whose back it takes, for jockeys */
+	f32 door_time; /* ticks spent on the door */
+	f32 reinforce; /* a zombie's chance to call another when struck, on hard */
+	f32 cure_time; /* zombie villager: ticks to being a villager again, 0 when not being cured */
+	f32 summon_time; /* silverfish: ticks until it wakes the ones hidden near */
+	f32 born_time; /* wither: ticks left swelling and unhurtable after it is built */
+	f32 break_time; /* wither: ticks after a blow until it breaks what is round it */
+	u8 effect; /* a spider's lasting potion on hard: 1 speed, 2 strength, 3 regeneration, 4 invisibility */
+	f32 under, breath_time; /* ticks its head has been under water, and of a witch's water breathing left */
+	f32 stare, chase_delay; /* an enderman: ticks it has been looked at, and spent too far from its foe */
+	u8 kb_resist; /* per cent of blows that do not move it: a zombie's spawn bonus */
+	f32 sight_bonus; /* a zombie's follow range is this much of itself longer, 0 for none */
+	u8 boss_init; /* the wither's or dragon's own state has been set up for this slot */
+	f32 weak_time; /* ticks of weakness left, from a splash potion */
+	f32 slow_time, strength_time, regen_time, poison_time, invis_time; /* and of the rest */
+	u32 fx_strong; /* bit FX_ set while that effect is at its second level */
 	f32 burn; /* ticks left on fire from daylight or lava */
 	f32 lava_time; /* ticks to the next lava burn */
 	f32 see_time; /* ticks the target has been in sight, for ranged attackers */
+	f32 alert_until; /* the age until which a mob that lost sight of the player still knows of them */
 	f32 shoot_timer; /* ticks until the next arrow, -1 when not counting */
 	u8 ranged_hold; /* a ranged attacker in range stands still instead of closing in */
 	u8 aiming; /* the bow is drawn */
@@ -195,6 +223,45 @@ int mobs_horse_type(int index);
 const char *mobs_horse_title(int index);
 /* The chests of all donkeys and mules for the save, NULL when there is none. */
 const void *mobs_packs(u32 *bytes);
+/* The block an enderman holds and where to draw it, or 0. */
+int mobs_carried(int index, f32 at[3], f32 *yaw_out);
+/* The hit of a fireball the player sent back. */
+void mobs_deflected_hit(int index, f32 amount);
+/* A splash potion of weakness reached the mob. */
+/* A splash potion's lasting effect on a mob, FX_ of effects.h; the undead, spiders and bosses are proof against some. */
+void mobs_effect(int index, int fx, int ticks, int amp);
+/* The wither built from soul sand and skulls: it starts small, unhurtable, and ends it with a blast. */
+void mobs_summon_wither(f32 x, f32 y, f32 z);
+/* The boss last drawn, for the bar at the top: its name and what is left of it from 0 to 1. Returns 0 when there is none. */
+int mobs_boss(f32 *share, const char **name);
+void mobs_boss_seen(const Mob *m);
+void mobs_draw_wither_skull(f32 x, f32 y, f32 z, f32 vx, f32 vy, f32 vz, int blue);
+void mobs_heal(int index, f32 amount);
+int mobs_deflects_arrows(int index);
+
+/* What a wither or an ender dragon keeps beside its Mob, see boss.inc. */
+#define BOSS_TRAIL 64
+typedef struct {
+	f32 trail[BOSS_TRAIL][2]; /* the dragon's yaw and height, one entry a tick */
+	int at;
+	f32 clock; /* what is left of the running tick */
+	f32 move[3]; /* this tick's travel */
+	f32 yaw, yaw_speed; /* dragon, in the game's degrees */
+	f32 anim, anim_prev; /* wing beats so far, and a tick before */
+	int tick;
+	f32 target[3];
+	f32 heads[2][2]; /* the wither's side heads: yaw and pitch in degrees */
+	s16 head_target[3]; /* mob index, -2 the player, -1 none */
+	f32 head_next[2], shoot_wait;
+	u8 head_idle[2];
+	f32 hurt_time, death;
+	s16 crystal;
+	u8 chase_player, force, slowed, head_hit;
+} MobBoss;
+const MobBoss *mobs_boss_state(const Mob *m);
+void mobs_dragon_trail(const Mob *m, int back, f32 out[2]);
+/* Lets the silverfish of an infested block out into its cell. */
+void mobs_hatch_egg(int x, int y, int z);
 void mobs_packs_restore(const void *data, u32 bytes);
 /* Use on a fence: ties the led mobs to it, or frees those tied there. Returns 1 when it did either. */
 int mobs_post_use(int x, int y, int z);
@@ -210,9 +277,15 @@ typedef struct {
 	u8 tame, sitting, collar, horse_armour, temper, horse_type, pack, name;
 	f32 max_health, run_speed, jump_strength;
 	s32 post[3]; /* added after SECTION_PETS, whose records end at jump_strength */
+	/* added after SECTION_LEASHED_PETS, whose records end at post */
+	u8 gear[4], gear_found, loots;
+	u16 wield;
+	f32 cure_time;
+	ItemStack found[5];
 } MobRecord;
 #define MOB_RECORD_PET_BYTES 52
 #define MOB_RECORD_OLD_BYTES 32
+#define MOB_RECORD_LEASH_BYTES 64
 /* Every persistent mob, live or put aside, into out (MOB_STASH_MAX + MOB_MAX records). Returns the count. */
 int mobs_pack(MobRecord *out);
 /* Takes saved records of stride bytes each; each returns to the world once the player is near it. */
@@ -231,6 +304,7 @@ void mobs_hurt_cell(int x, int y, int z, f32 amount);
 int mobs_monster_near(int x, int y, int z);
 /* After a player's arrow: a skeleton shot dead from fifty blocks off is Sniper Duel. */
 void mobs_arrow_landed(int index);
+void mobs_shot_by_mob(int index, int shooter); /* after another mob's arrow has struck */
 void mobs_push(int index, f32 vx, f32 vy, f32 vz);
 /* A pumpkin was just placed at the cell: when two snow blocks lie under it, they and the pumpkin become a snow golem. Returns 1 when they did. */
 int mobs_try_build_golem(int x, int y, int z);

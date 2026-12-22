@@ -432,6 +432,7 @@
 #define DETECTOR_RAIL_TILE 363
 #define ACTIVATOR_RAIL_TILE 367
 #define SKULL_TILE 371 /* per head: top, bottom, front, back, right, left */
+#define DRAGON_EGG_TILE 401
 #define FIRE_TILE 159 /* the first frame of the fire, for the inventory icon; the block itself draws from fire_strip.tpl */
 #define FIRE_MAX 192 /* fire blocks drawn at once */
 
@@ -918,7 +919,7 @@ typedef struct {
 	u8 block;
 	u8 count;
 	u8 min_y;
-	u8 max_y;
+	u16 max_y;
 	u8 size;
 	u8 triangular;
 } OreSpec;
@@ -1122,7 +1123,7 @@ typedef struct {
 } SectionHeader;
 
 /* Section ids. A chest or other block entity adds its own id here with its own payload. */
-enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16, SECTION_PETS = 17, SECTION_LEASHED_PETS = 18, SECTION_PACKS = 19, SECTION_CARTS = 20, SECTION_HANGINGS = 21, SECTION_MAPS = 22, SECTION_TRADERS = 23, SECTION_STATS = 24 };
+enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16, SECTION_PETS = 17, SECTION_LEASHED_PETS = 18, SECTION_PACKS = 19, SECTION_CARTS = 20, SECTION_HANGINGS = 21, SECTION_MAPS = 22, SECTION_TRADERS = 23, SECTION_STATS = 24, SECTION_BOOKS = 25, SECTION_GEARED_MOBS = 26 };
 
 /* Button edges and held bits, plus movement and look rates in -1..1. */
 typedef struct {

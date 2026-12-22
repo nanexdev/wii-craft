@@ -1,3 +1,4 @@
+#include "genlayer.h"
 #include "worldgen.h"
 #include "blocks.h"
 #include "caves.h"
@@ -541,10 +542,10 @@ int carve_chunk_step(WorldChunk *chunk)
 
 
 /* Per-chunk counts, vein sizes and height ranges from the 1.7.10 BiomeDecorator. Lapis is triangular, peaking at y 16 over 0 to 32.
- * Dirt and gravel run to CHUNK_HEIGHT instead of vanilla 256, the height limit of this world. */
+ * Dirt and gravel run to 256 as vanilla's do; the tries above this world's top place nothing, as vanilla's in the open air. */
 static const OreSpec ore_specs[] = {
-	{ BLOCK_DIRT, 20, 0, CHUNK_HEIGHT, 32, 0 },
-	{ BLOCK_GRAVEL, 10, 0, CHUNK_HEIGHT, 32, 0 },
+	{ BLOCK_DIRT, 20, 0, 256, 32, 0 },
+	{ BLOCK_GRAVEL, 10, 0, 256, 32, 0 },
 	{ BLOCK_COAL_ORE, 20, 0, 128, 16, 0 },
 	{ BLOCK_IRON_ORE, 20, 0, 64, 8, 0 },
 	{ BLOCK_GOLD_ORE, 2, 0, 32, 8, 0 },
@@ -554,10 +555,15 @@ static const OreSpec ore_specs[] = {
 };
 
 /* WorldGenMinable.generate: a vein is `size` overlapping ellipsoids laid along a random diagonal through the attempt point.
- * Each ellipsoid replaces stone only. Veins are clipped to this chunk, a documented deviation: vanilla writes into neighbouring chunks. */
-static void place_vein(WorldChunk *chunk, u8 block, int size, int local_x, int y, int local_z, JavaRandom *rand)
+ * Each ellipsoid replaces stone only. The line is laid 8 blocks on from the attempt point, so it lands across the chunk it was tried in and
+ * the next one each way; local_x and local_z are counted from the chunk being filled, and only the part inside it is written. */
+static void place_vein(WorldChunk *chunk, BlockId block, int size, int local_x, int y, int local_z, JavaRandom *rand)
 {
-	f32 angle = rand_float(rand) * PI;
+	/* most of a neighbour's veins never come near this chunk, and are dropped before any of the work */
+	f32 reach = (f32)size * (1.0f / 8.0f + 1.0f / 16.0f) + 0.5f, mid_x = (f32)(local_x + 8), mid_z = (f32)(local_z + 8);
+	f32 angle;
+	if (mid_x + reach < 0.0f || mid_x - reach >= (f32)CHUNK_SIZE || mid_z + reach < 0.0f || mid_z - reach >= (f32)CHUNK_SIZE || y - size / 16 - 3 >= CHUNK_HEIGHT) return;
+	angle = rand_float(rand) * PI;
 	f64 x0 = (f64)((f32)(local_x + 8) + sinf(angle) * (f32)size / 8.0f);
 	f64 x1 = (f64)((f32)(local_x + 8) - sinf(angle) * (f32)size / 8.0f);
 	f64 z0 = (f64)((f32)(local_z + 8) + cosf(angle) * (f32)size / 8.0f);
@@ -601,29 +607,63 @@ static void place_vein(WorldChunk *chunk, u8 block, int size, int local_x, int y
 	}
 }
 
-/* One ore spec per decorate step. Each attempt has its own JavaRandom, seeded from the chunk, the attempt and the spec, so a chunk
- * always gets the same veins. Draw order per attempt: x, then y (one draw, or two for triangular), then z. */
+/* A chunk's veins reach into it from the four chunks that try them there: itself, and the ones before it along x, z and both. */
+#define ORE_SOURCES 4
+
+/* One ore spec per decorate step. Each attempt has its own JavaRandom, seeded from the chunk that tries it, the attempt and the spec, so every
+ * chunk a vein crosses lays the same one. Draw order per attempt: x, then y (one draw, or two for triangular), then z. */
 void place_ore_spec(WorldChunk *chunk, int spec)
 {
 	const OreSpec *ore = &ore_specs[spec];
-	int attempt;
-	for (attempt = 0; attempt < ore->count; ++attempt) {
-		JavaRandom rand;
-		u32 hi = hash3(chunk->chunk_x, attempt, chunk->chunk_z, 100 + (u32)spec);
-		u32 lo = hash3(chunk->chunk_z, attempt, chunk->chunk_x, 300 + (u32)spec);
-		int x, y, z;
-		jrand_set_seed(&rand, ((u64)hi << 32) | (u64)lo);
-		x = jrand_next_int(&rand, CHUNK_SIZE);
-		if (ore->triangular) {
-			int range = (ore->max_y - ore->min_y) / 2;
-			y = jrand_next_int(&rand, range);
-			y += jrand_next_int(&rand, range);
-			y += ore->min_y;
-		} else {
-			y = ore->min_y + jrand_next_int(&rand, ore->max_y - ore->min_y);
+	int source, attempt;
+	for (source = 0; source < ORE_SOURCES; ++source) {
+		int back_x = source & 1, back_z = source >> 1, cx = chunk->chunk_x - back_x, cz = chunk->chunk_z - back_z;
+		for (attempt = 0; attempt < ore->count; ++attempt) {
+			JavaRandom rand;
+			u32 hi = hash3(cx, attempt, cz, 100 + (u32)spec);
+			u32 lo = hash3(cz, attempt, cx, 300 + (u32)spec);
+			int x, y, z;
+			jrand_set_seed(&rand, ((u64)hi << 32) | (u64)lo);
+			x = jrand_next_int(&rand, CHUNK_SIZE);
+			if (ore->triangular) {
+				int range = (ore->max_y - ore->min_y) / 2;
+				y = jrand_next_int(&rand, range);
+				y += jrand_next_int(&rand, range);
+				y += ore->min_y;
+			} else {
+				y = ore->min_y + jrand_next_int(&rand, ore->max_y - ore->min_y);
+			}
+			z = jrand_next_int(&rand, CHUNK_SIZE);
+			place_vein(chunk, ore->block, ore->size, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
 		}
+	}
+}
+
+/* BiomeGenHills.decorate (Extreme Hills, its edge and Plus): emerald ore one block at a time, 3 to 8 tries between y 4 and 31, then seven veins of eight infested stone below y 64.
+ * One source chunk per step. Its biome is the one at its far corner, where ChunkProviderGenerate.populate reads it. Emeralds are set where tried, the veins 8 blocks on like any ore. */
+static void place_hills(WorldChunk *chunk, int source)
+{
+	int back_x = source & 1, back_z = source >> 1, cx = chunk->chunk_x - back_x, cz = chunk->chunk_z - back_z, i, count;
+	JavaRandom rand;
+	u8 legacy;
+	biome_blocks((cx + 1) * CHUNK_SIZE, (cz + 1) * CHUNK_SIZE, 1, 1, &legacy);
+	/* extreme hills, their edge, and both of the plus kinds */
+	if (legacy != 3 && legacy != 20 && legacy != 34 && legacy != 131 && legacy != 162) return;
+	if (!source) {
+		jrand_set_seed(&rand, ((u64)hash3(cx, 1, cz, 520) << 32) | (u64)hash3(cz, 1, cx, 521));
+		count = 3 + jrand_next_int(&rand, 6);
+		for (i = 0; i < count; ++i) {
+			int x = jrand_next_int(&rand, CHUNK_SIZE), y = jrand_next_int(&rand, 28) + 4, z = jrand_next_int(&rand, CHUNK_SIZE);
+			if (chunk_block(chunk, x, y, z) == BLOCK_STONE) chunk_set_block(chunk, x, y, z, BLOCK_EMERALD_ORE);
+		}
+	}
+	for (i = 0; i < 7; ++i) {
+		int x, y, z;
+		jrand_set_seed(&rand, ((u64)hash3(cx, i, cz, 522) << 32) | (u64)hash3(cz, i, cx, 523));
+		x = jrand_next_int(&rand, CHUNK_SIZE);
+		y = jrand_next_int(&rand, 64);
 		z = jrand_next_int(&rand, CHUNK_SIZE);
-		place_vein(chunk, ore->block, ore->size, x, y, z, &rand);
+		place_vein(chunk, BLOCK_STONE_MONSTER_EGG, 8, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
 	}
 }
 
@@ -2193,7 +2233,7 @@ static void place_plant_row(WorldChunk *chunk, const u8 biomes[CHUNK_SIZE][CHUNK
  */
 #define DECORATE_LAKE_STEPS (2 * LAKE_SOURCE_COUNT)
 #define DECORATE_ORE_STEP DECORATE_LAKE_STEPS
-#define DECORATE_ORE_STEPS ORE_SPEC_COUNT
+#define DECORATE_ORE_STEPS (ORE_SPEC_COUNT + ORE_SOURCES)
 #define DECORATE_BED_STEP (DECORATE_ORE_STEP + DECORATE_ORE_STEPS)
 #define DECORATE_BED_STEPS 3
 #define DECORATE_ICE_STEP (DECORATE_BED_STEP + DECORATE_BED_STEPS)
@@ -2215,7 +2255,8 @@ int decorate_chunk_step(WorldChunk *chunk)
 		if (step < LAKE_SOURCE_COUNT) place_water_lake_source(chunk, step);
 		else place_lava_lake_source(chunk, step - LAKE_SOURCE_COUNT);
 	} else if (step < DECORATE_BED_STEP) {
-		place_ore_spec(chunk, step - DECORATE_ORE_STEP);
+		if (step - DECORATE_ORE_STEP < ORE_SPEC_COUNT) place_ore_spec(chunk, step - DECORATE_ORE_STEP);
+		else place_hills(chunk, step - DECORATE_ORE_STEP - ORE_SPEC_COUNT);
 	} else if (step < DECORATE_ICE_STEP) {
 		place_water_bed_step(chunk, step - DECORATE_BED_STEP);
 	} else if (step < DECORATE_TREE_STEP) {

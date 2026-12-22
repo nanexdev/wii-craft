@@ -601,7 +601,7 @@ void carts_attack_view(void)
 	c = &carts[index];
 	c->rock_dir = -c->rock_dir;
 	c->hit_time = 10.0f;
-	c->damage += (def->attack ? (f32)def->attack : 1.0f) * effect_damage_scale() * 10.0f;
+	c->damage += effect_attack(1.0f + (f32)def->attack) * 10.0f;
 	if (!instant && c->damage <= 40.0f) return;
 	break_cart(index);
 }

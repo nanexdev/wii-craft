@@ -83,7 +83,7 @@ void camera_begin(void)
 {
 	f32 cp, dx, dy, dz, reach;
 	moved = 0;
-	if (view_mode == VIEW_FIRST || spectator_mode) return;
+	if (view_mode == VIEW_FIRST || spectator_mode || player_sleeping()) return;
 	saved[0] = player_x; saved[1] = player_y; saved[2] = player_z; saved[3] = yaw; saved[4] = pitch;
 	moved = 1;
 	if (view_mode == VIEW_FRONT) {

@@ -32,3 +32,4 @@ int is_leaf_block(int block);
 int is_log_block(int block);
 int leaf_decay_pack(DecayCell *out);
 void leaf_decay_load(const DecayCell *in, int count);
+void dragon_egg_teleport(int x, int y, int z);

@@ -1,3 +1,4 @@
+#include "books.h"
 #include "progress.h"
 #include "trade.h"
 #include "relics.h"
@@ -226,7 +227,11 @@ static int equip_armor(void)
 	return 1;
 }
 
-static f32 sleep_timer; /* seconds left of the sleep fade */
+static int sleeping, sleep_x, sleep_y, sleep_z; /* the head half of the bed */
+static f32 sleep_ticks, wake_yaw, wake_pitch;
+/* movement state a bed stops, defined with the movement below */
+static int sprinting, sneaking;
+static f32 h_vel_x, h_vel_z, kick_x, kick_z;
 
 /* The instrument under a note block, as TileEntityNote picks it from the material below: rock a bass drum, sand and gravel a snare, glass a hat, wood a bass, anything else a harp. 0 harp, 1 bass drum, 2 snare, 3 hat, 4 bass. */
 static int note_instrument(int below)
@@ -287,41 +292,136 @@ static int use_jukebox(int x, int y, int z)
 	return 1;
 }
 
-/* Right click on a bed: at night the player sleeps, the night is skipped and the bed becomes the respawn point. The screen fades to black, the time jumps at its darkest and the fade lifts. */
+/* BlockBed: the direction from foot to head is kept as a face number (2 +z, 3 -z, 4 -x, 5 +x), plus 8 on the head half. */
+static void bed_step(int x, int y, int z, int *dx, int *dz)
+{
+	int dir = bdata_get(x, y, z) & 7;
+	*dx = dir == 5 ? 1 : dir == 4 ? -1 : 0;
+	*dz = dir == 2 ? 1 : dir == 3 ? -1 : 0;
+}
+
+/* BlockBed's safe exit: a cell round the head, then round the foot, with a floor under it and room for the body. */
+int bed_safe_exit(int x, int y, int z, int *out_x, int *out_z)
+{
+	int k, i, j, dx, dz;
+	bed_step(x, y, z, &dx, &dz);
+	for (k = 0; k <= 1; ++k)
+		for (i = x - dx * k - 1; i <= x - dx * k + 1; ++i)
+			for (j = z - dz * k - 1; j <= z - dz * k + 1; ++j) {
+				if (!is_solid(block_at(i, y - 1, j)) || is_collidable(block_at(i, y, j)) || is_collidable(block_at(i, y + 1, j))) continue; /* a bed itself is no place to stand */
+				*out_x = i;
+				*out_z = j;
+				return 1;
+			}
+	return 0;
+}
+
+int player_sleeping(void)
+{
+	return sleeping;
+}
+
+/* EntityPlayer.wakeUpPlayer: up beside the bed, and set_spawn makes it the place to come back to. */
+static void wake_up(int immediately, int set_spawn)
+{
+	int x = sleep_x, z = sleep_z, y = sleep_y;
+	if (!sleeping) return;
+	sleeping = 0;
+	sleep_ticks = immediately ? 0.0f : 100.0f;
+	if (block_at(sleep_x, sleep_y, sleep_z) == BLOCK_BED && !bed_safe_exit(sleep_x, sleep_y, sleep_z, &x, &z)) ++y;
+	player_x = x + 0.5f;
+	player_y = y + 0.1f + PLAYER_EYE_HEIGHT;
+	player_z = z + 0.5f;
+	yaw = wake_yaw;
+	pitch = wake_pitch;
+	velocity_y = 0.0f;
+	fall_peak = player_y;
+	if (set_spawn) {
+		bed_set = 1;
+		bed_x = sleep_x; bed_y = sleep_y; bed_z = sleep_z;
+	}
+}
+
+/* GuiSleepMP's Leave Bed button, which also sets the spawn. */
+void leave_bed(void)
+{
+	wake_up(0, 1);
+}
+
+/* EntityPlayer.sleepInBedAt. */
 static void use_bed(int x, int y, int z)
 {
-	/* EntityPlayer.sleepInBedAt: at night or in a thunderstorm, with no monster about */
-	if (frame_daylight_color.r > 150 && weather_thunder() <= 0.5f) {
+	int dx, dz;
+	f32 feet = player_y - PLAYER_EYE_HEIGHT;
+	if (sleeping) return;
+	bed_step(x, y, z, &dx, &dz);
+	if (!(bdata_get(x, y, z) & 8)) {
+		x += dx;
+		z += dz;
+		if (block_at(x, y, z) != BLOCK_BED) return;
+	}
+	if ((sky_subtracted() < 4)) {
 		show_status("You can only sleep at night");
 		return;
 	}
+	if (fabsf(player_x - (f32)x) > 3.0f || fabsf(feet - (f32)y) > 2.0f || fabsf(player_z - (f32)z) > 3.0f) return;
 	if (mobs_monster_near(x, y, z)) {
 		show_status("You may not rest now, there are monsters nearby");
 		return;
 	}
-	if (sleep_timer > 0.0f) return;
-	sleep_timer = 3.0f;
-	bed_set = 1;
-	bed_x = x; bed_y = y; bed_z = z;
+	boats_dismount();
+	carts_dismount();
+	mobs_dismount();
+	sleeping = 1;
+	sleep_ticks = 0.0f;
+	sleep_x = x; sleep_y = y; sleep_z = z;
+	wake_yaw = yaw;
+	wake_pitch = pitch;
+	/* EntityRenderer.orientCamera: lying toward the head end, looking level down the bed to its foot */
+	player_x = x + 0.5f + 0.4f * (f32)dx;
+	player_y = y + 1.0575f;
+	player_z = z + 0.5f + 0.4f * (f32)dz;
+	yaw = atan2f((f32)-dx, (f32)-dz);
+	pitch = 0.0f;
+	velocity_y = 0.0f;
+	h_vel_x = h_vel_z = kick_x = kick_z = 0.0f;
+	sprinting = 0;
+	sneaking = 0;
+	sneak_latched = 0;
+	view_sneak_dip = 0.0f;
+	fall_peak = player_y;
 }
 
-void update_sleep(f32 dt)
+/* A hundred ticks asleep skips to the next morning and clears the weather; the dark lifts over the ten ticks after waking. */
+void update_sleep(f32 ticks)
 {
-	f32 before = sleep_timer;
-	if (sleep_timer <= 0.0f) return;
-	sleep_timer -= dt;
-	if (before > 2.0f && sleep_timer <= 2.0f) {
-		day_epoch = gettime() - millisecs_to_ticks((u32)(0.02f * (f32)DAY_LENGTH_MS)); /* just after dawn */
+	if (!sleeping) {
+		if (sleep_ticks > 0.0f) {
+			sleep_ticks += ticks;
+			if (sleep_ticks >= 110.0f) sleep_ticks = 0.0f;
+		}
+		return;
+	}
+	sleep_ticks += ticks;
+	if (sleep_ticks > 100.0f) sleep_ticks = 100.0f;
+	if (block_at(sleep_x, sleep_y, sleep_z) != BLOCK_BED) {
+		wake_up(1, 0);
+	} else if ((sky_subtracted() < 4)) {
+		wake_up(0, 1);
+	} else if (sleep_ticks >= 100.0f) {
+		u64 day = millisecs_to_ticks(DAY_LENGTH_MS);
+		day_epoch -= day - diff_ticks(day_epoch, gettime()) % day;
+		wake_up(0, 1);
 		weather_clear();
 	}
-	if (sleep_timer < 0.0f) sleep_timer = 0.0f;
 }
 
+/* GuiIngame: the screen darkens over the hundred ticks, to 220 of 255 of a very dark blue. */
 f32 sleep_fade(void)
 {
-	f32 elapsed = 3.0f - sleep_timer;
-	if (sleep_timer <= 0.0f) return 0.0f;
-	return elapsed < 1.0f ? elapsed : (elapsed < 2.0f ? 1.0f : 3.0f - elapsed);
+	f32 f = sleep_ticks / 100.0f;
+	if (f > 1.0f) f = 1.0f - (sleep_ticks - 100.0f) / 10.0f;
+	return f < 0.0f ? 0.0f : f * (220.0f / 255.0f);
 }
 
 /* Places a bed: the foot on the clicked top face, the head one cell ahead of the player, both on solid ground. */
@@ -432,7 +532,7 @@ static int use_item_on_target(void)
 static int is_usable(int block)
 {
 	return device_usable(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST ||
-		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X || decor_usable(block) || redstone_usable(block);
+		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X || block == BLOCK_DRAGON_EGG || decor_usable(block) || redstone_usable(block);
 }
 
 /* ItemSword: holding place with a sword raises it. A block that answers a press takes the press first. */
@@ -481,6 +581,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			}
 			if (carts_place(item)) return;
 			if (relics_use_item(pressed)) return;
+			if (books_use(pressed)) return;
 			if (projectile_use(item)) return;
 			if (item == ITEM_FISHING_ROD) {
 				fishing_use();
@@ -514,6 +615,11 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 	}
 	if (use_blocks && device_usable(block_at(target_x, target_y, target_z))) {
 		if (pressed & IN_PLACE) device_use(target_x, target_y, target_z);
+		return;
+	}
+	/* BlockDragonEgg: a punch outside creative, or a use, sends it off instead */
+	if (block_at(target_x, target_y, target_z) == BLOCK_DRAGON_EGG && (((pressed & IN_DESTROY) && survival_active) || (use_blocks && (pressed & IN_PLACE)))) {
+		dragon_egg_teleport(target_x, target_y, target_z);
 		return;
 	}
 	if (use_blocks) {
@@ -837,6 +943,7 @@ int hurt_player_raw(f32 amount)
 		amount -= hurt_last;
 		hurt_last = full;
 	}
+	wake_up(1, 0); /* a blow throws the sleeper out of bed */
 	stat_add(STAT_TAKEN, (u32)(amount * 10.0f + 0.5f));
 	if (absorption > 0.0f) {
 		f32 taken = fminf(absorption, amount);
@@ -856,7 +963,8 @@ int hurt_player_raw(f32 amount)
 		hurt_front = 0.0f;
 	}
 	if (health < 0.0f) health = 0.0f;
-	sleep_timer = 0.0f;
+	sleeping = 0;
+	sleep_ticks = 0.0f;
 	return 1;
 }
 
@@ -1122,6 +1230,7 @@ void update_player(const InputState *in)
 	f32 forward = in->forward, strafe = in->strafe, dx, dz, feet, next_y, climb = 0.0f, speed_scale = 1.0f;
 	f32 old_x = player_x, old_z = player_z, moved, support, next_top;
 	int grounded, climbing, swimming, fluid, was_ground = on_ground, flight_toggled = 0, ground_walk;
+	if (sleeping) return; /* the bed holds the body still */
 	yaw += in->yaw_rate * 0.045f;
 	pitch += in->pitch_rate * 0.025f;
 	yaw = fmodf(yaw, 2.0f * PI);

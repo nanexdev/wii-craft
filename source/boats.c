@@ -374,7 +374,7 @@ void boats_attack_view(void)
 	b = &boats[index];
 	b->rock_dir = -b->rock_dir;
 	b->hit_time = 10.0f;
-	b->damage += (def->attack ? (f32)def->attack : 1.0f) * effect_damage_scale() * 10.0f;
+	b->damage += effect_attack(1.0f + (f32)def->attack) * 10.0f;
 	if (!instant && b->damage <= 40.0f) return;
 	if (!instant) spawn_entity_item(b->x, b->y, b->z, ITEM_BOAT, 1);
 	b->active = 0;

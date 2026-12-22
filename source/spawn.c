@@ -141,26 +141,13 @@ void spawn_at_world(const char *loading_text)
 }
 
 /* BlockBed.func_149977_a: the first of the cells about the bed with ground under it and room for a body. */
-static int beside_bed(int *out_x, int *out_z)
-{
-	int x, z;
-	for (x = bed_x - 1; x <= bed_x + 1; ++x)
-		for (z = bed_z - 1; z <= bed_z + 1; ++z) {
-			if (!is_solid(block_at(x, bed_y - 1, z)) || is_solid(block_at(x, bed_y, z)) || is_solid(block_at(x, bed_y + 1, z))) continue;
-			*out_x = x;
-			*out_z = z;
-			return 1;
-		}
-	return 0;
-}
-
 void respawn_player(void)
 {
 	static const char *const text = "Downloading terrain";
 	if (bed_set) {
 		int x, z;
 		load_around(bed_x + 0.5f, bed_z + 0.5f, text);
-		if (block_at(bed_x, bed_y, bed_z) == BLOCK_BED && beside_bed(&x, &z)) {
+		if (block_at(bed_x, bed_y, bed_z) == BLOCK_BED && bed_safe_exit(bed_x, bed_y, bed_z, &x, &z)) {
 			player_x = x + 0.5f;
 			player_z = z + 0.5f;
 			stand_at(bed_y + 0.1f);

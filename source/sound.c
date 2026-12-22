@@ -887,6 +887,14 @@ void sound_play_item_break(void)
 	sfx_play(SOUND_BREAK_VOICE, sfx_pick(&sfx_itembreak), pitch_percent(0.8f + sound_unit() * 0.4f), 80, SOUND_CATEGORY_PLAYERS);
 }
 
+/* creeper.primed is random.fuse at volume 1, pitch 0.5. */
+void sound_play_primed_at(f32 x, f32 y, f32 z)
+{
+	f32 gain, pan;
+	if (!mob_sound_mix(x, y, z, 1.0f, &gain, &pan)) return;
+	sfx_play_pan(SOUND_SWIM_VOICE, sfx_pick(&sfx_fuse), 50, (int)(100.0f * gain), mob_category(MOB_CREEPER), pan);
+}
+
 /* ItemFlintAndSteel: fire.ignite at volume 1, pitch 0.8 + 0.4 r. */
 void sound_play_ignite(void)
 {
@@ -1187,6 +1195,16 @@ void sound_play_bow(f32 pitch)
 void sound_play_explosion(void)
 {
 	sfx_play(SOUND_EXPLOSION_VOICE, sfx_pick(&sfx_explode), 100, EXPLOSION_VOLUME, SOUND_CATEGORY_BLOCKS);
+}
+
+/* Explosion.doExplosionB: random.explode at volume 4, so heard four chunks off, at a pitch of 0.7 give or take a fifth. */
+void sound_play_explosion_at(f32 x, f32 y, f32 z)
+{
+	f32 gain, pan;
+	u32 pitch;
+	if (!mob_sound_mix(x, y, z, 4.0f, &gain, &pan)) return;
+	pitch = 56u + (sound_random() % 15u) + (sound_random() % 15u);
+	sfx_play_pan(SOUND_EXPLOSION_VOICE, sfx_pick(&sfx_explode), pitch, (int)(EXPLOSION_VOLUME * gain), SOUND_CATEGORY_BLOCKS, pan);
 }
 
 void sound_play_bowhit(void)

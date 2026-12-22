@@ -1,5 +1,6 @@
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
 #include "blockticks.h"
 #include "blockdata.h"
 #include "blocks.h"
@@ -7,6 +8,7 @@
 #include "items.h"
 #include "lighting.h"
 #include "mobs.h"
+#include "particles.h"
 #include "sound.h"
 #include "state.h"
 #include "world.h"
@@ -54,7 +56,7 @@ int is_log_block(int block)
 
 static int falls(int block)
 {
-	return block == BLOCK_SAND || block == BLOCK_RED_SAND || block == BLOCK_GRAVEL || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X;
+	return block == BLOCK_SAND || block == BLOCK_RED_SAND || block == BLOCK_GRAVEL || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X || block == BLOCK_DRAGON_EGG;
 }
 
 /* BlockFalling.func_149831_e: air, fire and fluids give way. */
@@ -240,6 +242,29 @@ static int start_fall(int x, int y, int z)
 		return 1;
 	}
 	return 0;
+}
+
+static f32 egg_rand(void) { return (f32)rand() / ((f32)RAND_MAX + 1.0f); }
+
+/* BlockDragonEgg: touched, it jumps to the first empty cell of up to a thousand picks within 15 across and 7 up or down. */
+void dragon_egg_teleport(int x, int y, int z)
+{
+	int tries, i;
+	for (tries = 0; tries < 1000; ++tries) {
+		int nx = x + (int)(egg_rand() * 16.0f) - (int)(egg_rand() * 16.0f);
+		int ny = y + (int)(egg_rand() * 8.0f) - (int)(egg_rand() * 8.0f);
+		int nz = z + (int)(egg_rand() * 16.0f) - (int)(egg_rand() * 16.0f);
+		if (ny < 0 || ny >= CHUNK_HEIGHT || !loaded(nx, nz) || block_at(nx, ny, nz) != BLOCK_AIR) continue;
+		set_block(nx, ny, nz, BLOCK_DRAGON_EGG);
+		set_block(x, y, z, BLOCK_AIR);
+		/* portal motes strung between the two places */
+		for (i = 0; i < 128; ++i) {
+			f32 t = egg_rand();
+			spawn_spark(x + (nx - x) * t + egg_rand(), y + (ny - y) * t + egg_rand() - 0.5f, z + (nz - z) * t + egg_rand(),
+				(egg_rand() - 0.5f) * 0.2f, (egg_rand() - 0.5f) * 0.2f, (egg_rand() - 0.5f) * 0.2f, 0xa040e0u);
+		}
+		return;
+	}
 }
 
 static void update_falling(f32 ticks)

@@ -8,8 +8,8 @@ extern GXRModeObj *video_mode;
 extern void *framebuffers[2];
 extern u32 framebuffer_index;
 extern TPLFile block_texture_tpl, tint_texture_tpl, water_texture_tpl, lava_texture_tpl, sky_texture_tpl, cloud_texture_tpl;
-extern TPLFile xp_orb_texture_tpl, particle_texture_tpl, fire_texture_tpl, explosion_texture_tpl, shadow_texture_tpl, underwater_texture_tpl, glint_texture_tpl;
-extern GXTexObj xp_orb_texture, particle_texture, fire_texture, explosion_texture, shadow_texture, underwater_texture, glint_texture;
+extern TPLFile xp_orb_texture_tpl, particle_texture_tpl, fire_texture_tpl, explosion_texture_tpl, shadow_texture_tpl, underwater_texture_tpl, glint_texture_tpl, book_texture_tpl;
+extern GXTexObj xp_orb_texture, particle_texture, fire_texture, explosion_texture, shadow_texture, underwater_texture, glint_texture, book_texture;
 /* Cells of fire blocks the mesher has seen, drawn each frame with the animated strip. */
 extern s32 fire_cells[FIRE_MAX][3];
 extern int fire_cell_count;

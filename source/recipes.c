@@ -411,6 +411,20 @@ int recipe_find(const ItemStack *grid, int w, int h, ItemStack *out)
 			return 1;
 		}
 	}
+	{
+		/* RecipeBookCloning: one written book and any books and quills give that many copies and one, all of them the same */
+		int written = 0, blank = 0, at = 0;
+		for (i = 0; i < w * h; ++i) {
+			if (!grid[i].count) continue;
+			if (grid[i].item == ITEM_WRITTEN_BOOK) { ++written; at = i; }
+			else if (grid[i].item == ITEM_WRITABLE_BOOK) ++blank;
+		}
+		if (written == 1 && blank && blank + 1 == count) {
+			*out = grid[at];
+			out->count = (u8)(blank + 1);
+			return 1;
+		}
+	}
 	if (count == 2) {
 		const ItemStack *a = &grid[first], *b = &grid[second];
 		int dye = mobs_dye_colour(a->item) >= 0 ? a->item : mobs_dye_colour(b->item) >= 0 ? b->item : -1;

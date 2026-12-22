@@ -3,6 +3,7 @@
 #include "render.h"
 #include "blast.h"
 #include "blocks.h"
+#include "worldgen.h"
 #include "blockdata.h"
 #include "caves.h"
 #include "chest.h"
@@ -907,17 +908,6 @@ static const f32 entity_uvs[6][4][2] = {
 	{{0,1},{1,1},{1,0},{0,0}}, {{0,1},{1,1},{1,0},{0,0}}
 };
 
-/* Point of a cube corner, centred at (cx, cy, cz) and turned around Y by the given sine and cosine. */
-static void entity_point(f32 *out, const u8 *corner, f32 cx, f32 cy, f32 cz, f32 size, f32 sin_a, f32 cos_a)
-{
-	f32 ox = ((f32)corner[0] - 0.5f) * size;
-	f32 oy = ((f32)corner[1] - 0.5f) * size;
-	f32 oz = ((f32)corner[2] - 0.5f) * size;
-	out[0] = cx + ox * cos_a + oz * sin_a;
-	out[1] = cy + oy;
-	out[2] = cz - ox * sin_a + oz * cos_a;
-}
-
 /* Centre height of a drawn entity cube: resting height plus a slow sway. */
 static f32 entity_draw_y(const Entity *e, f32 size)
 {
@@ -1016,7 +1006,8 @@ static void draw_mob_flames(void)
 		const Mob *m = &mobs[i];
 		f32 dx, dz, scale, half, bottom_up, z, planes_left, height;
 		int plane = 0;
-		if (!m->active || m->burn <= 0.0f) continue;
+		/* a blaze winding up its volley counts as alight */
+		if (!m->active || (m->burn <= 0.0f && !(m->kind == MOB_BLAZE && m->shots >= 1 && m->shots <= 4))) continue;
 		dx = m->x - player_x;
 		dz = m->z - player_z;
 		if (dx * dx + dz * dz > 48.0f * 48.0f) continue;
@@ -1348,13 +1339,13 @@ static void draw_blast(int sprites)
 }
 
 /* A dropped chest keeps its model's shape and latch, as vanilla draws it through the chest renderer. */
-static void draw_chest_drop(const Entity *e, const EntityDef *def)
+static void draw_chest_drop(const Entity *e, const EntityDef *def, GXColor light)
 {
 	ModelBox boxes[FENCE_MAX_BOXES];
 	int count = model_boxes(BLOCK_CHEST, 0, boxes), i, face, c, k;
 	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED, sin_a = sinf(angle), cos_a = cosf(angle);
 	f32 cy = entity_draw_y(e, def->size);
-	GXColor light = light_color_at(floor_to_int(e->x), floor_to_int(e->y + 0.5f), floor_to_int(e->z));
+	GX_LoadTexObj(&block_atlas_texture, GX_TEXMAP0);
 	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(24 * count));
 	for (i = 0; i < count; ++i) {
 		f32 lo[3], hi[3];
@@ -1377,30 +1368,69 @@ static void draw_chest_drop(const Entity *e, const EntityDef *def)
 	GX_End();
 }
 
-static void draw_block_cube(const Entity *e, const EntityDef *def)
+/* The light on a dropped item: its own cell or the one above, whichever is brighter, so one resting in a slab's cell does not go black. */
+static GXColor entity_light(const Entity *e)
 {
-	int face, corner;
-	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED;
-	f32 sin_a = sinf(angle);
-	f32 cos_a = cosf(angle);
-	f32 cy = entity_draw_y(e, def->size);
-	GXColor light = light_color_at(floor_to_int(e->x), floor_to_int(e->y + 0.5f), floor_to_int(e->z));
+	int x = floor_to_int(e->x), z = floor_to_int(e->z);
+	GXColor here = light_color_at(x, floor_to_int(e->y + 0.5f), z), above = light_color_at(x, floor_to_int(e->y + 1.0f), z);
+	if (above.r > here.r) here.r = here.g = here.b = above.r;
+	if (above.a > here.a) here.a = above.a;
+	return here;
+}
+
+/* A dropped block as RenderItem has it: its own shape, each face from the atlas and tint it has in the world. Each face binds its texture, since the flat items drawn between leave theirs bound. */
+static void draw_block_cube(const Entity *e, const EntityDef *def, GXColor light)
+{
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int model = is_model(e->item), count, b, face, c, k, layer;
+	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED, sn = sinf(angle), cs = cosf(angle), cy;
 	if (e->item == BLOCK_CHEST) {
-		draw_chest_drop(e, def);
+		draw_chest_drop(e, def, light);
 		return;
 	}
-	GX_Begin(GX_QUADS, GX_VTXFMT3, 24);
-	for (face = 0; face < 6; ++face) {
-		int tile = layer_tile(e->item, face, LAYER_OPAQUE);
-		for (corner = 0; corner < 4; ++corner) {
-			f32 p[3];
-			entity_point(p, entity_faces[face][corner], e->x, cy, e->z, def->size, sin_a, cos_a);
-			GX_Position3f32(p[0], p[1], p[2]);
-			GX_Color4u8(light.r, light.g, light.b, light.a);
-			GX_TexCoord2f32(atlas_u(tile, entity_uvs[face][corner][0], &block_grid), atlas_v(tile, entity_uvs[face][corner][1], &block_grid));
+	count = model ? model_boxes(e->item, 0, boxes) : 1;
+	cy = entity_draw_y(e, def->size);
+	GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetZCompLoc(GX_FALSE);
+	for (b = 0; b < count; ++b) {
+		f32 lo[3] = { 0.0f, 0.0f, 0.0f }, hi[3] = { 1.0f, 1.0f, 1.0f };
+		if (model) model_bounds(e->item, &boxes[b], lo, hi);
+		for (face = 0; face < 6; ++face) {
+			for (layer = 0; layer <= LAYER_VINE; ++layer) {
+				int tile, tinted = 0;
+				u32 rgb = 0xFFFFFF;
+				const AtlasGrid *grid;
+				GXColor colour;
+				f32 st[4] = { 0.0f, 16.0f, 0.0f, 16.0f };
+				if (model) {
+					if (layer) break;
+					tile = model_face_tile(&boxes[b], face);
+					model_face_texels(lo, hi, face, boxes[b].flip, st);
+				} else {
+					if (!face_in_layer(e->item, face, layer)) continue;
+					tile = layer_tile(e->item, face, layer);
+					tinted = is_tinted_layer(layer);
+					if (tinted) rgb = biome_tint(BIOME_PLAINS, tint_kind(e->item));
+				}
+				grid = tinted ? &tint_grid : &block_grid;
+				colour = shade_colour(light, 1.0f, rgb);
+				GX_LoadTexObj(tinted ? &tint_texture : &block_atlas_texture, GX_TEXMAP0);
+				GX_Begin(GX_QUADS, GX_VTXFMT3, 4);
+				for (c = 0; c < 4; ++c) {
+					f32 o[3], s, t;
+					for (k = 0; k < 3; ++k) o[k] = ((box_face_corners[face][c][k] ? hi[k] : lo[k]) - 0.5f) * def->size;
+					s = (st[0] + box_face_tc[face][c][0] * (st[1] - st[0])) / 16.0f;
+					t = (st[2] + box_face_tc[face][c][1] * (st[3] - st[2])) / 16.0f;
+					GX_Position3f32(e->x + o[0] * cs + o[2] * sn, cy + o[1], e->z - o[0] * sn + o[2] * cs);
+					GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
+					GX_TexCoord2f32(atlas_u(tile, s, grid), atlas_v(tile, t, grid));
+				}
+				GX_End();
+			}
 		}
 	}
-	GX_End();
+	GX_SetZCompLoc(GX_TRUE);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
 }
 
 /* Block items that are full cubes are drawn as boxes; other items are flat, as vanilla renderItemIn2D. */
@@ -1427,12 +1457,11 @@ static void entity_flat_point(const void *ctx, const f32 in[3], f32 out[3])
 }
 
 /* Spinning flat item or sprite of a non-cube block or item, extruded like a held flat item. */
-static void draw_flat_entity(const Entity *e, const EntityDef *def)
+static void draw_flat_entity(const Entity *e, const EntityDef *def, GXColor light)
 {
 	FlatItem src;
 	EntityFlatXf xf;
 	f32 angle = e->spin * 0.0174533f + e->age * ENTITY_SPIN_SPEED;
-	GXColor light = light_color_at(floor_to_int(e->x), floor_to_int(e->y + 0.5f), floor_to_int(e->z));
 	flat_item_source(&src, e->item, light);
 	xf.cx = e->x;
 	xf.cy = entity_draw_y(e, def->size);
@@ -1547,7 +1576,9 @@ void draw_entities(void)
 		const Entity *e = &entities[i];
 		const EntityDef *def = entity_def(e->kind);
 		int n, c;
+		GXColor light;
 		if (!e->active || def->draw != DRAW_ITEM) continue;
+		light = entity_light(e); /* one reading for the stack: a copy spread into a wall would be black */
 		n = entity_copies(e->count);
 		for (c = 0; c < n; ++c) {
 			Entity copy = *e;
@@ -1560,9 +1591,25 @@ void draw_entities(void)
 				copy.z += ((f32)((h >> 8) & 255u) / 255.0f - 0.5f) * spread;
 				copy.y += ((f32)((h >> 16) & 255u) / 255.0f - 0.5f) * spread;
 			}
-			if (entity_item_is_cube(e->item)) draw_block_cube(&copy, def);
-			else draw_flat_entity(&copy, def);
+			if (entity_item_is_cube(e->item)) draw_block_cube(&copy, def, light);
+			else draw_flat_entity(&copy, def, light);
 		}
+	}
+	/* RenderEnderman.renderEquippedItems: the block in an enderman's arms, half size */
+	for (i = 0; i < MOB_MAX; ++i) {
+		f32 at[3], facing;
+		int block = mobs_carried(i, at, &facing);
+		Entity held;
+		EntityDef def;
+		if (!block) continue;
+		memset(&held, 0, sizeof held);
+		held.item = block;
+		def = *entity_def(0);
+		def.size = 0.5f;
+		held.x = at[0]; held.z = at[2];
+		held.spin = facing / 0.0174533f;
+		held.y = at[1] - (entity_draw_y(&held, def.size));
+		draw_block_cube(&held, &def, entity_light(&held));
 	}
 	draw_xp_orbs();
 }
