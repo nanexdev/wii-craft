@@ -1,3 +1,4 @@
+#include "lighting.h"
 #include <math.h>
 #include "achievements.h"
 #include "blockticks.h"
@@ -75,14 +76,14 @@ const ButtonMap wpad_map[] = {
 	{ WPAD_BUTTON_PLUS, IN_DEBUG | IN_DROP }, { WPAD_BUTTON_MINUS, IN_SAVE | IN_INVENTORY }, { WPAD_BUTTON_HOME, IN_PAUSE }
 };
 
-/* GameCube layout: A selects and jumps, B goes back, X cycles blocks, Y opens the inventory, Start pauses,
- * Z climbs down. The C-stick looks around, and a light press of R destroys and of L places (see read_input).
+/* GameCube layout: A selects and jumps, B goes back, X opens the inventory, Y sneaks (climbs and flies down, quick moves in a screen), Start pauses.
+ * Z switches items (see read_input). The C-stick looks around, and a light press of R destroys and of L places.
  * The click at the bottom of a trigger is left for extra functions: in the inventory it drops the stack. */
 const ButtonMap pad_map[] = {
 	{ PAD_BUTTON_UP, IN_UP }, { PAD_BUTTON_DOWN, IN_DOWN }, { PAD_BUTTON_LEFT, IN_LEFT }, { PAD_BUTTON_RIGHT, IN_RIGHT },
-	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_CYCLE },
-	{ PAD_BUTTON_Y, IN_DEBUG | IN_INVENTORY | IN_QUICK }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DROP },
-	{ PAD_TRIGGER_L, IN_DROP }, { PAD_TRIGGER_Z, IN_CLIMB_DOWN }
+	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_DEBUG | IN_INVENTORY },
+	{ PAD_BUTTON_Y, IN_CLIMB_DOWN }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DROP },
+	{ PAD_TRIGGER_L, IN_DROP }
 };
 
 /* Sets the survival rules for the current world and clears survival state. Creative and survival both start with an empty inventory. */
@@ -93,6 +94,10 @@ void reset_survival_state(void)
 	survival_peaceful = world_settings.difficulty == DIFFICULTY_PEACEFUL;
 	player_flying = 0;
 	spectator_mode = 0;
+	if (fullbright) {
+		fullbright = 0;
+		update_light_curve();
+	}
 	for (i = 0; i < INVENTORY_SLOTS; ++i) {
 		memset(&inventory[i], 0, sizeof inventory[i]);
 		inventory[i].count = 0;

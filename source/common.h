@@ -194,9 +194,12 @@
 
 #define LIGHT_MIN_BRIGHTNESS 0.05f /* brightness of light level 0, so unlit caves are dim rather than black */
 
-#define BRIGHTNESS_LEVELS 6
+#define BRIGHTNESS_LEVELS 11
 
-#define BRIGHTNESS_PERCENT_STEP 10
+#define BRIGHTNESS_PERCENT_STEP 10 /* shown per step */
+#define BRIGHTNESS_LIFT_STEP 0.01f /* light lift per step: the full slider is a tenth */
+#define FULLBRIGHT_LIFT 0.5f
+#define BRIGHTNESS_SAVE_MARK 0x40 /* set in the saved byte; without it the byte is from the old 0 to 50 percent scale */
 
 /* Bit per pass in render_world: 0 opaque, 1 tint, 2 cutout, 3 lava, 4 lava flow, 5 water, 6 wall sprites, 7 vines. */
 #define RENDER_PASS_MASK 0xFFu
@@ -845,7 +848,7 @@ enum {
 	IN_SELECT = 1u << 4, IN_BACK = 1u << 5, IN_JUMP = 1u << 6, IN_DESTROY = 1u << 7,
 	IN_PLACE = 1u << 8, IN_CYCLE = 1u << 9, IN_CLIMB_DOWN = 1u << 10, IN_DEBUG = 1u << 11,
 	IN_SAVE = 1u << 12, IN_PAUSE = 1u << 13, IN_INVENTORY = 1u << 14,
-	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18
+	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18, IN_CYCLE_BACK = 1u << 19
 };
 
 /* Survival rules: items, hearts, hunger, mining time and dropped items. Creative and adventure skip them. */
@@ -1147,7 +1150,7 @@ enum {
 	ACT_NONE, ACT_SINGLEPLAYER, ACT_UNAVAILABLE, ACT_QUIT, ACT_PLAY_WORLD, ACT_OPEN_CREATE, ACT_TO_TITLE, ACT_TO_SELECT,
 	ACT_NAME_FIELD, ACT_SEED_FIELD, ACT_MORE_OPTIONS, ACT_GAME_MODE, ACT_DIFFICULTY, ACT_CREATE_NOW, ACT_RESUME, ACT_SAVE_GAME, ACT_SAVE_QUIT,
 	ACT_OPEN_CONTROLS, ACT_CONTROLS_TAB, ACT_CONTROLS_DONE, ACT_DELETE_WORLD, ACT_BIOME_PRESET,
-	ACT_OPEN_OPTIONS, ACT_OPTION_TOGGLE, ACT_SPECTATOR_TOGGLE, ACT_BRIGHTNESS, ACT_OPTIONS_DONE,
+	ACT_OPEN_OPTIONS, ACT_OPTION_TOGGLE, ACT_SPECTATOR_TOGGLE, ACT_BRIGHTNESS, ACT_FULLBRIGHT_TOGGLE, ACT_OPTIONS_DONE,
 	ACT_OPEN_SOUND_OPTIONS, ACT_SOUND_VOLUME, ACT_SOUND_OPTIONS_DONE, ACT_RESPAWN, ACT_DEATH_TITLE, ACT_DEATH_QUIT
 };
 

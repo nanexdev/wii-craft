@@ -869,8 +869,8 @@ static const char *const wii_control_lines[] = {
 };
 
 static const char *const gc_control_lines[] = {
-	"Left stick: move", "C-stick or D-pad: look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "X: next block",
-	"Y: inventory", "In inventory: X halves,", "Y quick move, click drops", "R (light): destroy", "L (light): place", "Z: climb down", "Start: pause menu"
+	"Left stick: move", "C-stick or D-pad: look", "A: jump (select in menus)", "A twice: fly (creative)", "B: back in menus", "Z (+ D-pad): switch item",
+	"X: inventory", "Y: sneak, climb down", "In inventory: Z halves,", "Y quick move, click drops", "R (light): destroy", "L (light): place", "Start: pause menu"
 };
 
 /* Controller photo with its button list for the selected tab. */
@@ -1567,8 +1567,8 @@ static void draw_container_hints(f32 gui_width, f32 gui_height)
 	line[0] = 0;
 	if (held && !output) strcat(line, "A Place  ");
 	else if (here) strcat(line, "A Take  ");
-	if (held && !output) strcat(line, input_gamecube ? "X Place One  " : "1 Place One  ");
-	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "X Half  " : "1 Half  ");
+	if (held && !output) strcat(line, input_gamecube ? "Z Place One  " : "1 Place One  ");
+	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "Z Half  " : "1 Half  ");
 	if (!held && here) strcat(line, input_gamecube ? "Y Quick Move  " : "Z Quick Move  ");
 	if (held || (here && s->type != UT_OUT_CRAFT)) strcat(line, input_gamecube ? "R-click Drop  " : "+ Drop  ");
 	strcat(line, "B Exit");
@@ -1651,7 +1651,7 @@ static void draw_keyboard(f32 gui_width, f32 gui_height, GXColor board, GXColor 
 		if (key_row == KEY_ROWS && c == key_column) draw_gui_box(x, y, w - 1.0f, 17.0f, light);
 		gui_text(labels[actions[c]], x + floorf((w - (f32)font_text_width(labels[actions[c]])) * 0.5f), y + 4.0f, MENU_WHITE);
 	}
-	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  X Delete" : "A Type  2 Shift  1 Delete", done_hint);
+	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  Z Delete" : "A Type  2 Shift  1 Delete", done_hint);
 	gui_text(hint, cx - floorf((f32)font_text_width(hint) * 0.5f), gui_height - 20.0f, MENU_WHITE);
 }
 

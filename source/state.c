@@ -63,6 +63,7 @@ f32 view_bob_side, view_bob_dip, view_bob_roll, view_bob_tilt;
 f32 view_sneak_dip;
 
 u8 brightness_level;
+int fullbright;
 
 u32 debug_fps;
 

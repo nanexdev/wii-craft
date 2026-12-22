@@ -37,7 +37,11 @@ void load_options(void)
 	got = fread(saved, 1, sizeof(saved), file);
 	if (got >= OPT_COUNT)
 		for (i = 0; i < OPT_COUNT; ++i) option_on[i] = saved[i] ? 1 : 0;
-	if (got > OPT_COUNT && saved[OPT_COUNT] < BRIGHTNESS_LEVELS) brightness_level = saved[OPT_COUNT];
+	if (got > OPT_COUNT) {
+		u8 b = saved[OPT_COUNT];
+		if (b >= BRIGHTNESS_SAVE_MARK && b < BRIGHTNESS_SAVE_MARK + BRIGHTNESS_LEVELS) brightness_level = b - BRIGHTNESS_SAVE_MARK;
+		else if (b < BRIGHTNESS_SAVE_MARK) brightness_level = b ? BRIGHTNESS_LEVELS - 1 : 0; /* any old step above zero was at least today's top */
+	}
 	if (got >= sizeof(saved))
 		for (i = 0; i < SOUND_CATEGORY_COUNT; ++i)
 			sound_set_category_volume((SoundCategory)i, saved[OPT_COUNT + 1 + i]);
@@ -51,7 +55,7 @@ int save_options(void)
 	int i, ok;
 	if (!file) return 0;
 	for (i = 0; i < OPT_COUNT; ++i) saved[i] = option_on[i];
-	saved[OPT_COUNT] = brightness_level;
+	saved[OPT_COUNT] = BRIGHTNESS_SAVE_MARK + brightness_level;
 	for (i = 0; i < SOUND_CATEGORY_COUNT; ++i) saved[OPT_COUNT + 1 + i] = sound_get_category_volume((SoundCategory)i);
 	ok = fwrite(saved, 1, sizeof(saved), file) == sizeof(saved);
 	return fclose(file) == 0 && ok;

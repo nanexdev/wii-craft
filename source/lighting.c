@@ -54,7 +54,7 @@ u8 light_curve_lut[16];
 void update_light_curve(void)
 {
 	int level;
-	f32 lift = (f32)(brightness_level * BRIGHTNESS_PERCENT_STEP) * 0.01f;
+	f32 lift = fullbright ? FULLBRIGHT_LIFT : (f32)brightness_level * BRIGHTNESS_LIFT_STEP;
 	for (level = 0; level < 16; ++level) {
 		f32 x = (f32)level / 15.0f;
 		f32 v = LIGHT_MIN_BRIGHTNESS + (1.0f - LIGHT_MIN_BRIGHTNESS) * (x / (4.0f - 3.0f * x));

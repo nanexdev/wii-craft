@@ -34,6 +34,7 @@ extern int spectator_mode;
 extern u8 option_on[OPT_COUNT];
 extern f32 view_bob_side, view_bob_dip, view_bob_roll, view_bob_tilt;
 extern u8 brightness_level;
+extern int fullbright; /* creative only, like spectator mode it lasts until the world is left */
 extern u32 debug_fps;
 extern u32 debug_chunk_updates, chunk_update_count;
 extern u32 debug_chunks_done, chunk_done_count;

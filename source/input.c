@@ -1,4 +1,6 @@
 #include "input.h"
+#include "items.h"
+#include "menu.h"
 #include "survival.h"
 #include <ogc/lwp_watchdog.h>
 
@@ -57,6 +59,31 @@ static u32 map_buttons(u32 buttons, const ButtonMap *map, int count)
 	return actions;
 }
 
+/* Z switches items. A tap takes the next one; held, the d-pad steps back and forth and no longer turns the view. In play it acts when let go,
+ * so that the combination does not step forward first; in a screen it acts at once. Returns the pad buttons the d-pad should be read without. */
+static u32 switch_items(u32 *pressed)
+{
+	static int waiting; /* Z went down in play and the d-pad has not been used with it */
+	u32 down = PAD_ButtonsDown(0), held = PAD_ButtonsHeld(0);
+	int playing = ui_screen == UI_GAME && !inventory_open;
+	if (down & PAD_TRIGGER_Z) {
+		waiting = playing;
+		if (!playing) *pressed |= IN_CYCLE;
+	}
+	if (!playing) waiting = 0;
+	if (playing && (held & PAD_TRIGGER_Z)) {
+		if (down & PAD_BUTTON_LEFT) *pressed |= IN_CYCLE_BACK;
+		if (down & PAD_BUTTON_RIGHT) *pressed |= IN_CYCLE;
+		if (down & (PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT)) waiting = 0;
+		return PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT;
+	}
+	if (waiting && !(held & PAD_TRIGGER_Z)) {
+		waiting = 0;
+		*pressed |= IN_CYCLE;
+	}
+	return 0;
+}
+
 /* Reads both controllers into one action set; a Wii Remote and a GameCube pad can be used together. */
 void read_input(InputState *in)
 {
@@ -67,10 +94,11 @@ void read_input(InputState *in)
 	const int wpad_count = sizeof(wpad_map) / sizeof(wpad_map[0]);
 	const int pad_count = sizeof(pad_map) / sizeof(pad_map[0]);
 	f32 stick_x, stick_y, look_x, look_y;
-	u32 dirs;
+	u32 dirs, taken, cycle = 0;
 	memset(in, 0, sizeof(*in));
-	in->pressed = map_buttons(WPAD_ButtonsDown(0), wpad_map, wpad_count) | map_buttons(PAD_ButtonsDown(0), pad_map, pad_count);
-	in->held = map_buttons(WPAD_ButtonsHeld(0), wpad_map, wpad_count) | map_buttons(PAD_ButtonsHeld(0), pad_map, pad_count);
+	taken = switch_items(&cycle);
+	in->pressed = cycle | map_buttons(WPAD_ButtonsDown(0), wpad_map, wpad_count) | map_buttons(PAD_ButtonsDown(0) & ~taken, pad_map, pad_count);
+	in->held = map_buttons(WPAD_ButtonsHeld(0), wpad_map, wpad_count) | map_buttons(PAD_ButtonsHeld(0) & ~taken, pad_map, pad_count);
 	if (wd->exp.type == WPAD_EXP_NUNCHUK) {
 		const struct joystick_t *stick = &wd->exp.nunchuk.js;
 		if (stick->mag > 0.18f) {

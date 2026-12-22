@@ -557,6 +557,11 @@ static void menu_activate(const MenuSlot *slot, int direction)
 	case ACT_SPECTATOR_TOGGLE:
 		set_spectator_mode(!spectator_mode);
 		break;
+	case ACT_FULLBRIGHT_TOGGLE:
+		fullbright = !fullbright;
+		update_light_curve();
+		mark_all_loaded_dirty();
+		break;
 	case ACT_BRIGHTNESS:
 		brightness_level = (brightness_level + 1) % BRIGHTNESS_LEVELS;
 		update_light_curve();
@@ -795,8 +800,10 @@ static void build_options_slots(void)
 	snprintf(label, sizeof(label), "Brightness: %d%%", brightness_level * BRIGHTNESS_PERCENT_STEP);
 	add_slot(cx - 100.0f, 120.0f, 200.0f, 20.0f, 4, 0, SLOT_BUTTON, ACT_BRIGHTNESS, 0, label);
 	if (spectator_available()) {
-		snprintf(label, sizeof(label), "Spectator Mode: %s", spectator_mode ? "On" : "Off");
-		add_slot(cx - 100.0f, 144.0f, 200.0f, 20.0f, 5, 0, SLOT_BUTTON, ACT_SPECTATOR_TOGGLE, 0, label);
+		snprintf(label, sizeof(label), "Spectator: %s", spectator_mode ? "On" : "Off");
+		add_slot(cx - 100.0f, 144.0f, 98.0f, 20.0f, 5, 0, SLOT_BUTTON, ACT_SPECTATOR_TOGGLE, 0, label);
+		snprintf(label, sizeof(label), "Fullbright: %s", fullbright ? "On" : "Off");
+		add_slot(cx + 2.0f, 144.0f, 98.0f, 20.0f, 5, 1, SLOT_BUTTON, ACT_FULLBRIGHT_TOGGLE, 0, label);
 	}
 	add_slot(cx - 100.0f, 168.0f, 200.0f, 20.0f, 6, 0, SLOT_BUTTON, ACT_OPEN_SOUND_OPTIONS, 0, "Sound Settings...");
 	if (world_active) {

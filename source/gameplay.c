@@ -1137,8 +1137,8 @@ void update_player(const InputState *in)
 			boats_dismount();
 			mobs_dismount();
 		}
-		if (in->pressed & IN_CYCLE) {
-			hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
+		if (in->pressed & (IN_CYCLE | IN_CYCLE_BACK)) {
+			hotbar_selection = (hotbar_selection + (in->pressed & IN_CYCLE_BACK ? HOTBAR_SLOTS - 1 : 1)) % HOTBAR_SLOTS;
 			selected_block = hand_block();
 		}
 		velocity_y = 0.0f;
@@ -1172,8 +1172,8 @@ void update_player(const InputState *in)
 		}
 		if (survival_active) exhaustion += sprinting ? 0.8f : EXHAUSTION_PER_JUMP;
 	}
-	if (in->pressed & IN_CYCLE) {
-		hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
+	if (in->pressed & (IN_CYCLE | IN_CYCLE_BACK)) {
+		hotbar_selection = (hotbar_selection + (in->pressed & IN_CYCLE_BACK ? HOTBAR_SLOTS - 1 : 1)) % HOTBAR_SLOTS;
 		selected_block = hand_block();
 	}
 	/* EntityPlayerSP.onLivingUpdate: while an item is in use (blocking, eating, drawing the bow) movement is a fifth */
