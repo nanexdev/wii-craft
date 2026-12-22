@@ -1,4 +1,6 @@
 #include "world_edit.h"
+#include "devices.h"
+#include "signs.h"
 #include "blocks.h"
 #include "blockdata.h"
 #include "gameplay.h"
@@ -41,6 +43,7 @@ static void write_block(int world_x, int y, int world_z, u8 block)
 	}
 	if ((block_def(old)->flags & BF_DATA) && !(block_def(block)->flags & BF_DATA)) bdata_set(world_x, y, world_z, 0);
 	if ((old == BLOCK_CHEST && block != BLOCK_CHEST) || ((old == BLOCK_FURNACE || old == BLOCK_FURNACE_LIT) && block != BLOCK_FURNACE && block != BLOCK_FURNACE_LIT)) tile_block_removed(world_x, y, world_z);
+	if ((old == BLOCK_SIGN_STANDING || old == BLOCK_SIGN_WALL) && block != BLOCK_SIGN_STANDING && block != BLOCK_SIGN_WALL) sign_removed(world_x, y, world_z);
 	mark_neighbourhood_dirty(world_x, world_z);
 	/* Flow changes between passable fluids do not move light, so only opacity or emission changes relight. */
 	if (blocks_light(old) != blocks_light(block) || block_emission(old) != block_emission(block)) {
@@ -118,19 +121,11 @@ int plant_can_stand(int block, int x, int y, int z)
 	return 1;
 }
 
-/* A door's lower half needs solid ground under it and its upper half. The upper half needs the lower half below it. */
-static int door_supported(int block, int x, int y, int z)
-{
-	int base = door_base(block);
-	if ((block - base) & 1) return door_base(block_at(x, y - 1, z)) == base;
-	return is_solid(block_at(x, y - 1, z)) && door_base(block_at(x, y + 1, z)) == base;
-}
-
 /* A torch needs the block below it. Wall sprites need the wall they hang on. Plants need their ground, cacti also clear sides. */
 static int block_supported(int block, int x, int y, int z)
 {
 	int side = wall_side(block);
-	if (is_door(block)) return door_supported(block, x, y, z);
+	if (device_supported(block, x, y, z) >= 0) return device_supported(block, x, y, z);
 	if (block_def(block)->flags & BF_STANDS) return is_solid(block_at(x, y - 1, z));
 	if (block_def(block)->flags & BF_FLOATING) return 1; /* vines keep hanging in the air once placed */
 	if (is_plant(block) || block == BLOCK_CACTUS) return plant_can_stand(block, x, y, z);
@@ -148,10 +143,12 @@ static void break_unsupported_blocks(int x, int y, int z)
 		int tx = x + around[i][0], ty = y + around[i][1], tz = z + around[i][2];
 		int block = block_at(tx, ty, tz);
 		int plant = is_plant(block) || block == BLOCK_CACTUS;
-		int door = is_door(block);
-		if (!(is_torch(block) || is_wall_sprite(block) || plant || door) || block_supported(block, tx, ty, tz)) continue;
+		int door = is_door(block), device = door || block == BLOCK_TRAPDOOR || block == BLOCK_STONE_BUTTON || block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL;
+		if (!(is_torch(block) || is_wall_sprite(block) || plant || device) || block_supported(block, tx, ty, tz)) continue;
 		/* cane and cactus left without their base fall as items */
 		if (survival_active && (block == BLOCK_SUGAR_CANE || block == BLOCK_CACTUS)) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block, 1);
+		/* what hung on a block that went falls as its item; a door drops from its lower half only */
+		if (survival_active && device && !(door && (bdata_get(tx, ty, tz) & 1))) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block == BLOCK_OAK_DOOR ? ITEM_WOODEN_DOOR : block == BLOCK_IRON_DOOR ? ITEM_IRON_DOOR : (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) ? ITEM_SIGN : block, 1);
 		write_block(tx, ty, tz, BLOCK_AIR);
 		if (plant || door) break_unsupported_blocks(tx, ty, tz);
 	}
@@ -340,10 +337,11 @@ static void update_fluid_cell(int kind, int x, int y, int z)
 	block = fluid_block(x, y, z);
 	if (block == fluid_source(kind) || is_collidable(block) || is_partial(block) || is_torch(block) || is_wall_sprite(block)) return;
 	if (is_fluid(block) && fluid_kind(block) != kind) return;
+	if (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) return; /* a sign holds back liquid */
 	if (should_become_source(kind, x, y, z)) desired = fluid_source(kind);
 	else desired = fluid_for_amount(kind, fluid_supply(kind, x, y, z));
 	if (is_fluid(desired) && fluid_kind(desired) == kind) fluid_mix(kind, x, y, z);
-	if (desired == block || (desired == BLOCK_AIR && (is_plant(block) || block == BLOCK_FIRE))) return; /* only fluid puts a fire out, an empty fluid cell does not erase it */
+	if (desired == block || (desired == BLOCK_AIR && (is_plant(block) || block == BLOCK_FIRE || is_model(block) || is_flat(block)))) return; /* only fluid puts a fire out or washes away a button or a lily pad, an empty fluid cell does not erase them */
 	write_block(x, y, z, (u8)desired);
 	break_unsupported_blocks(x, y, z);
 	queue_fluid_neighbors(kind, x, y, z);

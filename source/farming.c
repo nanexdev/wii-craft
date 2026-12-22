@@ -1,3 +1,4 @@
+#include "weather.h"
 #include "farming.h"
 #include "blocks.h"
 #include "blockdata.h"
@@ -40,7 +41,7 @@ static int farm_is_stem(int block)
 
 int farm_is_crop(int block)
 {
-	return block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES || farm_is_stem(block);
+	return block == BLOCK_WHEAT || block == BLOCK_CARROTS || block == BLOCK_POTATOES || block == BLOCK_NETHER_WART_CROP || farm_is_stem(block);
 }
 
 static int farm_is_sapling(int block)
@@ -83,13 +84,13 @@ void farm_rescan(void)
 /* Maximum growth age of a crop: wheat has eight stages, carrots and potatoes four with the textures spread over eight ages. */
 static int max_age(int block)
 {
-	(void)block;
-	return 7;
+	return block == BLOCK_NETHER_WART_CROP ? 3 : 7;
 }
 
 static int crop_tile_for(int block, int age)
 {
 	if (block == BLOCK_WHEAT) return WHEAT_TILE + age;
+	if (block == BLOCK_NETHER_WART_CROP) return NETHER_WART_TILE + (age >= 3 ? 2 : age >= 1 ? 1 : 0);
 	if (farm_is_stem(block)) return (block == BLOCK_PUMPKIN_STEM ? PUMPKIN_STEM_TILE : MELON_STEM_TILE) + age;
 	return (block == BLOCK_CARROTS ? CARROTS_TILE : POTATOES_TILE) + (age >= 7 ? 3 : age >= 5 ? 2 : age >= 3 ? 1 : 0);
 }
@@ -178,13 +179,17 @@ static void tick_cell(const FarmCell *c)
 	if (!cell_loaded(c->x, c->z)) return;
 	if (block == BLOCK_FARMLAND) {
 		int moisture = bdata_get(c->x, c->y, c->z);
-		if (water_near(c->x, c->y, c->z)) {
+		if (water_near(c->x, c->y, c->z) || weather_rains_on(c->x, c->y + 1, c->z)) {
 			if (moisture != 7) set_age(c->x, c->y, c->z, 7);
 		} else if (moisture > 0) {
 			set_age(c->x, c->y, c->z, moisture - 1);
 		} else if (!farm_is_crop(block_at(c->x, c->y + 1, c->z))) {
 			set_block(c->x, c->y, c->z, BLOCK_DIRT);
 		}
+	} else if (block == BLOCK_NETHER_WART_CROP) {
+		/* BlockNetherWart.updateTick: one tick in ten ripens it a step, in any light */
+		int age = bdata_get(c->x, c->y, c->z);
+		if (age < 3 && rnd_int(10) == 0) set_age(c->x, c->y, c->z, age + 1);
 	} else if (farm_is_crop(block)) {
 		int age = bdata_get(c->x, c->y, c->z);
 		if ((age < max_age(block) || farm_is_stem(block)) && crop_light(c->x, c->y + 1, c->z) >= 9) {
@@ -252,13 +257,14 @@ static int crop_block_for(int item)
 	if (item == ITEM_POTATO) return BLOCK_POTATOES;
 	if (item == ITEM_PUMPKIN_SEEDS) return BLOCK_PUMPKIN_STEM;
 	if (item == ITEM_MELON_SEEDS) return BLOCK_MELON_STEM;
+	if (item == ITEM_NETHER_WART) return BLOCK_NETHER_WART_CROP;
 	return 0;
 }
 
 int farm_plant(int item, int x, int y, int z)
 {
 	int crop = crop_block_for(item);
-	if (!crop || block_at(x, y - 1, z) != BLOCK_FARMLAND || block_at(x, y, z) != BLOCK_AIR) return 0;
+	if (!crop || block_at(x, y - 1, z) != (crop == BLOCK_NETHER_WART_CROP ? BLOCK_SOUL_SAND : BLOCK_FARMLAND) || block_at(x, y, z) != BLOCK_AIR) return 0;
 	set_block(x, y, z, (u8)crop);
 	farm_register(x, y, z);
 	sound_play_place(BLOCK_TALL_GRASS);
@@ -275,7 +281,7 @@ int farm_bonemeal(int x, int y, int z)
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
-	if (!farm_is_crop(block)) return 0;
+	if (!farm_is_crop(block) || block == BLOCK_NETHER_WART_CROP) return 0; /* bone meal does nothing to nether wart */
 	age = bdata_get(x, y, z);
 	if (age >= max_age(block)) return 0;
 	age += 2 + rnd_int(4);
@@ -295,6 +301,11 @@ void farm_harvest(int block, int x, int y, int z)
 		for (k = 0; k < 3; ++k)
 			if (rnd_int(15) <= age) ++n;
 		if (n) spawn_entity_item(fx, y + 0.3f, fz, block == BLOCK_PUMPKIN_STEM ? ITEM_PUMPKIN_SEEDS : ITEM_MELON_SEEDS, n);
+		return;
+	}
+	if (block == BLOCK_NETHER_WART_CROP) {
+		/* BlockNetherWart.dropBlockAsItemWithChance: one, or 2 to 4 when ripe */
+		spawn_entity_item(fx, y + 0.3f, fz, ITEM_NETHER_WART, age >= 3 ? 2 + rnd_int(3) : 1);
 		return;
 	}
 	/* BlockCrops.getDrops: the seed or vegetable always, and a ripe plant three more tries each worth a seed when nextInt(15) <= age; wheat gives its wheat item when ripe */

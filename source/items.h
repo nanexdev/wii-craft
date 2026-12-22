@@ -34,7 +34,11 @@ const ItemDef *item_def(int item);
 int is_block_item(int item);
 int item_stack_max(int item);
 void consume_hand_item(void);
+void armor_damage(int piece, int amount);
+int player_level(void);
+void player_take_levels(int levels);
 int inventory_give(int item, int count);
+int inventory_give_stack(const ItemStack *stack); /* wear and enchantments kept; returns how many did not fit */
 int inventory_count(int item);
 int inventory_take(int item);
 void spawn_entity_item(f32 x, f32 y, f32 z, int item, int count);

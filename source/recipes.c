@@ -97,6 +97,13 @@ static const char *const recipe_text[] = {
 	"S|@TORCH|4|C/S|C=#COAL,S=STICK",
 	"S|@LADDER|3|S S/SSS/S S|S=STICK",
 	"S|@OAK_FENCE|2|SSS/SSS|S=STICK",
+	"S|@GLASS_PANE|16|GGG/GGG|G=@GLASS",
+	"S|@TRAPDOOR|2|PPP/PPP|P=#PLANKS",
+	"S|@FENCE_GATE|1|SPS/SPS|S=STICK,P=#PLANKS",
+	"S|@STONE_BUTTON|1|S|S=@STONE",
+	"S|@ENCHANTING_TABLE|1| B /DOD/OOO|B=BOOK,D=DIAMOND,O=@OBSIDIAN",
+	"S|@BREWING_STAND|1| R /CCC|R=BLAZE_ROD,C=@COBBLESTONE",
+	"S|GLASS_BOTTLE|3|G G/ G |G=@GLASS",
 	"S|WOODEN_DOOR|1|PP/PP/PP|P=#PLANKS",
 	"S|IRON_DOOR|1|II/II/II|I=IRON_INGOT",
 	"S|SIGN|3|PPP/PPP/ S |P=#PLANKS,S=STICK",
@@ -320,7 +327,7 @@ int recipe_find(const ItemStack *grid, int w, int h, ItemStack *out)
 				++count;
 			}
 	if (!count) return 0;
-	out->wear = 0;
+	memset(out, 0, sizeof *out);
 	if (count == 2) {
 		const ItemStack *a = &grid[first], *b = &grid[second];
 		int dye = mobs_dye_colour(a->item) >= 0 ? a->item : mobs_dye_colour(b->item) >= 0 ? b->item : -1;
@@ -385,7 +392,7 @@ typedef struct { u16 in, out; u8 count; u8 xp; } Smelt;
 static const Smelt smelts[] = {
 	{ BLOCK_IRON_ORE, ITEM_IRON_INGOT, 1, 70 }, { BLOCK_GOLD_ORE, ITEM_GOLD_INGOT, 1, 100 }, { BLOCK_DIAMOND_ORE, ITEM_DIAMOND, 1, 100 },
 	{ BLOCK_EMERALD_ORE, ITEM_EMERALD, 1, 100 }, { BLOCK_COAL_ORE, ITEM_COAL, 1, 10 }, { BLOCK_REDSTONE_ORE, ITEM_REDSTONE, 1, 70 },
-	{ BLOCK_LAPIS_ORE, ITEM_DYE_BLUE, 1, 20 }, { BLOCK_QUARTZ_ORE, ITEM_QUARTZ, 1, 20 }, { BLOCK_SAND, BLOCK_SAND, 0, 0 },
+	{ BLOCK_LAPIS_ORE, ITEM_DYE_BLUE, 1, 20 }, { BLOCK_QUARTZ_ORE, ITEM_QUARTZ, 1, 20 }, { BLOCK_SAND, BLOCK_GLASS, 1, 10 }, { BLOCK_RED_SAND, BLOCK_GLASS, 1, 10 },
 	{ BLOCK_COBBLESTONE, BLOCK_STONE, 1, 10 }, { BLOCK_STONEBRICK, BLOCK_CRACKED_STONEBRICK, 1, 10 }, { BLOCK_CLAY, BLOCK_TERRACOTTA, 1, 35 },
 	{ BLOCK_NETHERRACK, ITEM_NETHER_BRICK, 1, 10 }, { BLOCK_CACTUS, ITEM_DYE_GREEN, 1, 20 }, { ITEM_CLAY_BALL, ITEM_BRICK, 1, 30 },
 	{ ITEM_RAW_PORKCHOP, ITEM_COOKED_PORKCHOP, 1, 35 }, { ITEM_RAW_BEEF, ITEM_COOKED_BEEF, 1, 35 }, { ITEM_RAW_CHICKEN, ITEM_COOKED_CHICKEN, 1, 35 },
@@ -413,7 +420,7 @@ int item_fuel_time(int item)
 	for (k = 0; k < 6; ++k)
 		if (log_blocks[k] == item || plank_blocks[k] == item) return 300;
 	if (item == BLOCK_COAL_BLOCK) return 16000;
-	if (item == BLOCK_OAK_FENCE || item == BLOCK_CRAFTING_TABLE || item == BLOCK_CHEST || item == BLOCK_BOOKSHELF || item == BLOCK_NOTEBLOCK || item == BLOCK_JUKEBOX || item == BLOCK_OAK_STAIRS) return 300;
+	if (item == BLOCK_OAK_FENCE || item == BLOCK_TRAPDOOR || item == BLOCK_FENCE_GATE || item == BLOCK_CRAFTING_TABLE || item == BLOCK_CHEST || item == BLOCK_BOOKSHELF || item == BLOCK_NOTEBLOCK || item == BLOCK_JUKEBOX || item == BLOCK_OAK_STAIRS) return 300;
 	if (item >= BLOCK_OAK_SLAB && item <= BLOCK_DARK_OAK_SLAB_TOP) return 150;
 	if (item >= BLOCK_OAK_SAPLING && item <= BLOCK_DARK_OAK_SAPLING) return 100;
 	if (item >= BLOCK_WHITE_WOOL && item <= BLOCK_BLACK_WOOL) return 100;

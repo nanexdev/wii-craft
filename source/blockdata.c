@@ -1,4 +1,5 @@
 #include "blockdata.h"
+#include "brewing.h"
 #include "blocks.h"
 #include "items.h"
 #include "recipes.h"
@@ -132,7 +133,7 @@ void tile_block_removed(int x, int y, int z)
 	TileEntity *t = tile_find(x, y, z);
 	int i, slots;
 	if (!t) return;
-	slots = t->type == TILE_CHEST ? TILE_SLOTS : 3;
+	slots = t->type == TILE_CHEST ? TILE_SLOTS : t->type == TILE_BREWING ? BREW_SLOTS : 3;
 	for (i = 0; i < slots; ++i) {
 		if (!t->slots[i].count) continue;
 		/* thrown with its wear, spread by slot so the stacks do not lie in one spot */
@@ -164,17 +165,17 @@ static void furnace_tick(TileEntity *t)
 				/* a bucket of lava leaves its empty bucket behind */
 				t->slots[1].item = t->slots[1].item == ITEM_LAVA_BUCKET ? ITEM_BUCKET : BLOCK_AIR;
 				if (t->slots[1].item) t->slots[1].count = 1;
-				t->slots[1].wear = 0;
+				memset(t->slots[1].ench, 0, sizeof t->slots[1].ench); t->slots[1].wear = 0;
 			}
 		}
 	}
 	if (t->burn && furnace_can_smelt(t, &out_item, &out_count, &xp)) {
 		if (++t->cook >= 200) {
 			t->cook = 0;
-			if (!t->slots[2].count) { t->slots[2].item = (u16)out_item; t->slots[2].wear = 0; }
+			if (!t->slots[2].count) { memset(&t->slots[2], 0, sizeof t->slots[2]); t->slots[2].item = (u16)out_item; }
 			t->slots[2].count = (u8)(t->slots[2].count + out_count);
 			t->xp = (u16)(t->xp + xp);
-			if (--t->slots[0].count == 0) { t->slots[0].item = BLOCK_AIR; t->slots[0].wear = 0; }
+			if (--t->slots[0].count == 0) memset(&t->slots[0], 0, sizeof t->slots[0]);
 		}
 	} else {
 		t->cook = 0;
@@ -197,6 +198,7 @@ void tile_update(f32 ticks)
 	if (steps > 8) steps = 8;
 	while (steps-- > 0) {
 		for (i = 0; i < TILE_MAX; ++i) {
+			if (tiles[i].used && tiles[i].type == TILE_BREWING) brewing_tick(&tiles[i]);
 			if (!tiles[i].used || tiles[i].type != TILE_FURNACE) continue;
 			furnace_tick(&tiles[i]);
 		}
@@ -218,11 +220,44 @@ u8 *tile_pack(u32 *bytes)
 	return out;
 }
 
-void tile_unpack(const u8 *data, u32 bytes)
+void tile_unpack(const u8 *data, u32 bytes, u32 version)
 {
 	u32 count, i;
+	size_t each = version < 12u ? sizeof(TileEntityV11) : version < 13u ? sizeof(TileEntityV12) : sizeof(TileEntity);
 	if (bytes < 4) return;
 	memcpy(&count, data, 4);
-	if (count > TILE_MAX || bytes < 4 + count * sizeof(TileEntity)) return;
-	for (i = 0; i < count; ++i) memcpy(&tiles[i], data + 4 + i * sizeof(TileEntity), sizeof(TileEntity));
+	if (count > TILE_MAX || bytes < 4 + count * each) return;
+	for (i = 0; i < count; ++i) {
+		const u8 *record = data + 4 + i * each;
+		TileEntity *t = &tiles[i];
+		int k;
+		if (version >= 13u) {
+			memcpy(t, record, sizeof *t);
+			continue;
+		}
+		memset(t, 0, sizeof *t);
+		if (version < 12u) {
+			TileEntityV11 was;
+			memcpy(&was, record, sizeof was);
+			t->x = was.x; t->z = was.z; t->y = was.y; t->type = was.type; t->used = was.used;
+			t->burn = was.burn; t->burn_max = was.burn_max; t->cook = was.cook; t->xp = was.xp;
+			for (k = 0; k < TILE_SLOTS; ++k) {
+				t->slots[k].item = was.slots[k].item;
+				t->slots[k].count = was.slots[k].count;
+				t->slots[k].wear = was.slots[k].wear;
+			}
+		} else {
+			TileEntityV12 was;
+			memcpy(&was, record, sizeof was);
+			t->x = was.x; t->z = was.z; t->y = was.y; t->type = was.type; t->used = was.used;
+			t->burn = was.burn; t->burn_max = was.burn_max; t->cook = was.cook; t->xp = was.xp;
+			for (k = 0; k < TILE_SLOTS; ++k) {
+				t->slots[k].item = was.slots[k].item;
+				t->slots[k].count = was.slots[k].count;
+				t->slots[k].wear = was.slots[k].wear;
+				memcpy(t->slots[k].ench, was.slots[k].ench, sizeof t->slots[k].ench);
+				t->slots[k].repair = was.slots[k].repair;
+			}
+		}
+	}
 }

@@ -1,5 +1,6 @@
 #include "spawn.h"
 #include "menu.h"
+#include "keyboard.h"
 #include "app.h"
 #include "hand.h"
 #include "container.h"
@@ -35,6 +36,10 @@ int world_scroll;
 int world_selection;
 
 static u32 create_seed;
+/* The create screen: what is typed, which page is up, and the field the keyboard is filling. */
+static char create_name[WORLD_NAME_CHARS + 1], seed_text[WORLD_NAME_CHARS + 1];
+static int create_more;
+static char *typing;
 
 /* Hidden on the create screen: the + button (Y on the GameCube pad) shows a biome preset row. Each seed was found by scanning
  * the generator for one biome over the area around the origin, where spawn is chosen. */
@@ -209,6 +214,7 @@ static void start_world(u32 seed, WorldSettings settings)
 	world_seed = seed;
 	world_settings = settings;
 	reset_survival_state();
+	strcpy(world_name, create_name[0] ? create_name : "New World");
 	yaw = 0.0f;
 	pitch = -0.32f;
 	selected_block = BLOCK_GRASS;
@@ -246,11 +252,31 @@ static void create_world_now(void)
 	start_world(create_seed, world_settings);
 }
 
-/* Steps the preset choice and loads its seed into the seed digits. */
+/* GuiCreateWorld: a whole number is the seed itself, any other text is hashed as a Java string, and nothing or 0 rolls one. */
+static u32 seed_from_text(const char *text)
+{
+	const char *c = text[0] == '-' ? text + 1 : text;
+	u64 number = 0;
+	u32 hash = 0;
+	int digits = *c != 0;
+	for (; *c; ++c) {
+		if (*c < '0' || *c > '9') digits = 0;
+		else number = number * 10u + (u64)(*c - '0');
+	}
+	if (digits) {
+		if (text[0] == '-') number = 0u - number;
+		return (u32)number ? (u32)number : make_world_seed();
+	}
+	if (!text[0]) return make_world_seed();
+	for (c = text; *c; ++c) hash = hash * 31u + (u8)*c;
+	return hash;
+}
+
+/* Steps the preset choice and puts its seed in the seed field. */
 static void select_biome_preset(int step)
 {
 	biome_preset_index = (biome_preset_index + step + BIOME_PRESET_COUNT) % BIOME_PRESET_COUNT;
-	create_seed = biome_presets[biome_preset_index].seed;
+	snprintf(seed_text, sizeof seed_text, "%d", (int)biome_presets[biome_preset_index].seed);
 }
 
 /* Starts a world on the chosen preset seed. */
@@ -326,7 +352,10 @@ static void open_select_world(void)
 
 static void open_create_world(void)
 {
-	create_seed = make_world_seed();
+	strcpy(create_name, "New World");
+	seed_text[0] = 0;
+	create_more = 0;
+	typing = NULL;
 	biome_presets_open = 0;
 	world_settings.game_mode = GAME_MODE_SURVIVAL;
 	world_settings.difficulty = DIFFICULTY_NORMAL;
@@ -449,7 +478,8 @@ static void menu_back(void)
 		set_screen(UI_TITLE);
 		break;
 	case UI_CREATE_WORLD:
-		set_screen(UI_SELECT_WORLD);
+		if (create_more) create_more = 0;
+		else set_screen(UI_SELECT_WORLD);
 		break;
 	case UI_PAUSE:
 		resume_game();
@@ -540,25 +570,32 @@ static void menu_activate(const MenuSlot *slot, int direction)
 	case ACT_DELETE_WORLD:
 		delete_selected_world();
 		break;
-	case ACT_DIGIT: {
-		int shift = 28 - 4 * slot->value;
-		create_seed = (create_seed & ~(15u << shift)) | ((((create_seed >> shift) + 1u) & 15u) << shift);
+	case ACT_NAME_FIELD:
+		typing = create_name;
+		keyboard_open(create_name, 1, sizeof create_name, WORLD_NAME_CHARS, 190);
 		break;
-	}
-	case ACT_RANDOM_SEED:
-		create_seed = make_world_seed();
+	case ACT_SEED_FIELD:
+		typing = seed_text;
+		keyboard_open(seed_text, 1, sizeof seed_text, 20, 190);
+		break;
+	case ACT_MORE_OPTIONS:
+		create_more = !create_more;
+		menu_sel_row = -1;
+		menu_sel_col = 0;
 		break;
 	case ACT_BIOME_PRESET:
 		select_biome_preset(direction);
 		break;
 	case ACT_GAME_MODE:
-		world_settings.game_mode = (u8)((world_settings.game_mode + direction + GAME_MODE_COUNT) % GAME_MODE_COUNT);
+		world_settings.game_mode = world_settings.game_mode == GAME_MODE_SURVIVAL ? GAME_MODE_CREATIVE : GAME_MODE_SURVIVAL;
 		break;
 	case ACT_DIFFICULTY:
 		world_settings.difficulty = (u8)((world_settings.difficulty + direction + DIFFICULTY_COUNT) % DIFFICULTY_COUNT);
+		survival_peaceful = world_settings.difficulty == DIFFICULTY_PEACEFUL;
 		break;
 	case ACT_CREATE_NOW:
 		world_settings.reserved[0] = 0;
+		create_seed = seed_from_text(seed_text);
 		create_world_now();
 		break;
 	case ACT_RESUME:
@@ -596,7 +633,7 @@ static void menu_handle_input(const InputState *in)
 		menu_back();
 		return;
 	}
-	if (ui_screen == UI_CREATE_WORLD && (pressed & IN_DEBUG)) {
+	if (ui_screen == UI_CREATE_WORLD && create_more && (pressed & IN_DEBUG)) {
 		biome_presets_open = !biome_presets_open;
 		menu_sel_row = -1;
 		menu_sel_col = 0;
@@ -638,7 +675,7 @@ static void build_title_slots(void)
 static void build_select_slots(void)
 {
 	f32 cx = menu_width * 0.5f;
-	add_slot(cx - 100.0f, 30.0f, 200.0f, WORLD_VISIBLE_ROWS * 24.0f, 0, 0, SLOT_LIST, ACT_NONE, world_selection, "");
+	add_slot(cx - 100.0f, 30.0f, 200.0f, WORLD_VISIBLE_ROWS * 24.0f, 0, 0, SLOT_LIST, saved_world_count ? ACT_PLAY_WORLD : ACT_NONE, world_selection, ""); /* A on a world plays it, as a double click does */
 	int armed = delete_armed && world_selection < saved_world_count && saved_worlds[world_selection].seed == delete_armed_seed;
 	int world_button = saved_world_count ? SLOT_BUTTON : SLOT_DISABLED;
 	/* an empty list has nothing to focus */
@@ -651,29 +688,48 @@ static void build_select_slots(void)
 
 static void build_create_slots(void)
 {
-	f32 cx = menu_width * 0.5f;
+	f32 cx = menu_width * 0.5f, bottom = menu_height - 28.0f;
 	char label[MENU_LABEL_LEN];
-	char digit[2] = { 0, 0 };
-	int i;
-	f32 create_y = 152.0f;
-	int create_row = 4;
-	for (i = 0; i < 8; ++i) {
-		digit[0] = "0123456789ABCDEF"[(create_seed >> (28 - 4 * i)) & 15u];
-		add_slot(cx - 80.0f + 20.0f * i, 40.0f, 18.0f, 20.0f, 0, i, SLOT_BUTTON, ACT_DIGIT, i, digit);
+	int row = 0;
+	if (!create_more) {
+		add_slot(cx - 100.0f, 60.0f, 200.0f, 20.0f, row++, 0, SLOT_FIELD, ACT_NAME_FIELD, 0, create_name);
+		snprintf(label, sizeof(label), "Game Mode: %s", game_mode_names[world_settings.game_mode]);
+		add_slot(cx - 75.0f, 115.0f, 150.0f, 20.0f, row++, 0, SLOT_BUTTON, ACT_GAME_MODE, 0, label);
+		add_slot(cx - 75.0f, 187.0f, 150.0f, 20.0f, row++, 0, SLOT_BUTTON, ACT_MORE_OPTIONS, 0, "More World Options...");
+	} else {
+		add_slot(cx - 100.0f, 60.0f, 200.0f, 20.0f, row++, 0, SLOT_FIELD, ACT_SEED_FIELD, 0, seed_text);
+		/* what 1.7.10 offers here and this port does not choose */
+		add_slot(cx - 155.0f, 100.0f, 150.0f, 20.0f, row, 0, SLOT_DISABLED, ACT_NONE, 0, "Generate Structures: ON");
+		add_slot(cx + 5.0f, 100.0f, 150.0f, 20.0f, row++, 1, SLOT_DISABLED, ACT_NONE, 0, "World Type: Default");
+		if (biome_presets_open) {
+			snprintf(label, sizeof(label), "Biome: %s", biome_def(biome_presets[biome_preset_index].biome)->name);
+			add_slot(cx - 100.0f, 125.0f, 200.0f, 20.0f, row++, 0, SLOT_BUTTON, ACT_BIOME_PRESET, biome_preset_index, label);
+		}
+		add_slot(cx - 155.0f, 151.0f, 150.0f, 20.0f, row, 0, SLOT_DISABLED, ACT_NONE, 0, "Allow Cheats: OFF");
+		add_slot(cx + 5.0f, 151.0f, 150.0f, 20.0f, row++, 1, SLOT_DISABLED, ACT_NONE, 0, "Bonus Chest: OFF");
+		add_slot(cx - 75.0f, 187.0f, 150.0f, 20.0f, row++, 0, SLOT_BUTTON, ACT_MORE_OPTIONS, 0, "Done");
 	}
-	add_slot(cx - 100.0f, 64.0f, 200.0f, 20.0f, 1, 0, SLOT_BUTTON, ACT_RANDOM_SEED, 0, "Random Seed");
-	snprintf(label, sizeof(label), "Game Mode: %s", game_mode_names[world_settings.game_mode]);
-	add_slot(cx - 100.0f, 88.0f, 200.0f, 20.0f, 2, 0, SLOT_BUTTON, ACT_GAME_MODE, 0, label);
-	snprintf(label, sizeof(label), "Difficulty: %s", difficulty_names[world_settings.difficulty]);
-	add_slot(cx - 100.0f, 112.0f, 200.0f, 20.0f, 3, 0, SLOT_BUTTON, ACT_DIFFICULTY, 0, label);
-	if (biome_presets_open) {
-		snprintf(label, sizeof(label), "Biome: %s", biome_def(biome_presets[biome_preset_index].biome)->name);
-		add_slot(cx - 100.0f, 136.0f, 200.0f, 20.0f, 4, 0, SLOT_BUTTON, ACT_BIOME_PRESET, biome_preset_index, label);
-		create_y = 160.0f;
-		create_row = 5;
+	add_slot(cx - 155.0f, bottom, 150.0f, 20.0f, row, 0, SLOT_BUTTON, ACT_CREATE_NOW, 0, "Create New World");
+	add_slot(cx + 5.0f, bottom, 150.0f, 20.0f, row, 1, SLOT_BUTTON, ACT_TO_SELECT, 0, "Cancel");
+}
+
+/* The captions of the create screen, where GuiCreateWorld puts them. */
+static void draw_create_captions(f32 cx)
+{
+	static const char *const about[2][2] = { { "Search for resources, crafting, gain", "levels, health and hunger" }, { "Unlimited resources, free flying and", "destroy blocks instantly" } };
+	int creative = world_settings.game_mode == GAME_MODE_CREATIVE;
+	char line[64];
+	gui_text_centered("Create New World", cx, 20.0f, MENU_WHITE);
+	if (create_more) {
+		draw_menu_caption("Seed for the World Generator", cx - 100.0f, 47.0f);
+		draw_menu_caption("Leave blank for a random seed", cx - 100.0f, 85.0f);
+		return;
 	}
-	add_slot(cx - 100.0f, create_y, 98.0f, 20.0f, create_row, 0, SLOT_BUTTON, ACT_CREATE_NOW, 0, "Create New World");
-	add_slot(cx + 2.0f, create_y, 98.0f, 20.0f, create_row, 1, SLOT_BUTTON, ACT_TO_SELECT, 0, "Cancel");
+	draw_menu_caption("World Name", cx - 100.0f, 47.0f);
+	snprintf(line, sizeof line, "Will be saved in: %.20s", create_name[0] ? create_name : "New World");
+	draw_menu_caption(line, cx - 100.0f, 85.0f);
+	draw_menu_caption(about[creative][0], cx - 100.0f, 137.0f);
+	draw_menu_caption(about[creative][1], cx - 100.0f, 149.0f);
 }
 
 static void build_pause_slots(void)
@@ -735,6 +791,10 @@ static void build_options_slots(void)
 		add_slot(cx - 100.0f, 144.0f, 200.0f, 20.0f, 5, 0, SLOT_BUTTON, ACT_SPECTATOR_TOGGLE, 0, label);
 	}
 	add_slot(cx - 100.0f, 168.0f, 200.0f, 20.0f, 6, 0, SLOT_BUTTON, ACT_OPEN_SOUND_OPTIONS, 0, "Sound Settings...");
+	if (world_active) {
+		snprintf(label, sizeof(label), "Difficulty: %s", difficulty_names[world_settings.difficulty]);
+		add_slot(cx - 100.0f, 189.0f, 200.0f, 20.0f, 7, 0, SLOT_BUTTON, ACT_DIFFICULTY, 0, label);
+	}
 	add_slot(cx - 100.0f, 210.0f, 200.0f, 20.0f, 8, 0, SLOT_BUTTON, ACT_OPTIONS_DONE, 0, "Done");
 }
 
@@ -813,9 +873,10 @@ static void draw_menu_screen(void)
 	int dead = ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT;
 	if (over_world || dead) {
 		draw_world_view();
-		if (!spectator_mode && !dead) draw_first_person_hand();
+		if (!spectator_mode) draw_first_person_hand();
 	}
 	begin_gui();
+	if (dead) draw_hud(); /* the empty hearts and hotbar stay behind the screen */
 	if (ui_screen == UI_DEATH) {
 		draw_death_screen_text(death_score);
 	} else if (over_world || dead) {
@@ -825,6 +886,12 @@ static void draw_menu_screen(void)
 		draw_logo();
 	} else {
 		draw_dirt_background();
+	}
+	if (typing) {
+		draw_menu_keyboard(menu_width, menu_height);
+		gui_text_centered(typing == seed_text ? "Seed for the World Generator" : "World Name", cx, 10.0f, MENU_WHITE);
+		end_gui();
+		return;
 	}
 	for (i = 0; i < menu_slot_count; ++i)
 		if (menu_slots[i].kind == SLOT_LIST) draw_list_box(&menu_slots[i]);
@@ -843,8 +910,7 @@ static void draw_menu_screen(void)
 		if (!saved_world_count) gui_text_centered("No saved worlds yet", cx, 60.0f, MENU_TEXT);
 		break;
 	case UI_CREATE_WORLD:
-		gui_text_centered("Create New World", cx, 10.0f, MENU_WHITE);
-		gui_text_centered("World Seed", cx, 26.0f, MENU_TEXT);
+		draw_create_captions(cx);
 		break;
 	case UI_PAUSE:
 		gui_text_centered("Game Menu", cx, 36.0f, MENU_WHITE);
@@ -876,7 +942,9 @@ void run_menu_frame(const InputState *in)
 	menu_width = (f32)viewport_width / GUI_SCALE;
 	menu_height = (f32)viewport_height / GUI_SCALE;
 	build_menu_slots();
-	menu_handle_input(in);
+	if (typing) {
+		if (keyboard_input(in)) typing = NULL;
+	} else menu_handle_input(in);
 	if (ui_screen == UI_GAME) return;
 	build_menu_slots();
 	GX_SetCopyClear(SKY_COLOR, 0x00ffffff);

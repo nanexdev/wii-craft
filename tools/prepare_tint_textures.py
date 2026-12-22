@@ -53,6 +53,7 @@ def main():
 		load_tile(texture_dir, "leaves_big_oak_opaque.png"),
 		load_tile(texture_dir, "vine.png"),
 		load_tile(texture_dir, "waterlily.png"),
+		load_tile(texture_dir, "glass.png"),
 	)
 	grass = Image.new("RGBA", (TILE_CELL * len(tint_tiles), TILE_CELL))
 	for tile_index, tile in enumerate(tint_tiles):

@@ -32,12 +32,11 @@ static inline int is_model(int block) { return block_def(block)->model_count != 
 static inline int is_fence(int block) { return (block_def(block)->flags & BF_FENCE) != 0; }
 static inline int is_shape_item(int block) { return (block_def(block)->flags & (BF_SLAB | BF_STAIRS)) != 0; }
 static inline int is_door(int block) { return (block_def(block)->flags & BF_DOOR) != 0; }
-/* Item id of a door cell's kind (the lower closed west cell), or -1 for other blocks. */
+/* The door kind of a cell, or -1 for other blocks. */
 static inline int door_base(int block)
 {
 	const BlockDef *def = block_def(block);
-	if (!(def->flags & BF_DOOR)) return -1;
-	return def->drop ? def->drop : block;
+	return (def->flags & BF_DOOR) ? block : -1;
 }
 /* Boxes of a model cell into out. links holds the stairs corner or the fence sides from model_links. Returns the count. */
 int model_boxes(int block, unsigned links, ModelBox *out);
@@ -74,8 +73,8 @@ extern const int wall_dz[4] ;
 static inline int is_solid(int block) { return (block_def(block)->flags & BF_SOLID) != 0; }
 /* Blocks the player cannot walk into: solid cubes and model boxes with BF_COLLIDE. */
 static inline int is_collidable(int block) { return is_solid(block) || (block_def(block)->flags & BF_COLLIDE) != 0; }
-static inline int is_opaque(int block) { return is_solid(block); }
-static inline int blocks_light(int block) { return is_solid(block); }
+static inline int is_opaque(int block) { return (block_def(block)->flags & (BF_SOLID | BF_CLEAR)) == BF_SOLID; }
+static inline int blocks_light(int block) { return is_opaque(block); }
 /* Height of the top surface in block units: 1 for solids, the partial height for snow layers and lily pads, 0 for blocks with no surface. */
 static inline f32 block_height(int block) { return is_solid(block) ? 1.0f : block_def(block)->height; }
 int replaceable_block(int block);

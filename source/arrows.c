@@ -1,6 +1,7 @@
 #include <math.h>
 #include <string.h>
 #include "arrows.h"
+#include "enchant.h"
 #include "blocks.h"
 #include "gameplay.h"
 #include "items.h"
@@ -143,6 +144,9 @@ static void arrow_shoot_player(f32 power, int creative_pickup)
 	a->y = player_y - 0.1f;
 	a->z = player_z + right_z * 0.16f;
 	a->damage = ARROW_BOW_DAMAGE;
+	if (held_ench(EN_POWER)) a->damage += (f32)held_ench(EN_POWER) * 0.5f + 0.5f;
+	a->punch = (u8)held_ench(EN_PUNCH);
+	a->flame = (u8)held_ench(EN_FLAME);
 	a->critical = power >= 1.0f;
 	arrow_set_heading(a, dx, dy, dz, power * ARROW_BOW_SPEED, ARROW_BOW_INACCURACY);
 	sound_play_bow(1.0f / (arrow_rand() * 0.4f + 1.2f) + power * 0.5f);
@@ -193,8 +197,12 @@ void bow_update(u32 pressed, u32 held, f32 ticks)
 		bow_ticks = 0.0f;
 		if (f < ARROW_BOW_MIN) return;
 		if (f > 1.0f) f = 1.0f;
-		arrow_shoot_player(f, creative);
-		if (!creative) { inventory_take(ITEM_ARROW); hand_item_damage(1); }
+		/* Infinity: the arrow is not used up, and the one that flies cannot be picked up */
+		arrow_shoot_player(f, creative || held_ench(EN_INFINITY));
+		if (!creative) {
+			if (!held_ench(EN_INFINITY)) inventory_take(ITEM_ARROW);
+			hand_item_damage(1);
+		}
 	}
 }
 
@@ -337,13 +345,18 @@ static void arrow_fly(Arrow *a, f32 ticks)
 		}
 	}
 	if (hit_mob >= 0) {
-		if (a->shooter == ARROW_SHOOTER_PLAYER) mobs_hurt_from(hit_mob, (f32)arrow_hit_damage(a, speed), player_x, player_z, 1); /* the knock comes from the shooter, not the arrow */
+		if (a->shooter == ARROW_SHOOTER_PLAYER) {
+			mobs_hurt_from(hit_mob, (f32)arrow_hit_damage(a, speed), player_x, player_z, 1); /* the knock comes from the shooter, not the arrow */
+			if (a->punch) mobs_push(hit_mob, a->vx / speed * 0.6f * (f32)a->punch, 0.1f, a->vz / speed * 0.6f * (f32)a->punch);
+			if (a->flame) mobs_ignite(hit_mob, 100.0f);
+		}
 		else mobs_arrow_damage(hit_mob, (f32)arrow_hit_damage(a, speed), a->vx, a->vz);
 		sound_play_bowhit();
 		a->active = 0;
 		return;
 	}
 	if (hit_player) {
+		damage_kind = DMG_PROJECTILE;
 		if (hurt_player((f32)arrow_hit_damage(a, speed))) {
 			/* the knock comes from the shooter, as for DamageSource.causeArrowDamage; a shooter that is gone leaves the arrow's own line */
 			if (a->shooter >= 0 && a->shooter < MOB_MAX) player_knockback(mobs[a->shooter].x, mobs[a->shooter].z);

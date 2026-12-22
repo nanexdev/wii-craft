@@ -1,5 +1,7 @@
 #include "flat_item.h"
 #include "blocks.h"
+#include "brewing.h"
+#include "glint.h"
 #include "items.h"
 #include "lighting.h"
 #include "state.h"
@@ -84,7 +86,7 @@ void flat_item_source(FlatItem *src, int item, GXColor light)
 		src->tex = tinted ? &tint_texture : &block_atlas_texture;
 		src->grid = tinted ? &tint_grid : &block_grid;
 		src->tile = sprite_tile(item);
-		src->rgb = tinted ? biome_def(BIOME_PLAINS)->tint[tint_kind(item)] : 0xFFFFFF;
+		src->rgb = tinted ? biome_tint(BIOME_PLAINS, tint_kind(item)) : 0xFFFFFF;
 	} else {
 		src->tex = &item_atlas_texture;
 		src->grid = &item_grid;
@@ -93,10 +95,23 @@ void flat_item_source(FlatItem *src, int item, GXColor light)
 	}
 }
 
+static void emit_item(const FlatEmit *em, const FlatItem *src)
+{
+	int k;
+	emit_front(em, src);
+	for (k = 0; k <= 16; ++k) {
+		f32 s = k / 16.0f;
+		if (k < 16) emit_column(em, src, s, 15 - k, 4);
+		if (k > 0) emit_column(em, src, s, 16 - k, 5);
+		if (k > 0) emit_row(em, src, s, 16 - k, 0);
+		if (k < 16) emit_row(em, src, s, 15 - k, 1);
+	}
+	emit_back(em, src);
+}
+
 void flat_item_draw(const FlatItem *src, u8 vtx_fmt, FlatPointFn map, const void *ctx)
 {
 	FlatEmit em;
-	int k;
 	em.map = map;
 	em.ctx = ctx;
 	em.fmt = vtx_fmt;
@@ -105,15 +120,45 @@ void flat_item_draw(const FlatItem *src, u8 vtx_fmt, FlatPointFn map, const void
 	/* Transparent texels are cut before the depth write, so they do not hide what is behind. */
 	GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
 	GX_SetZCompLoc(GX_FALSE);
-	emit_front(&em, src);
-	for (k = 0; k <= 16; ++k) {
-		f32 s = k / 16.0f;
-		if (k < 16) emit_column(&em, src, s, 15 - k, 4);
-		if (k > 0) emit_column(&em, src, s, 16 - k, 5);
-		if (k > 0) emit_row(&em, src, s, 16 - k, 0);
-		if (k < 16) emit_row(&em, src, s, 15 - k, 1);
-	}
-	emit_back(&em, src);
+	emit_item(&em, src);
 	GX_SetZCompLoc(GX_TRUE);
 	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+}
+
+void flat_item_glint(const FlatItem *src, u8 vtx_fmt, FlatPointFn map, const void *ctx, int blending)
+{
+	FlatEmit em;
+	int pass;
+	em.map = map;
+	em.ctx = ctx;
+	em.fmt = vtx_fmt;
+	GX_LoadTexObj(src->tex, GX_TEXMAP0);
+	glint_bind(2, 1); /* after the two lit stages */
+	GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
+	for (pass = 0; pass < 2; ++pass) {
+		glint_world_pass(pass, src->tile, src->grid);
+		emit_item(&em, src);
+	}
+	glint_unbind(2);
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	if (blending) GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	else GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+}
+
+/* A potion is its liquid, tinted, with the bottle over it; the shimmer goes on both. */
+void flat_item_stack(FlatItem *src, int item, int wear, const u8 *ench, u8 vtx_fmt, FlatPointFn map, const void *ctx, int blending)
+{
+	int potion = item == ITEM_POTION || item == ITEM_SPLASH_POTION, shine = ench && item_glints(item, wear, ench);
+	if (potion) {
+		FlatItem liquid = *src;
+		liquid.tile = POTION_OVERLAY_ICON;
+		liquid.rgb = potion_color(wear);
+		flat_item_draw(&liquid, vtx_fmt, map, ctx);
+		if (shine) flat_item_glint(&liquid, vtx_fmt, map, ctx, blending);
+	}
+	flat_item_draw(src, vtx_fmt, map, ctx);
+	if (shine) flat_item_glint(src, vtx_fmt, map, ctx, blending);
 }

@@ -1,6 +1,10 @@
 #include <math.h>
 #include <string.h>
 #include "projectiles.h"
+#include "brewing.h"
+#include "effects.h"
+#include "survival.h"
+#include "enchant.h"
 #include "blast.h"
 #include "blocks.h"
 #include "flat_item.h"
@@ -130,6 +134,7 @@ void projectile_potion(int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz)
 	dy = dy / len + proj_gauss() * 0.0075f * 8.0f;
 	dz = dz / len + proj_gauss() * 0.0075f * 8.0f;
 	p->kind = PROJ_POTION;
+	p->potion = POT_HARM;
 	p->shooter = (s16)shooter;
 	p->x = x;
 	p->y = y;
@@ -160,17 +165,18 @@ static int proj_item(int kind)
 /* ItemSnowball, ItemEgg, ItemEnderPearl and ItemExpBottle onItemRightClick: the throw leaves beside the right hand, a little below the eye, with a bow twang. */
 int projectile_use(int item)
 {
-	int kind = item == ITEM_SNOWBALL ? PROJ_SNOWBALL : item == ITEM_EGG ? PROJ_EGG : item == ITEM_ENDER_PEARL ? PROJ_PEARL : item == ITEM_EXPERIENCE_BOTTLE ? PROJ_XP_BOTTLE : -1;
+	int kind = item == ITEM_SNOWBALL ? PROJ_SNOWBALL : item == ITEM_EGG ? PROJ_EGG : item == ITEM_ENDER_PEARL ? PROJ_PEARL : item == ITEM_EXPERIENCE_BOTTLE ? PROJ_XP_BOTTLE : item == ITEM_SPLASH_POTION ? PROJ_POTION : -1;
 	f32 aim, x, y, z;
 	Projectile *p;
 	if (kind < 0 || (kind == PROJ_PEARL && !survival_active)) return 0;
-	aim = kind == PROJ_XP_BOTTLE ? pitch + PROJ_XP_LIFT : pitch;
+	aim = kind == PROJ_XP_BOTTLE || kind == PROJ_POTION ? pitch + PROJ_XP_LIFT : pitch;
 	x = player_x - cosf(yaw) * 0.16f;
 	y = player_y - 0.1f;
 	z = player_z + sinf(yaw) * 0.16f;
-	p = projectile_throw(PROJECTILE_NO_SHOOTER, x, y, z, sinf(yaw) * cosf(pitch), sinf(aim), cosf(yaw) * cosf(pitch), kind == PROJ_XP_BOTTLE ? PROJ_XP_SPEED : PROJ_THROW_SPEED, 1.0f);
+	p = projectile_throw(PROJECTILE_NO_SHOOTER, x, y, z, sinf(yaw) * cosf(pitch), sinf(aim), cosf(yaw) * cosf(pitch), kind == PROJ_XP_BOTTLE ? PROJ_XP_SPEED : kind == PROJ_POTION ? 0.5f : PROJ_THROW_SPEED, 1.0f);
 	if (!p) return 1;
 	p->kind = (u8)kind;
+	p->potion = inventory[hotbar_selection].wear;
 	sound_play_bow(0.4f / (proj_rand() * 0.4f + 0.8f));
 	hand_swing();
 	if (survival_active) consume_hand_item();
@@ -237,6 +243,7 @@ static void blast_hit_entity(f32 x, f32 y, f32 z, f32 radius, f32 ex, f32 feet, 
 	if (share <= 0.0f) return;
 	damage = floorf((share * share + share) * 0.5f * 8.0f * radius + 1.0f);
 	if (mob < 0) {
+		damage_kind = DMG_BLAST;
 		if (hurt_player(difficulty_scaled_damage(damage)) && blast_by_mob) player_knockback(x, z);
 		player_push(dx / len * share, dy / len * share, dz / len * share);
 	} else {
@@ -396,17 +403,44 @@ static void proj_hit(Projectile *p, int mob, int player)
 {
 	p->active = 0;
 	if (p->kind == PROJ_LARGE_FIREBALL) {
+		damage_kind = DMG_PROJECTILE;
 		if (player && hurt_player(PROJ_LARGE_DAMAGE)) player_knockback(p->x - p->vx, p->z - p->vz);
 		if (mob >= 0) mobs_arrow_damage(mob, PROJ_LARGE_DAMAGE, p->vx, p->vz);
 		explosion(p->x, p->y, p->z, 1.0f);
 	} else if (p->kind == PROJ_SMALL_FIREBALL) {
+		damage_kind = DMG_PROJECTILE;
 		if (player && hurt_player(PROJ_SMALL_DAMAGE)) player_knockback(p->x - p->vx, p->z - p->vz);
 		if (mob >= 0 && !mob_fire_immune(mobs[mob].kind)) mobs_arrow_damage(mob, PROJ_SMALL_DAMAGE, p->vx, p->vz);
 	} else if (p->kind == PROJ_POTION) {
-		/* Potion.applyInstantEffects: harming scales by 1 - distance / 4, the distance taken to the target's middle. */
+		/* EntityPotion.onImpact: everything within four blocks takes the effect, weakened by 1 - distance / 4 */
 		f32 dx = player_x - p->x, dy = player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT * 0.5f - p->y, dz = player_z - p->z;
 		f32 reach = 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / PROJ_POTION_RADIUS;
-		if (reach > 0.0f && !spectator_mode && hurt_player_raw(floorf(reach * PROJ_POTION_DAMAGE + 0.5f))) player_knockback(p->x, p->z);
+		int fx, ticks, amp, i;
+		proj_burst(p);
+		if (!potion_effect(p->potion, &fx, &ticks, &amp)) return;
+		if (fx == FX_HARM || fx == FX_HEAL) {
+			f32 power = (f32)((fx == FX_HEAL ? 4 : 6) << amp);
+			if (reach > 0.0f && !spectator_mode) {
+				if (fx == FX_HEAL) { health += floorf(reach * power + 0.5f); if (health > HEALTH_MAX) health = HEALTH_MAX; }
+				else if (hurt_player_raw(floorf(reach * power + 0.5f))) player_knockback(p->x, p->z);
+			}
+			/* on mobs: harming hurts and healing hurts the undead. Mobs keep no lasting effects. */
+			for (i = 0; i < MOB_MAX; ++i) {
+				const Mob *m = &mobs[i];
+				f32 mx, my, mz, r;
+				int undead;
+				if (!m->active) continue;
+				mx = m->x - p->x; my = m->y + 0.9f - p->y; mz = m->z - p->z;
+				r = 1.0f - sqrtf(mx * mx + my * my + mz * mz) / PROJ_POTION_RADIUS;
+				if (i == mob) r = 1.0f;
+				if (r <= 0.0f) continue;
+				undead = m->kind == MOB_ZOMBIE || m->kind == MOB_SKELETON || m->kind == MOB_PIGZOMBIE || m->kind == MOB_WITHER;
+				if ((fx == FX_HARM) != undead) mobs_arrow_damage(i, floorf(r * power + 0.5f), mx, mz);
+			}
+		} else if (reach > 0.0f && !spectator_mode) {
+			int t = (int)(reach * (f32)(ticks * 3 / 4) + 0.5f);
+			if (t > 20) effect_add(fx, t, amp);
+		}
 	} else {
 		/* a thrown item only knocks what it hits, but snow hurts a blaze */
 		if (mob >= 0) mobs_arrow_damage(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);
@@ -418,6 +452,7 @@ static void proj_hit(Projectile *p, int mob, int player)
 		} else if (p->kind == PROJ_PEARL) {
 			/* EntityEnderPearl.onImpact: the thrower goes where it broke and takes fall damage */
 			player_teleport(p->x, p->y, p->z);
+			damage_kind = DMG_FALL;
 			hurt_player_raw(PROJ_PEARL_DAMAGE);
 		} else if (p->kind == PROJ_XP_BOTTLE) {
 			spawn_entity_xp(p->x, p->y, p->z, 3 + (int)((proj_next() >> 8) % 5) + (int)((proj_next() >> 8) % 5));

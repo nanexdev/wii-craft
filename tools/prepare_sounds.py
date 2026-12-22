@@ -141,6 +141,9 @@ def build_random_sound_jobs(objects):
 		jobs.append(("minecraft/sounds/note/%s.ogg" % name, "sounds/note/%s1.ogg" % name, 1, SFX_QUALITY, SFX_RATE))
 	for out_n, n in ((1, 1), (2, 4)): # ambient.cave.cave: two of the thirteen, as each costs decoded PCM
 		jobs.append(("minecraft/sounds/ambient/cave/cave%d.ogg" % n, "sounds/ambient/cave%d.ogg" % out_n, 1, SFX_QUALITY, SFX_RATE))
+	for name, count in (("rain", 2), ("thunder", 1)): # ambient.weather
+		for n in range(1, count + 1):
+			jobs.append(("minecraft/sounds/ambient/weather/%s%d.ogg" % (name, n), "sounds/ambient/%s%d.ogg" % (name, n), 1, SFX_QUALITY, SFX_RATE))
 	jobs.append(("minecraft/sounds/fire/fire.ogg", "sounds/random/fire1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.fire, played as a crackle
 	jobs.append(("minecraft/sounds/fire/ignite.ogg", "sounds/random/ignite1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.ignite, flint and steel
 	return jobs

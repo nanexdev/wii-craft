@@ -33,7 +33,7 @@ int block_fire_info(int block, int *encouragement)
 	case BLOCK_LEAVES: case BLOCK_BIRCH_LEAVES: case BLOCK_SPRUCE_LEAVES: case BLOCK_JUNGLE_LEAVES: case BLOCK_ACACIA_LEAVES: case BLOCK_DARK_OAK_LEAVES:
 		enc = 30; flam = 60; break;
 	case BLOCK_OAK_PLANKS: case BLOCK_SPRUCE_PLANKS: case BLOCK_BIRCH_PLANKS: case BLOCK_JUNGLE_PLANKS: case BLOCK_ACACIA_PLANKS: case BLOCK_DARK_OAK_PLANKS:
-	case BLOCK_OAK_FENCE:
+	case BLOCK_OAK_FENCE: case BLOCK_FENCE_GATE:
 		enc = 5; flam = 20; break;
 	case BLOCK_BOOKSHELF: enc = 30; flam = 20; break;
 	case BLOCK_HAY_BLOCK: enc = 60; flam = 20; break;
@@ -72,6 +72,8 @@ int plant_ground_ok(int block, int ground)
 		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND;
 	case BLOCK_WHEAT: case BLOCK_CARROTS: case BLOCK_POTATOES: case BLOCK_PUMPKIN_STEM: case BLOCK_MELON_STEM:
 		return ground == BLOCK_FARMLAND;
+	case BLOCK_NETHER_WART_CROP:
+		return ground == BLOCK_SOUL_SAND;
 	case BLOCK_CACTUS:
 		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND || ground == BLOCK_CACTUS;
 	case BLOCK_SUGAR_CANE:
@@ -294,12 +296,88 @@ static int stair_boxes(int block, unsigned links, ModelBox *out)
 	return 2;
 }
 
+static void set_box(ModelBox *box, int x0, int y0, int z0, int x1, int y1, int z1)
+{
+	box->min[0] = (u8)x0; box->min[1] = (u8)y0; box->min[2] = (u8)z0;
+	box->max[0] = (u8)x1; box->max[1] = (u8)y1; box->max[2] = (u8)z1;
+}
+
+/* A slab of depth d against wall side s (0 west, 1 east, 2 north, 3 south), spanning a0 to a1 along the wall and y0 to y1. */
+static void wall_box(ModelBox *box, int side, int d, int a0, int a1, int y0, int y1)
+{
+	if (side == 0) set_box(box, 0, y0, a0, d, y1, a1);
+	else if (side == 1) set_box(box, 16 - d, y0, a0, 16, y1, a1);
+	else if (side == 2) set_box(box, a0, y0, 0, a1, y1, d);
+	else set_box(box, a0, y0, 16 - d, a1, y1, 16);
+}
+
+/* BlockFenceGate as RenderBlocks draws it: two posts, then the closed bars across the gap or the two leaves swung toward the facing. Built across x, then turned for a gate that spans z. */
+static int gate_boxes(const BlockDef *def, unsigned data, ModelBox *out)
+{
+	static const u8 closed[5][6] = { {6,6,7,10,15,9}, {2,6,7,6,9,9}, {2,12,7,6,15,9}, {10,6,7,14,9,9}, {10,12,7,14,15,9} };
+	static const u8 opened[6][6] = { {0,6,13,2,15,15}, {0,6,9,2,9,13}, {0,12,9,2,15,13}, {14,6,13,16,15,15}, {14,6,9,16,9,13}, {14,12,9,16,15,13} };
+	int facing = (int)(data & 3u), open = (int)(data & 4u), count = open ? 8 : 7, i;
+	out[0] = def->model[0];
+	out[1] = def->model[1];
+	for (i = 2; i < count; ++i) {
+		const u8 *b = open ? opened[i - 2] : closed[i - 2];
+		out[i] = def->model[0];
+		set_box(&out[i], b[0], b[1], b[2], b[3], b[4], b[5]);
+		if (open && !(facing & 1)) { out[i].min[2] = (u8)(16 - b[5]); out[i].max[2] = (u8)(16 - b[2]); }
+	}
+	if (facing < 2)
+		for (i = 0; i < count; ++i) {
+			u8 t = out[i].min[0]; out[i].min[0] = out[i].min[2]; out[i].min[2] = t;
+			t = out[i].max[0]; out[i].max[0] = out[i].max[2]; out[i].max[2] = t;
+		}
+	return count;
+}
+
 /* Boxes of a model cell. Stairs take their corner from links. A fence is its post plus two rails for each linked side. Other models are fixed. */
 int model_boxes(int block, unsigned links, ModelBox *out)
 {
 	const BlockDef *def = block_def(block);
 	int count = def->model_count, i, side;
 	if (is_stairs(block)) return stair_boxes(block, links, out);
+	if (is_door(block)) {
+		/* the data picks facing, open and half; iron swaps the two tiles */
+		out[0] = def->model[links & 15u];
+		if (block == BLOCK_IRON_DOOR) out[0].tile[0] = out[0].tile[1] = out[0].tile[2] = (links & 1u) ? DOOR_IRON_UPPER_TILE : DOOR_IRON_LOWER_TILE;
+		return 1;
+	}
+	if (block == BLOCK_GLASS_PANE) {
+		/* a pane with nothing to join shows all four arms */
+		out[0] = def->model[0];
+		count = 1;
+		for (side = 0; side < 4; ++side)
+			if (!links || ((links >> side) & 1u)) out[count++] = pane_arm_model[side];
+		return count;
+	}
+	if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) {
+		/* the data holds the damage stage, which changes the top face */
+		for (i = 0; i < count; ++i) {
+			out[i] = def->model[i];
+			if (links && out[i].tile[0] == ANVIL_TOP_TILE) out[i].tile[0] = (u8)(ANVIL_DAMAGED_TILE + (links > 1 ? 1 : 0));
+		}
+		return count;
+	}
+	if (block == BLOCK_TRAPDOOR) {
+		out[0] = def->model[0];
+		if (links & 4u) wall_box(&out[0], (int)(links & 3u), 3, 0, 16, 0, 16);
+		else if (links & 8u) { out[0].min[1] = 13; out[0].max[1] = 16; }
+		return 1;
+	}
+	if (block == BLOCK_FENCE_GATE) return gate_boxes(def, links, out);
+	if (block == BLOCK_STONE_BUTTON) {
+		out[0] = def->model[0];
+		wall_box(&out[0], (int)(links & 3u), (links & 8u) ? 1 : 2, 5, 11, 6, 10);
+		return 1;
+	}
+	if (block == BLOCK_SIGN_WALL) {
+		out[0] = def->model[0];
+		wall_box(&out[0], (int)(links & 3u), 2, 0, 16, 4, 13);
+		return 1;
+	}
 	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT) {
 		out[0] = def->model[0];
 		if (links >= 2 && links <= 5) out[0].front_mask = (u8)(1u << links); /* the facing, a face number */
@@ -380,13 +458,21 @@ unsigned model_links(int block, int x, int y, int z)
 	unsigned links = 0;
 	int side;
 	if (is_stairs(block)) return stair_links(block, x, y, z);
+	if (is_door(block) || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_STONE_BUTTON || block == BLOCK_SIGN_WALL || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) return bdata_get(x, y, z);
+	if (block == BLOCK_GLASS_PANE) {
+		for (side = 0; side < 4; ++side) {
+			int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
+			if (neighbour == BLOCK_GLASS_PANE || is_solid(neighbour)) links |= 1u << side;
+		}
+		return links;
+	}
 	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST) return bdata_get(x, y, z);
 	if (block == BLOCK_FARMLAND) return bdata_get(x, y, z) > 0;
 	if (block == BLOCK_BED) return bdata_get(x, y, z);
 	if (!is_fence(block)) return 0;
 	for (side = 0; side < 4; ++side) {
 		int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
-		if (is_fence(neighbour) || is_solid(neighbour)) links |= 1u << side;
+		if (is_fence(neighbour) || neighbour == BLOCK_FENCE_GATE || is_solid(neighbour)) links |= 1u << side;
 	}
 	return links;
 }

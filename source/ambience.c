@@ -1,3 +1,4 @@
+#include "weather.h"
 #include "ambience.h"
 #include "blast.h"
 #include "blocks.h"
@@ -128,7 +129,7 @@ static void fire_try_catch(int x, int y, int z, int chance, int age)
 	} else queue_change(x, y, z, BLOCK_AIR);
 }
 
-/* BlockFire.updateTick of vanilla 1.7.10 (without rain and humidity). A fire with nothing to burn dies once it is past age 3, and one on bare ground at full age dies one tick in four. Fire next to something flammable eats it and spreads to cells around, more slowly the older it is. */
+/* BlockFire.updateTick of vanilla 1.7.10 (without humidity). A fire with nothing to burn dies once it is past age 3, and one on bare ground at full age dies one tick in four. Fire next to something flammable eats it and spreads to cells around, more slowly the older it is. */
 static void fire_update(FireAge *e)
 {
 	int x = e->x, y = e->y, z = e->z, l = e->age, k, i, j, kk, burns = 0;
@@ -139,6 +140,12 @@ static void fire_update(FireAge *e)
 	for (k = 0; k < 6; ++k)
 		if (block_flammable(block_at(x + neighbour[k][0], y + neighbour[k][1], z + neighbour[k][2]))) burns = 1;
 	if (!solid_at(x, y - 1, z) && !burns) {
+		queue_change(x, y, z, BLOCK_AIR);
+		e->due = -1.0f;
+		return;
+	}
+	/* rain on the fire or beside it puts it out, the sooner the older it is */
+	if ((weather_rains_on(x, y, z) || weather_rains_on(x - 1, y, z) || weather_rains_on(x + 1, y, z) || weather_rains_on(x, y, z - 1) || weather_rains_on(x, y, z + 1)) && irand(100) < 20 + l * 3) {
 		queue_change(x, y, z, BLOCK_AIR);
 		e->due = -1.0f;
 		return;

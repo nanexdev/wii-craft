@@ -1,5 +1,7 @@
 #include <math.h>
+#include "weather.h"
 #include "boats.h"
+#include "signs.h"
 #include "mob_models.h"
 #include "arrows.h"
 #include "flat_item.h"
@@ -532,7 +534,7 @@ int mobs_load_textures(void)
 		GX_InitTexObjFilterMode(&mob_tex[i], GX_NEAR, GX_NEAR);
 		GX_InitTexObjWrapMode(&mob_tex[i], GX_CLAMP, GX_CLAMP);
 	}
-	return arrows_load_textures() && boats_load_textures();
+	return arrows_load_textures() && boats_load_textures() && signs_load_textures() && weather_load_textures();
 }
 
 /* Vertex format and TEV setup for lit, textured mob boxes. */

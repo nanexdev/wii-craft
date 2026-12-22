@@ -2,6 +2,7 @@
 #include "common.h"
 
 #define MOB_MAX 40
+#define MOB_STASH_MAX 512 /* animals put aside while the player is far from them */
 #define MOB_BAT_HEIGHT 0.9f /* bat hit box height, the hang position uses it */
 #define MOB_PATH_MAX 48 /* waypoints kept per path */
 #define MOB_FUSE_TICKS 30.0f /* creeper fuse length */
@@ -102,6 +103,7 @@ typedef struct {
 	u8 by_player; /* the player landed the last hit, so it drops experience */
 	u8 in_water; /* body is in water */
 	u8 saddled; /* a pig that can be ridden: it is kept and saved */
+	u8 looting; /* Looting level of the last blow the player landed */
 	int goal[3]; /* cell of the last path search */
 	int path[MOB_PATH_MAX][3];
 } Mob;
@@ -133,15 +135,23 @@ void mobs_dismount(void);
 void mobs_leave(void);
 /* A right click with a carrot on a stick while riding: a burst of speed. */
 void mobs_carrot_boost(void);
-/* Save data, five floats a saddled pig: position, heading and health. Returns the number of pigs. */
-int mobs_pack_saddled(f32 out[MOB_MAX][5]);
-void mobs_unpack_saddled(const f32 in[MOB_MAX][5], int count);
+/* A persistent mob as it is kept while out of range and written to the save. */
+typedef struct {
+	f32 x, y, z, yaw, health, grow_age;
+	u8 kind, variant, marking, color, sheared, saddled, size, pad;
+} MobRecord;
+/* Every persistent mob, live or put aside, into out (MOB_STASH_MAX + MOB_MAX records). Returns the count. */
+int mobs_pack(MobRecord *out);
+/* Takes saved records; each returns to the world once the player is near it. */
+void mobs_unpack(const MobRecord *in, int count);
 /* Red, green and blue of a sheep's fleece colour. */
 void mobs_fleece_rgb(int colour, u8 out[3]);
 /* Hit box height of a live mob, which grows with slime size. */
 f32 mobs_height(int index);
 f32 mobs_half_width(int index);
 /* Adds motion to a mob, as an explosion does. */
+void mobs_ignite(int index, f32 ticks);
+void mobs_lightning(f32 x, f32 y, f32 z);
 void mobs_push(int index, f32 vx, f32 vy, f32 vz);
 /* A pumpkin was just placed at the cell: when two snow blocks lie under it, they and the pumpkin become a snow golem. Returns 1 when they did. */
 int mobs_try_build_golem(int x, int y, int z);

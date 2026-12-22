@@ -384,7 +384,7 @@ static void draw_block_box(const HandFrame *frame, const f32 lo[3], const f32 hi
 			tinted = is_tinted_layer(layer);
 		}
 		if (tinted)
-			rgb = biome_def(BIOME_PLAINS)->tint[tint_kind(block)];
+			rgb = biome_tint(BIOME_PLAINS, tint_kind(block));
 		draw_block_face(frame, lo, hi, face, tile, tinted, st, shade_colour(light, face_shades[face], rgb));
 	}
 }
@@ -399,8 +399,10 @@ static void hand_flat_point(const void *frame, const f32 in[3], f32 out[3])
 static void draw_held_flat(const HandFrame *frame, int item, GXColor light)
 {
 	FlatItem src;
+	const ItemStack *held = &inventory[hotbar_selection];
+	int real = held->count && held->item == equip_item; /* the drawn item can be a bow or rod frame of the held one */
 	flat_item_source(&src, item, light);
-	flat_item_draw(&src, GX_VTXFMT6, hand_flat_point, frame);
+	flat_item_stack(&src, real ? equip_item : item, real ? held->wear : 0, real ? held->ench : NULL, GX_VTXFMT6, hand_flat_point, frame, 1);
 }
 
 /* Draws a held block as a 3D model, cube, or flat sprite. */
@@ -481,6 +483,15 @@ static void clear_hand_depth(void)
 	GX_SetColorUpdate(GX_TRUE);
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 	GX_SetScissor(viewport_x, viewport_y, viewport_width, viewport_height);
+}
+
+void hand_rod_tip(f32 out[3])
+{
+	/* the top corner texel of fishing_rod_cast; a flat item's own x and y run against the texture's */
+	static const f32 tip[3] = { 1.0f - 14.0f / 16.0f, 1.0f - 2.0f / 16.0f, -0.03125f };
+	HandFrame frame;
+	held_pose(&frame, ITEM_FISHING_ROD_CAST);
+	frame_point(&frame, tip, out);
 }
 
 /* Draws the arm when the hand is empty, otherwise the held item in its place, as vanilla renderItemInFirstPerson. */

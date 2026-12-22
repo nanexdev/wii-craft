@@ -1,7 +1,12 @@
+#include "weather.h"
 #include "boats.h"
+#include "devices.h"
+#include "signs.h"
 #include "spawn.h"
 #include "fishing.h"
 #include "survival.h"
+#include "names.h"
+#include "enchant.h"
 #include "chest.h"
 #include "arrows.h"
 #include "blast.h"
@@ -86,7 +91,7 @@ void reset_survival_state(void)
 	player_flying = 0;
 	spectator_mode = 0;
 	for (i = 0; i < INVENTORY_SLOTS; ++i) {
-		inventory[i].item = BLOCK_AIR; inventory[i].wear = 0;
+		memset(&inventory[i], 0, sizeof inventory[i]);
 		inventory[i].count = 0;
 	}
 	memset(armor, 0, sizeof armor);
@@ -95,11 +100,12 @@ void reset_survival_state(void)
 	effects_clear();
 	bdata_reset();
 	tile_reset();
+	names_reset();
 	player_air = PLAYER_AIR_MAX;
 	hotbar_selection = 0;
 	inventory_open = 0;
 	container_kind = 0;
-	held_stack.item = BLOCK_AIR; held_stack.wear = 0;
+	memset(&held_stack, 0, sizeof held_stack);
 	held_stack.count = 0;
 	health = HEALTH_MAX;
 	food = FOOD_MAX;
@@ -110,6 +116,9 @@ void reset_survival_state(void)
 	mobs_reset();
 	arrows_reset();
 	boats_reset();
+	device_reset();
+	signs_reset();
+	weather_reset();
 	projectiles_reset();
 	fishing_reset();
 	blast_reset();
@@ -161,7 +170,7 @@ static void update_air(f32 dt)
 {
 	int eye = block_at((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z));
 	if (is_fluid(eye) && fluid_kind(eye) == FLUID_WATER && effect_amp(FX_WATER_BREATH) < 0 && !spectator_mode) {
-		player_air -= dt * 20.0f;
+		player_air -= dt * 20.0f / (f32)(armor_ench(EN_RESPIRATION) + 1); /* Respiration keeps the breath all but one tick in level + 1 */
 		if (player_air <= -20.0f) {
 			player_air = 0.0f;
 			hurt_player_raw(2.0f);
@@ -201,7 +210,7 @@ void update_survival(f32 dt)
 		if (starve_timer >= HEAL_INTERVAL) {
 			starve_timer -= HEAL_INTERVAL;
 			/* FoodStats: easy stops at five hearts, normal at half a heart, hard starves to death */
-			if (world_settings.difficulty == DIFFICULTY_HARD || (world_settings.difficulty == DIFFICULTY_NORMAL && health > 1.0f) || health > 10.0f) hurt_player_raw(1.0f);
+			if (world_settings.difficulty == DIFFICULTY_HARD || (world_settings.difficulty == DIFFICULTY_NORMAL && health > 1.0f) || health > 10.0f) { damage_kind = DMG_STARVE; hurt_player_raw(1.0f); }
 		}
 	} else {
 		starve_timer = 0.0f;

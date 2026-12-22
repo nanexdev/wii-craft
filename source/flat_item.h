@@ -22,3 +22,7 @@ typedef void (*FlatPointFn)(const void *ctx, const f32 in[3], f32 out[3]);
 void flat_item_source(FlatItem *src, int item, GXColor light);
 /* Draws a flat item extruded to FLAT_ITEM_THICKNESS, as vanilla renderItemIn2D, mapping each point through map. */
 void flat_item_draw(const FlatItem *src, u8 vtx_fmt, FlatPointFn map, const void *ctx);
+/* The shimmer over an item just drawn. blending says which blend mode to leave behind. */
+void flat_item_glint(const FlatItem *src, u8 vtx_fmt, FlatPointFn map, const void *ctx, int blending);
+/* Draws a stack as it is held or lies on the ground: a potion's liquid, and the shimmer. ench is NULL for a bare item. */
+void flat_item_stack(FlatItem *src, int item, int wear, const u8 *ench, u8 vtx_fmt, FlatPointFn map, const void *ctx, int blending);

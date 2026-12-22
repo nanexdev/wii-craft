@@ -1,4 +1,6 @@
+#include "weather.h"
 #include "boats.h"
+#include "signs.h"
 #include "spawn.h"
 #include "container.h"
 #include "app.h"
@@ -6,6 +8,7 @@
 #include "chest.h"
 #include "blockdata.h"
 #include "farming.h"
+#include "devices.h"
 #include "fishing.h"
 #include "blast.h"
 #include "arrows.h"
@@ -74,7 +77,8 @@ static void update_view_matrix(void)
 {
 	f32 cp = cosf(pitch), sp = sinf(pitch), cy = cosf(yaw), sy = sinf(yaw);
 	f32 roll = view_bob_roll + player_hurt_roll();
-	f32 ct = cosf(view_bob_tilt), st = sinf(view_bob_tilt), cr = cosf(roll), sr = sinf(roll);
+	f32 tilt = view_bob_tilt + player_hurt_tilt();
+	f32 ct = cosf(tilt), st = sinf(tilt), cr = cosf(roll), sr = sinf(roll);
 	f32 fx = sy * cp, fy = sp, fz = cy * cp;
 	f32 rx = -fz, rz = fx, rlen = sqrtf(rx * rx + rz * rz);
 	f32 ux, uy, uz;
@@ -102,6 +106,34 @@ static void update_view_matrix(void)
 	guLookAt(view_matrix, &camera, &cam_up, &target);
 }
 
+/* GuiGameOver does not pause: the world runs on behind it, the player's body still falling, with no input. */
+static void update_behind_death_screen(void)
+{
+	InputState none;
+	memset(&none, 0, sizeof none);
+	update_player(&none);
+	spawn_settle();
+	boats_update(0.0f, 0.0f, simulation_ticks_per_frame);
+	effects_update(simulation_ticks_per_frame);
+	chest_lid_update(simulation_ticks_per_frame / 20.0f);
+	tile_update(simulation_ticks_per_frame);
+	farm_update(simulation_ticks_per_frame);
+	device_update(simulation_ticks_per_frame);
+	weather_update(simulation_ticks_per_frame);
+	player_hurt_tick(simulation_ticks_per_frame);
+	hand_update(simulation_ticks_per_frame);
+	load_chunk_window();
+	update_entities(simulation_ticks_per_frame);
+	mobs_update(simulation_ticks_per_frame);
+	arrows_update(simulation_ticks_per_frame);
+	projectiles_update(simulation_ticks_per_frame);
+	blast_update(simulation_ticks_per_frame);
+	update_particles(simulation_ticks_per_frame);
+	update_ambience(simulation_ticks_per_frame);
+	process_fluid_queues(FLUID_JOB_BUDGET_US);
+	update_daylight();
+}
+
 /* Nothing can be drawn without the SD textures, so the message goes straight to the framebuffer. */
 static void report_missing_assets(void)
 {
@@ -127,9 +159,11 @@ void draw_world_view(void)
 	draw_entities();
 	arrows_draw();
 	boats_draw();
+	signs_draw();
 	projectiles_draw();
 	fishing_draw();
 	draw_particles();
+	weather_draw();
 }
 
 int main(void)
@@ -165,6 +199,7 @@ int main(void)
 			input.pressed &= ~IN_PAUSE;
 		}
 		if (ui_screen != UI_GAME) {
+			if (ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT) update_behind_death_screen();
 			run_menu_frame(&input);
 			if (ui_screen != UI_GAME) present_frame();
 			continue;
@@ -196,6 +231,8 @@ int main(void)
 		chest_lid_update(simulation_ticks_per_frame / 20.0f);
 		tile_update(simulation_ticks_per_frame);
 		farm_update(simulation_ticks_per_frame);
+		device_update(simulation_ticks_per_frame);
+		weather_update(simulation_ticks_per_frame);
 		player_hurt_tick(simulation_ticks_per_frame);
 		load_chunk_window();
 		update_target();

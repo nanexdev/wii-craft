@@ -97,7 +97,7 @@ void creative_handle_input(const InputState *in)
 		int item = creative_entry(creative_menu.tab, creative_menu.cursor);
 
 		inventory[hotbar_selection].item = (u16)item;
-		inventory[hotbar_selection].wear = 0;
+		memset(&inventory[hotbar_selection].wear, 0, sizeof inventory[hotbar_selection] - offsetof(ItemStack, wear));
 		inventory[hotbar_selection].count = (u8)item_stack_max(item);
 		selected_block = hand_block();
 	}

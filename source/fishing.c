@@ -1,6 +1,8 @@
 #include <math.h>
 #include <string.h>
+#include "weather.h"
 #include "fishing.h"
+#include "enchant.h"
 #include "blocks.h"
 #include "gameplay.h"
 #include "hand.h"
@@ -97,10 +99,17 @@ static ItemStack pick_loot(void)
 {
 	const Loot *table = fish_loot;
 	int count = (int)(sizeof fish_loot / sizeof fish_loot[0]), total = 0, roll, i, kind = rnd(100);
-	ItemStack out;
+	ItemStack out = { 0 };
 	/* one catch in twenty is treasure and one in ten junk */
-	if (kind < 5) { table = treasure_loot; count = (int)(sizeof treasure_loot / sizeof treasure_loot[0]); }
-	else if (kind < 15) { table = junk_loot; count = (int)(sizeof junk_loot / sizeof junk_loot[0]); }
+	{
+		/* EntityFishHook.func_146033_f: Luck of the Sea and Lure move the odds, in thousandths here */
+		int luck = held_ench(EN_LUCK_OF_THE_SEA), lure = held_ench(EN_LURE);
+		int junk = 100 - luck * 25 - lure * 5, treasure = 50 + luck * 10 - lure * 10, r = kind * 10 + rnd(10);
+		if (junk < 0) junk = 0;
+		if (treasure < 0) treasure = 0;
+		if (r < junk) { table = junk_loot; count = (int)(sizeof junk_loot / sizeof junk_loot[0]); }
+		else if (r - junk < treasure) { table = treasure_loot; count = (int)(sizeof treasure_loot / sizeof treasure_loot[0]); }
+	}
 	for (i = 0; i < count; ++i) total += table[i].weight;
 	roll = rnd(total);
 	for (i = 0; roll >= table[i].weight; ++i) roll -= table[i].weight;
@@ -111,6 +120,8 @@ static ItemStack pick_loot(void)
 		int max = stack_durability(out.item), used = rnd(max * table[i].wear_percent / 100 + 1);
 		out.wear = (u8)(max <= 255 ? used : used * 255 / max);
 	}
+	/* the treasure bow, rod and book come enchanted, at a table level of 30 */
+	if (table == treasure_loot && (out.item == ITEM_BOW || out.item == ITEM_FISHING_ROD || out.item == ITEM_ENCHANTED_BOOK)) ench_apply_random(&out, 30);
 	return out;
 }
 
@@ -173,13 +184,17 @@ static void fish_tick(void)
 	if (hook.wait > 0) {
 		/* without open sky over the water a fish is half as quick */
 		if (light_level_at(LIGHT_SKY, (int)floorf(hook.x), (int)floorf(hook.y) + 1, (int)floorf(hook.z)) < 15 && rnd(2)) return;
+		/* fish come sooner in the rain */
+		if (hook.wait > 1 && rnd(4) == 0 && weather_rains_on((int)floorf(hook.x), (int)floorf(hook.y) + 1, (int)floorf(hook.z))) --hook.wait;
 		if (--hook.wait == 0) {
 			hook.angle = rndf() * 360.0f;
 			hook.approach = 20 + rnd(61);
 		}
 		return;
 	}
-	hook.wait = 100 + rnd(801);
+	/* Lure takes five seconds a level off the wait */
+	hook.wait = 100 + rnd(801) - held_ench(EN_LURE) * 100;
+	if (hook.wait < 1) hook.wait = 1;
 }
 
 static void tick_hook(void)
@@ -267,31 +282,56 @@ static void line_vertex(f32 x, f32 y, f32 z, GXColor c)
 void fishing_draw(void)
 {
 	GXColor light, red = { 200, 40, 30, 255 }, white = { 230, 230, 230, 255 }, black = { 0, 0, 0, 255 };
-	f32 fx = sinf(yaw) * cosf(pitch), fy = sinf(pitch), fz = cosf(yaw) * cosf(pitch);
 	f32 rx = -cosf(yaw), rz = sinf(yaw);
-	f32 ux = -sinf(yaw) * sinf(pitch), uy = cosf(pitch), uz = -cosf(yaw) * sinf(pitch);
-	f32 tx, ty, tz, w = 0.09f, mid;
+	f32 tip[3], tx, ty, tz, w = 0.09f, mid;
 	int i;
 	if (!hook.active) return;
 	light = light_color_at((int)floorf(hook.x), (int)floorf(hook.y + 0.3f), (int)floorf(hook.z));
 	red.r = (u8)(red.r * light.r / 255); red.g = (u8)(red.g * light.g / 255); red.b = (u8)(red.b * light.b / 255);
 	white.r = (u8)(white.r * light.r / 255); white.g = (u8)(white.g * light.g / 255); white.b = (u8)(white.b * light.b / 255);
-	/* the tip of the rod as the first-person hand shows it */
-	tx = player_x + fx * 0.8f + rx * 0.44f + ux * 0.04f;
-	ty = player_y + fy * 0.8f + uy * 0.04f;
-	tz = player_z + fz * 0.8f + rz * 0.44f + uz * 0.04f;
+	/* the hand shares the projection, so the rod tip goes back through the view matrix into the world */
+	hand_rod_tip(tip);
+	for (i = 0; i < 3; ++i) tip[i] -= view_matrix[i][3];
+	tx = view_matrix[0][0] * tip[0] + view_matrix[1][0] * tip[1] + view_matrix[2][0] * tip[2];
+	ty = view_matrix[0][1] * tip[0] + view_matrix[1][1] * tip[1] + view_matrix[2][1] * tip[2];
+	tz = view_matrix[0][2] * tip[0] + view_matrix[1][2] * tip[1] + view_matrix[2][2] * tip[2];
 	mid = hook.y + HOOK_HEIGHT * 0.5f;
 	setup_color_pipeline();
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 	GX_SetCullMode(GX_CULL_NONE);
-	GX_SetLineWidth(12, GX_TO_ZERO);
-	GX_Begin(GX_LINES, GX_VTXFMT2, LINE_SEGMENTS * 2);
-	for (i = 0; i < LINE_SEGMENTS; ++i) {
-		int k;
-		for (k = i; k <= i + 1; ++k) {
-			f32 t = (f32)k / LINE_SEGMENTS;
+	/* the line is a ribbon of quads turned to the eye, about two pixels wide: no line primitive */
+	GX_Begin(GX_QUADS, GX_VTXFMT2, LINE_SEGMENTS * 4);
+	{
+		f32 last[3] = { 0.0f, 0.0f, 0.0f }, side_last[3] = { 0.0f, 0.0f, 0.0f };
+		for (i = 0; i <= LINE_SEGMENTS; ++i) {
+			f32 t = (f32)i / LINE_SEGMENTS, p[3], along[3], to[3], side[3], len;
 			/* RenderFish: the line sags, rising as the square of the way along it */
-			line_vertex(hook.x + (tx - hook.x) * t, mid + (ty - mid) * (t * t + t) * 0.5f + HOOK_HEIGHT * 0.5f * (1.0f - t), hook.z + (tz - hook.z) * t, black);
+			p[0] = hook.x + (tx - hook.x) * t;
+			p[1] = mid + (ty - mid) * (t * t + t) * 0.5f + HOOK_HEIGHT * 0.5f * (1.0f - t);
+			p[2] = hook.z + (tz - hook.z) * t;
+			along[0] = tx - hook.x;
+			along[1] = (ty - mid) * (2.0f * t + 1.0f) * 0.5f - HOOK_HEIGHT * 0.5f;
+			along[2] = tz - hook.z;
+			to[0] = p[0] - player_x;
+			to[1] = p[1] - player_y;
+			to[2] = p[2] - player_z;
+			side[0] = along[1] * to[2] - along[2] * to[1];
+			side[1] = along[2] * to[0] - along[0] * to[2];
+			side[2] = along[0] * to[1] - along[1] * to[0];
+			len = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+			/* half a width in the world that stays a pixel on screen */
+			len = len > 1.0e-6f ? 0.0015f * sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]) / len : 0.0f;
+			side[0] *= len;
+			side[1] *= len;
+			side[2] *= len;
+			if (i) {
+				line_vertex(last[0] - side_last[0], last[1] - side_last[1], last[2] - side_last[2], black);
+				line_vertex(last[0] + side_last[0], last[1] + side_last[1], last[2] + side_last[2], black);
+				line_vertex(p[0] + side[0], p[1] + side[1], p[2] + side[2], black);
+				line_vertex(p[0] - side[0], p[1] - side[1], p[2] - side[2], black);
+			}
+			memcpy(last, p, sizeof last);
+			memcpy(side_last, side, sizeof side_last);
 		}
 	}
 	GX_End();

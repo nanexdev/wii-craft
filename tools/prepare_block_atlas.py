@@ -266,6 +266,11 @@ def main():
 			bands = tile.split()
 			tile = Image.merge("RGBA", [band.point(lambda v, m=m: v * m // 255) for band, m in zip(bands[:3], tint)] + [bands[3]])
 			tiles.append(tile)
+	# Tiles 220 and up, after the stems, in the order of their _TILE numbers in source/common.h. The nether wart is three stages from tile 230.
+	for name in ("glass.png", "glass_pane_top.png", "trapdoor.png", "door_iron_lower.png", "door_iron_upper.png", "enchanting_table_top.png", "enchanting_table_side.png", "enchanting_table_bottom.png",
+			"brewing_stand_base.png", "brewing_stand.png", "nether_wart_stage_0.png", "nether_wart_stage_1.png", "nether_wart_stage_2.png",
+			"anvil_top_damaged_1.png", "anvil_top_damaged_2.png"):
+		tiles.append(load_tile(texture_dir, name))
 	if len(tiles) > TILE_COLUMNS * TILE_ROWS:
 		raise SystemExit(f"{len(tiles)} tiles do not fit a {TILE_COLUMNS}x{TILE_ROWS} grid")
 

@@ -19,6 +19,7 @@ typedef struct {
 	u8 active;
 	u8 in_ground;
 	u8 critical;
+	u8 punch, flame; /* levels of the bow enchantments */
 	u8 pickup; /* ArrowPickup */
 	s8 shooter; /* mob index, or -1 for the player */
 	u8 block; /* block the arrow is stuck in */

@@ -1,3 +1,4 @@
+#include "weather.h"
 #include "sky.h"
 #include "lighting.h"
 #include "mesh.h"
@@ -146,7 +147,8 @@ void draw_sky(void)
 	f32 moon_dir[3] = { -frame_sun_dir[0], -frame_sun_dir[1], -frame_sun_dir[2] };
 	if (frame_underwater || frame_in_lava) return;
 	draw_sky_dome();
-	if (frame_sun_dir[1] <= -0.12f && moon_dir[1] <= -0.12f) return;
+	/* cloud cover hides the sun and the moon */
+	if (weather_rain() > 0.5f || (frame_sun_dir[1] <= -0.12f && moon_dir[1] <= -0.12f)) return;
 	setup_sky_pipeline();
 	if (frame_sun_dir[1] > -0.12f) draw_sky_sprite(frame_sun_dir, 0.0f, 0.5f);
 	if (moon_dir[1] > -0.12f) draw_sky_sprite(moon_dir, 0.5f, 1.0f);

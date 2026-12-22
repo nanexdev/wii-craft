@@ -55,6 +55,11 @@ def main():
         y = (index // COLUMNS) * TILE_SIZE
         atlas.paste(load_tile(name), (x, y))
 
+    # the liquid of a potion, tinted by the game, in the last tile (POTION_OVERLAY_ICON)
+    if len(names) > MAX_ITEMS - 1:
+        raise SystemExit("no tile left for the potion overlay")
+    atlas.paste(load_tile("potion_overlay.png"), ((COLUMNS - 1) * TILE_SIZE, (ROWS - 1) * TILE_SIZE))
+
     atlas.save(sys.argv[1])
     print(f"item atlas: {len(names)} tiles")
 

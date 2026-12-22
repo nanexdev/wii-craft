@@ -1,3 +1,4 @@
+#include "weather.h"
 #include "lighting.h"
 #include "blocks.h"
 #include "state.h"
@@ -118,9 +119,23 @@ void update_daylight(void)
 	f32 angle = 2.0f * PI * phase;
 	f32 daylight = daylight_level(phase);
 	f32 length;
-	u8 k = (u8)(daylight * 255.0f + 0.5f);
+	/* World.getSunBrightness: rain and thunder each take off five sixteenths */
+	f32 rain = weather_rain(), storm = weather_thunder();
+	f32 wet = daylight * (1.0f - rain * 5.0f / 16.0f) * (1.0f - storm * 5.0f / 16.0f);
+	u8 k = (u8)(wet * 255.0f + 0.5f);
 	frame_daylight_color = (GXColor){ k, k, k, 255 };
 	frame_sky_color = scale_color(SKY_COLOR, daylight);
+	/* World.getSkyColor: toward grey in rain, and darker grey in a storm */
+	if (rain > 0.0f) {
+		f32 grey = ((f32)frame_sky_color.r * 0.3f + (f32)frame_sky_color.g * 0.59f + (f32)frame_sky_color.b * 0.11f), mix = rain * 0.75f, shade = 0.6f - storm * 0.4f;
+		frame_sky_color.r = (u8)((f32)frame_sky_color.r * (1.0f - mix) + grey * shade * mix);
+		frame_sky_color.g = (u8)((f32)frame_sky_color.g * (1.0f - mix) + grey * shade * mix);
+		frame_sky_color.b = (u8)((f32)frame_sky_color.b * (1.0f - mix) + grey * shade * mix);
+	}
+	if (weather_flash() > 0.0f) {
+		frame_sky_color = (GXColor){ 210, 215, 255, frame_sky_color.a };
+		frame_daylight_color = (GXColor){ 255, 255, 255, 255 };
+	}
 	frame_water_fog_color = scale_color(WATER_FOG_COLOR, daylight);
 	frame_sun_dir[0] = cosf(angle);
 	frame_sun_dir[1] = sinf(angle);

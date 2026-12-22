@@ -1,12 +1,18 @@
 #include <string.h>
 #include "input.h"
 #include "gui.h"
+#include "brewing.h"
+#include "enchant.h"
 #include "sound.h"
 #include "blocks.h"
 #include "creative.h"
 #include "container.h"
+#include "signs.h"
 #include "recipes.h"
 #include "effects.h"
+#include "keyboard.h"
+#include "names.h"
+#include "glint.h"
 #include "survival.h"
 #include "gameplay.h"
 #include "items.h"
@@ -58,7 +64,7 @@ static int font_glyph_count(const char *text)
 }
 
 /* Width of a line in GUI units. */
-static int font_text_width(const char *text)
+int font_text_width(const char *text)
 {
 	int width = 0;
 	for (; *text; ++text) width += font_advance((u8)*text);
@@ -237,7 +243,7 @@ void draw_debug_overlay(void)
 	snprintf(right[4], DEBUG_LINE_LEN, "Light: %d (%d sky, %d block)", light, sky, block_light);
 	snprintf(right[5], DEBUG_LINE_LEN, "Biome: %s", biome);
 	snprintf(right[6], DEBUG_LINE_LEN, "Day: %u", (unsigned)days);
-	snprintf(right[7], DEBUG_LINE_LEN, "Seed: %08X", (unsigned)world_seed);
+	snprintf(right[7], DEBUG_LINE_LEN, "Seed: %d", (int)world_seed);
 	if (target_valid) snprintf(right[8], DEBUG_LINE_LEN, "TARGET %d %d %d", target_x, target_y, target_z);
 	else snprintf(right[8], DEBUG_LINE_LEN, "TARGET NONE");
 	snprintf(right[9], DEBUG_LINE_LEN, "HELD %s", placeable_block_name(selected_block));
@@ -607,6 +613,15 @@ void draw_slot_labels(int current)
 	int i;
 	for (i = 0; i < menu_slot_count; ++i) {
 		const MenuSlot *slot = &menu_slots[i];
+		if (slot->kind == SLOT_FIELD) {
+			/* GuiTextField: black in a grey rim, the text four pixels in */
+			GXColor rim = { 160, 160, 160, 255 }, black = { 0, 0, 0, 255 };
+			if (i == current) rim = (GXColor){ 255, 255, 255, 255 };
+			draw_gui_box(slot->x - 1.0f, slot->y - 1.0f, slot->w + 2.0f, slot->h + 2.0f, rim);
+			draw_gui_box(slot->x, slot->y, slot->w, slot->h, black);
+			gui_text_shadow(slot->label, slot->x + 4.0f, slot->y + (slot->h - FONT_CELL) * 0.5f, MENU_WHITE);
+			continue;
+		}
 		if ((slot->kind != SLOT_BUTTON && slot->kind != SLOT_DISABLED) || !slot->label[0]) continue;
 		gui_text_centered(slot->label, slot->x + slot->w * 0.5f, slot->y + (slot->h - FONT_CELL) * 0.5f,
 			slot->kind == SLOT_DISABLED ? MENU_TEXT_DISABLED : i == current ? MENU_TEXT_HOVER : MENU_TEXT);
@@ -621,17 +636,21 @@ void draw_list_box(const MenuSlot *list)
 /* Saved worlds in the list, with the highlight on the selected one. */
 void draw_world_list(const MenuSlot *list)
 {
+	GXColor grey = { 128, 128, 128, 255 };
 	int i, index;
-	gui_bind(&widgets_texture);
-	for (i = 0; i < WORLD_VISIBLE_ROWS && world_scroll + i < saved_world_count; ++i)
-		if (world_scroll + i == world_selection) draw_button_sprite(list->x, list->y + i * 24.0f, list->w, WIDGET_HOVER_V);
+	/* GuiSlot: the chosen row sits in a black box with a grey rim */
+	i = world_selection - world_scroll;
+	if (saved_world_count && i >= 0 && i < WORLD_VISIBLE_ROWS) {
+		GXColor black = { 0, 0, 0, 255 };
+		draw_gui_box(list->x, list->y + i * 24.0f, list->w, 24.0f, grey);
+		draw_gui_box(list->x + 1.0f, list->y + i * 24.0f + 1.0f, list->w - 2.0f, 22.0f, black);
+	}
 	for (i = 0; i < WORLD_VISIBLE_ROWS && world_scroll + i < saved_world_count; ++i) {
 		char label[MENU_LABEL_LEN];
 		index = world_scroll + i;
-		snprintf(label, sizeof(label), "%08X  %s", (unsigned)saved_worlds[index].seed,
-			game_mode_names[saved_worlds[index].settings.game_mode]);
-		gui_text_centered(label, list->x + list->w * 0.5f, list->y + i * 24.0f + (24.0f - FONT_CELL) * 0.5f,
-			index == world_selection ? MENU_TEXT_HOVER : MENU_TEXT);
+		gui_text(saved_worlds[index].name, list->x + 4.0f, list->y + i * 24.0f + 3.0f, MENU_WHITE);
+		snprintf(label, sizeof(label), "%s Mode, seed %d", game_mode_names[saved_worlds[index].settings.game_mode], (int)saved_worlds[index].seed);
+		gui_text(label, list->x + 4.0f, list->y + i * 24.0f + 13.0f, grey);
 	}
 }
 
@@ -998,24 +1017,6 @@ static void draw_air_row(f32 right, f32 y)
 	for (i = 0; i < total; ++i) draw_hud_icon(right - i * HUD_ICON_STEP, y, i < full ? 16.0f : 25.0f, 18.0f);
 }
 
-/* Active effects down the right edge: the icon and the time left. */
-static void draw_effect_icons(f32 gui_width)
-{
-	int id, row = 0;
-	for (id = 1; id < FX_COUNT; ++id) {
-		int col, line;
-		char text[24];
-		f32 x = gui_width - 24.0f, y = 4.0f + row * 22.0f;
-		if (effects[id].ticks <= 0) continue;
-		effect_icon(id, &col, &line);
-		gui_bind(&container_texture);
-		gui_sprite(x, y, 18.0f, 18.0f, (f32)(col * 18), (f32)(198 + line * 18), 18.0f, 18.0f, 512.0f, 512.0f, MENU_WHITE);
-		snprintf(text, sizeof text, "%d:%02d", (int)(effects[id].ticks / 1200), (int)(effects[id].ticks / 20 % 60));
-		gui_text(text, x - (f32)font_text_width(text) - 2.0f, y + 5.0f, MENU_WHITE);
-		++row;
-	}
-}
-
 /* Experience bar above the hotbar, with the level number over it. */
 static void draw_xp_bar(f32 left, f32 bar_y, f32 gui_width)
 {
@@ -1037,7 +1038,7 @@ static void draw_xp_bar(f32 left, f32 bar_y, f32 gui_width)
 /* Tinted icons use the plains biome colour for their tint kind, times the face shade. Icons are drawn for plains. */
 static GXColor icon_tint(int block, GXColor shade)
 {
-	u32 rgb = biome_def(BIOME_PLAINS)->tint[tint_kind(block)];
+	u32 rgb = biome_tint(BIOME_PLAINS, tint_kind(block));
 	GXColor colour = { (u8)(shade.r * ((rgb >> 16) & 0xFF) / 255), (u8)(shade.g * ((rgb >> 8) & 0xFF) / 255), (u8)(shade.b * (rgb & 0xFF) / 255), shade.a };
 	return colour;
 }
@@ -1219,12 +1220,43 @@ static void draw_wear_bar(const ItemStack *stack, f32 x, f32 y)
 }
 
 /* Item icon in a slot, with the stack count when show_count is set and the stack holds two or more. */
+/* One tile of the item atlas, tinted. */
+static void draw_item_tile(int tile, f32 x, f32 y, GXColor color)
+{
+	gui_bind(&item_atlas_texture);
+	gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, &item_grid), atlas_v(tile, 0.0f, &item_grid), atlas_u(tile, 1.0f, &item_grid), atlas_v(tile, 1.0f, &item_grid), color);
+}
+
+/* The shimmer over a slot's icon, added where the icon (and a potion's liquid) has pixels. */
+static void draw_slot_glint(int item, f32 x, f32 y)
+{
+	int tiles[2], count = 0, i, pass;
+	tiles[count++] = item_icon(item) - ITEM_FIRST;
+	if (item == ITEM_POTION || item == ITEM_SPLASH_POTION) tiles[count++] = POTION_OVERLAY_ICON;
+	gui_bind(&item_atlas_texture);
+	glint_bind(1, 0);
+	GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
+	for (i = 0; i < count; ++i)
+		for (pass = 0; pass < 2; ++pass) {
+			glint_slot_pass(pass, tiles[i], &item_grid);
+			gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tiles[i], 0.0f, &item_grid), atlas_v(tiles[i], 0.0f, &item_grid), atlas_u(tiles[i], 1.0f, &item_grid), atlas_v(tiles[i], 1.0f, &item_grid), MENU_WHITE);
+		}
+	glint_unbind(1);
+}
+
 static void draw_slot_stack(const ItemStack *stack, f32 x, f32 y, int show_count)
 {
 	char label[4];
 	f32 label_x, label_y;
 	if (!stack->count) return;
+	if (stack->item == ITEM_POTION || stack->item == ITEM_SPLASH_POTION) {
+		/* the liquid in its colour, under the bottle */
+		u32 c = potion_color(stack->wear);
+		draw_item_tile(POTION_OVERLAY_ICON, x, y, (GXColor){ (u8)(c >> 16), (u8)(c >> 8), (u8)c, 255 });
+	}
 	draw_hud_item(stack->item, x, y);
+	if (!is_block_item(stack->item) && item_glints(stack->item, stack->wear, stack->ench)) draw_slot_glint(stack->item, x, y);
 	if (stack->wear && item_def(stack->item)->durability) draw_wear_bar(stack, x, y);
 	if (!show_count || stack->count < 2) return;
 	snprintf(label, sizeof label, "%u", (unsigned)stack->count);
@@ -1309,7 +1341,6 @@ void draw_hud(void)
 		if (armor_points() > 0) draw_armor_row(left, top - 27.0f, armor_points());
 		if (player_air < PLAYER_AIR_MAX) draw_air_row(left + HUD_HOTBAR_W - HUD_ICON_SIZE, top - 27.0f);
 		draw_xp_bar(left, top - HUD_XP_GAP, gui_width);
-		draw_effect_icons(gui_width);
 		if (sleep_fade() > 0.0f) {
 			GXColor black = { 0, 0, 0, (u8)(sleep_fade() * 255.0f) };
 			draw_gui_box(0.0f, 0.0f, gui_width, gui_height, black);
@@ -1451,34 +1482,273 @@ static void draw_container_hints(f32 gui_width, f32 gui_height)
 	gui_text(line, x, y, MENU_WHITE);
 }
 
+void gui_world_text_begin(void)
+{
+	gui_bind(&font_texture);
+	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_GREATER, 0);
+	GX_SetZCompLoc(GX_FALSE);
+	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+}
+
+/* Black text on a plane in the world: origin is the top left corner, right and down are one font pixel each way. */
+void gui_world_text(const char *text, const f32 origin[3], const f32 right[3], const f32 down[3])
+{
+	GXColor black = { 0, 0, 0, 255 };
+	int glyphs = font_glyph_count(text), k, i;
+	f32 x = 0.0f;
+	if (!glyphs) return;
+	GX_Begin(GX_QUADS, GX_VTXFMT1, (u16)(glyphs * 4));
+	for (; *text; ++text) {
+		u8 character = (u8)*text;
+		f32 width = (f32)font_widths[character];
+		f32 u0 = (f32)((character & 15) * FONT_CELL) / FONT_SIZE, v0 = (f32)((character >> 4) * FONT_CELL) / FONT_SIZE;
+		if (width > 0.0f) {
+			for (i = 0; i < 4; ++i) {
+				f32 along = x + ((i == 1 || i == 2) ? width : 0.0f), below = i >= 2 ? (f32)FONT_CELL : 0.0f, p[3];
+				for (k = 0; k < 3; ++k) p[k] = origin[k] + right[k] * along + down[k] * below;
+				GX_Position3f32(p[0], p[1], p[2]);
+				GX_Color4u8(black.r, black.g, black.b, black.a);
+				GX_TexCoord2f32(u0 + ((i == 1 || i == 2) ? width : 0.0f) / FONT_SIZE, v0 + (i >= 2 ? (f32)FONT_CELL : 0.0f) / FONT_SIZE);
+			}
+		}
+		x += (f32)font_advance(character);
+	}
+	GX_End();
+}
+
+void gui_world_text_end(void)
+{
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetZCompLoc(GX_TRUE);
+}
+
+/* The sign editor: the four lines as on the board, and a keyboard moved over with the D-pad. */
+/* The keyboard with what it is typing into above it, on a board of the given colour. */
+static void draw_keyboard(f32 gui_width, f32 gui_height, GXColor board, GXColor ink, const char *done_hint)
+{
+	static const char *const labels[KEY_ACTION_COUNT] = { "Shift", "Space", "Delete", "Next line", "Done" };
+	GXColor key = { 0, 0, 0, 150 }, light = { 255, 255, 255, 110 }, lit = { 90, 90, 200, 220 };
+	f32 cx = floorf(gui_width * 0.5f), top = floorf((gui_height - 200.0f) * 0.5f) + 8.0f, keys_x, keys_y, board_w = 120.0f;
+	int actions[KEY_ACTION_COUNT], count = keyboard_actions(actions), lines = keyboard_lines(), r, c, line;
+	char hint[96];
+	for (line = 0; line < lines; ++line)
+		if ((f32)font_text_width(keyboard_text(line)) + 30.0f > board_w) board_w = (f32)font_text_width(keyboard_text(line)) + 30.0f;
+	draw_gui_box(cx - floorf(board_w * 0.5f), top, board_w, 8.0f + (f32)lines * 11.0f, board);
+	for (line = 0; line < lines; ++line) {
+		char shown[ITEM_NAME_CHARS + 6];
+		snprintf(shown, sizeof shown, line == key_line ? "> %s <" : "%s", keyboard_text(line));
+		gui_text(shown, cx - floorf((f32)font_text_width(shown) * 0.5f), top + 5.0f + (f32)line * 11.0f, ink);
+	}
+	keys_x = cx - KEY_COLUMNS * 9.0f;
+	keys_y = top + 16.0f + (f32)lines * 11.0f;
+	for (r = 0; r < KEY_ROWS; ++r)
+		for (c = 0; c < KEY_COLUMNS; ++c) {
+			char one[2] = { keyboard_key(r, c), 0 };
+			f32 x = keys_x + (f32)c * 18.0f, y = keys_y + (f32)r * 18.0f;
+			draw_gui_box(x, y, 17.0f, 17.0f, key);
+			if (r == key_row && c == key_column) draw_gui_box(x, y, 17.0f, 17.0f, light);
+			gui_text(one, x + floorf((17.0f - (f32)font_text_width(one)) * 0.5f), y + 4.0f, MENU_WHITE);
+		}
+	for (c = 0; c < count; ++c) {
+		f32 w = KEY_COLUMNS * 18.0f / (f32)count, x = keys_x + (f32)c * w, y = keys_y + KEY_ROWS * 18.0f + 2.0f;
+		draw_gui_box(x, y, w - 1.0f, 17.0f, actions[c] == KEY_SHIFT && key_shift ? lit : key);
+		if (key_row == KEY_ROWS && c == key_column) draw_gui_box(x, y, w - 1.0f, 17.0f, light);
+		gui_text(labels[actions[c]], x + floorf((w - (f32)font_text_width(labels[actions[c]])) * 0.5f), y + 4.0f, MENU_WHITE);
+	}
+	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  X Delete" : "A Type  2 Shift  1 Delete", done_hint);
+	gui_text(hint, cx - floorf((f32)font_text_width(hint) * 0.5f), gui_height - 20.0f, MENU_WHITE);
+}
+
+/* A grey caption of a menu screen, from its left edge. */
+void draw_menu_caption(const char *text, f32 x, f32 y)
+{
+	gui_text_shadow(text, x, y, (GXColor){ 160, 160, 160, 255 });
+}
+
+void draw_menu_keyboard(f32 gui_width, f32 gui_height)
+{
+	GXColor field = { 0, 0, 0, 255 };
+	draw_keyboard(gui_width, gui_height, field, MENU_WHITE, "B Done");
+}
+
+static void draw_sign_editor(f32 gui_width, f32 gui_height)
+{
+	GXColor board = { 170, 135, 83, 255 }, black = { 0, 0, 0, 255 };
+	if (sign_editing()) draw_keyboard(gui_width, gui_height, board, black, "B Done");
+}
+
+/* The name of the item under the cursor and what it is enchanted with, in vanilla's dark box. */
+static void draw_item_tooltip(const ItemStack *stack, f32 x, f32 y, f32 gui_width)
+{
+	GXColor box = { 16, 0, 16, 230 }, edge = { 80, 0, 255, 140 }, grey = { 170, 170, 170, 255 }, aqua = { 85, 255, 255, 255 };
+	char lines[1 + ENCH_SLOTS][48];
+	int count = 1, i;
+	f32 w = 0.0f, h;
+	stack_display_name(stack, lines[0], sizeof lines[0]);
+	for (i = 0; i < ENCH_SLOTS && stack->ench[i]; ++i) ench_name(stack, i, lines[count++], sizeof lines[0]);
+	for (i = 0; i < count; ++i)
+		if ((f32)font_text_width(lines[i]) > w) w = (f32)font_text_width(lines[i]);
+	h = (f32)(FONT_CELL + (count - 1) * 10);
+	if (x + w + 6.0f > gui_width) x = gui_width - w - 6.0f;
+	if (y < 4.0f) y = 4.0f;
+	draw_gui_box(x - 3.0f, y - 3.0f, w + 6.0f, h + 6.0f, edge);
+	draw_gui_box(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, box);
+	for (i = 0; i < count; ++i) gui_text(lines[i], x, y + (f32)(i * 10), i ? grey : ench_count(stack) ? aqua : MENU_WHITE);
+}
+
+/* The runes on an offer, from the standard galactic alphabet at 768,256 on the sheet: a few of the words EnchantmentNameParts draws from. */
+static void draw_runes(u32 seed, f32 x, f32 y, GXColor color)
+{
+	static const char *const words[] = { "the", "elder", "scrolls", "klaatu", "berata", "niktu", "xyzzy", "bless", "curse", "light", "darkness", "fire", "air", "earth", "water", "hot", "dry", "cold", "wet", "ignite", "snuff",
+		"embiggen", "twist", "shorten", "stretch", "fiddle", "destroy", "imbue", "galvanize", "enchant", "free", "limited", "range", "of", "towards", "inside", "sphere", "cube", "self", "other", "ball", "mental", "physical", "grow",
+		"shrink", "demon", "elemental", "spirit", "animal", "creature", "beast", "humanoid", "undead", "fresh", "stale" };
+	int n, count, line = 0;
+	f32 at = 0.0f;
+	seed = seed * 2654435761u + 0x9E3779B9u;
+	count = 3 + (int)((seed >> 28) % 2u);
+	gui_bind(&container_texture);
+	for (n = 0; n < count; ++n) {
+		const char *p;
+		seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+		p = words[seed % (sizeof words / sizeof words[0])];
+		if (at > 0.0f && at + (f32)strlen(p) * 6.0f > 82.0f) { at = 0.0f; if (++line > 1) return; }
+		for (; *p; ++p, at += 6.0f)
+			gui_sprite(x + at, y + (f32)line * 8.0f, 8.0f, 8.0f, 768.0f + (f32)((*p & 15) * 8), 256.0f + (f32)((*p >> 4) * 8), 8.0f, 8.0f, 1024.0f, 512.0f, color);
+		at += 4.0f;
+	}
+}
+
+/* GuiEnchantment: three buttons, each with its runes and the level it costs. */
+static void draw_enchant_offers(f32 px, f32 py, f32 ox, f32 oy)
+{
+	int i;
+	for (i = 0; i < 3; ++i) {
+		int cost = enchant_offer[i], can = cost && (!survival_active || player_level() >= cost);
+		int hovered = ui_slots[ui_cursor].type == UT_OPTION && ui_slots[ui_cursor].arg == i;
+		f32 x = px + 60.0f, y = py + 14.0f + (f32)(19 * i), v = !can ? 185.0f : hovered ? 204.0f : 166.0f;
+		GXColor runes = !can ? (GXColor){ 52, 47, 37, 255 } : hovered ? (GXColor){ 255, 255, 128, 255 } : (GXColor){ 104, 94, 74, 255 };
+		gui_bind(&container_texture);
+		gui_sprite(x, y, 108.0f, 19.0f, ox, oy + v, 108.0f, 19.0f, 1024.0f, 512.0f, MENU_WHITE);
+		if (hovered && !can) draw_gui_box(x, y, 108.0f, 19.0f, (GXColor){ 255, 255, 255, 40 });
+		if (cost) {
+			char number[4];
+			draw_runes(enchant_words + (u32)i * 7919u, x + 2.0f, y + 2.0f, runes);
+			snprintf(number, sizeof number, "%d", cost);
+			gui_text(number, x + 106.0f - (f32)font_text_width(number), y + 9.0f, can ? (GXColor){ 128, 255, 32, 255 } : (GXColor){ 64, 127, 16, 255 });
+		}
+	}
+}
+
+/* GuiRepair: the cross over the arrow when nothing comes of it, and the price. */
+static void draw_anvil_parts(f32 px, f32 py, f32 ox, f32 oy)
+{
+	char line[32];
+	int can = !survival_active || player_level() >= anvil_cost;
+	f32 x;
+	gui_bind(&container_texture);
+	/* the name field: enabled with an item in the first place, ringed while the cursor is on it */
+	gui_sprite(px + 59.0f, py + 20.0f, 110.0f, 16.0f, ox, oy + (ui_slots[0].stack->count ? 166.0f : 182.0f), 110.0f, 16.0f, 1024.0f, 512.0f, MENU_WHITE);
+	if (ui_slots[ui_cursor].type == UT_NAME) draw_gui_box(px + 59.0f, py + 20.0f, 110.0f, 16.0f, (GXColor){ 255, 255, 255, 70 });
+	{
+		/* a long name shows its end */
+		const char *text = anvil_name_field();
+		while (*text && font_text_width(text) > 103) ++text;
+		gui_text_shadow(text, px + 62.0f, py + 24.0f, MENU_WHITE);
+		gui_bind(&container_texture);
+	}
+	if ((ui_slots[0].stack->count || ui_slots[1].stack->count) && !ui_slots[2].stack->count)
+		gui_sprite(px + 99.0f, py + 45.0f, 28.0f, 21.0f, ox + 176.0f, oy, 28.0f, 21.0f, 1024.0f, 512.0f, MENU_WHITE);
+	if (!anvil_cost) return;
+	if (anvil_cost >= 40 && survival_active) { snprintf(line, sizeof line, "Too Expensive!"); can = 0; }
+	else if (ui_slots[2].stack->count) snprintf(line, sizeof line, "Enchantment Cost: %d", anvil_cost);
+	else return;
+	x = px + 168.0f - (f32)font_text_width(line);
+	gui_text(line, x + 1.0f, py + 68.0f, (GXColor){ 30, 40, 20, 255 });
+	gui_text(line, x, py + 67.0f, can ? (GXColor){ 128, 255, 32, 255 } : (GXColor){ 255, 96, 96, 255 });
+}
+
 /* Vanilla container screens from container_ui.tpl: the panel, the furnace flame and arrow, the labels, every slot and the held stack. */
+static int effect_count(void)
+{
+	int id, count = 0;
+	for (id = 1; id < FX_COUNT; ++id) if (effects[id].ticks > 0) ++count;
+	return count;
+}
+
+/* InventoryEffectRenderer: a 140x32 panel for each active effect, left of the inventory, with icon, name, level and time left. */
+static void draw_effect_panels(f32 x, f32 y)
+{
+	static const char *const names[FX_COUNT] = { "", "Speed", "Slowness", "Haste", "Mining Fatigue", "Strength", "Instant Health", "Instant Damage", "Jump Boost", "Nausea",
+		"Regeneration", "Resistance", "Fire Resistance", "Water Breathing", "Invisibility", "Blindness", "Night Vision", "Hunger", "Weakness", "Poison", "Wither" };
+	static const char *const levels[4] = { "", " II", " III", " IV" };
+	GXColor grey = { 127, 127, 127, 255 };
+	int count = effect_count(), step = count > 5 ? 132 / (count - 1) : 33, id;
+	for (id = 1; id < FX_COUNT; ++id) {
+		int col, line, seconds, amp = effects[id].amp;
+		char text[40];
+		if (effects[id].ticks <= 0) continue;
+		effect_icon(id, &col, &line);
+		gui_bind(&container_texture);
+		gui_sprite(x, y, 140.0f, 32.0f, 0.0f, 166.0f, 140.0f, 32.0f, 1024.0f, 512.0f, MENU_WHITE);
+		gui_sprite(x + 6.0f, y + 7.0f, 18.0f, 18.0f, (f32)(col * 18), (f32)(198 + line * 18), 18.0f, 18.0f, 1024.0f, 512.0f, MENU_WHITE);
+		snprintf(text, sizeof text, "%s%s", names[id], amp >= 1 && amp <= 3 ? levels[amp] : "");
+		gui_text_shadow(text, x + 28.0f, y + 6.0f, MENU_WHITE);
+		seconds = (int)(effects[id].ticks / 20);
+		snprintf(text, sizeof text, "%d:%02d", seconds / 60, seconds % 60);
+		gui_text_shadow(text, x + 28.0f, y + 16.0f, grey);
+		y += (f32)step;
+	}
+}
+
 static void draw_container_screen(void)
 {
-	static const u16 origin[5][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256} };
+	static const u16 origin[9][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256} };
 	GXColor dim = { 16, 16, 16, 190 }, light = { 255, 255, 255, 110 }, label = { 64, 64, 64, 255 };
 	f32 gui_width = (f32)viewport_width / GUI_SCALE, gui_height = (f32)viewport_height / GUI_SCALE;
 	f32 panel_h = container_kind == UI_CHEST ? 168.0f : 166.0f;
 	f32 px = floorf((gui_width - 176.0f) * 0.5f), py = floorf((gui_height - panel_h) * 0.5f);
 	f32 ox = (f32)origin[container_kind][0], oy = (f32)origin[container_kind][1];
 	const TileEntity *te = container_tile();
-	int i;
+	int i, effect_panels = container_kind == UI_INVENTORY && effect_count();
+	if (effect_panels) px = floorf(160.0f + (gui_width - 176.0f - 200.0f) * 0.5f); /* the inventory moves right to make room */
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	draw_gui_box(0.0f, 0.0f, gui_width, gui_height, dim);
+	if (container_kind == UI_SIGN) {
+		draw_sign_editor(gui_width, gui_height);
+		return;
+	}
+	if (container_kind == UI_ANVIL && anvil_renaming()) {
+		GXColor field = { 40, 40, 40, 255 };
+		draw_keyboard(gui_width, gui_height, field, MENU_WHITE, "B Done");
+		return;
+	}
 	gui_bind(&container_texture);
 	if (container_kind == UI_CHEST) {
-		gui_sprite(px, py, 176.0f, 71.0f, ox, oy, 176.0f, 71.0f, 512.0f, 512.0f, MENU_WHITE);
-		gui_sprite(px, py + 71.0f, 176.0f, 97.0f, ox, oy + 126.0f, 176.0f, 97.0f, 512.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py, 176.0f, 71.0f, ox, oy, 176.0f, 71.0f, 1024.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py + 71.0f, 176.0f, 97.0f, ox, oy + 126.0f, 176.0f, 97.0f, 1024.0f, 512.0f, MENU_WHITE);
 	} else {
-		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 512.0f, 512.0f, MENU_WHITE);
+		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 1024.0f, 512.0f, MENU_WHITE);
 	}
 	if (container_kind == UI_FURNACE && te) {
 		/* flame: burn left of its total, 13 rows rising from the bottom. arrow: cook progress of 24 columns */
 		int flame = te->burn_max ? (int)((f32)te->burn * 13.0f / (f32)te->burn_max + 0.999f) : 0;
 		int arrow = (int)((f32)te->cook * 24.0f / 200.0f);
-		if (te->burn > 0) gui_sprite(px + 56.0f, py + 36.0f + 12.0f - (f32)flame + 1.0f, 14.0f, (f32)flame + 1.0f, ox + 176.0f, oy + 12.0f - (f32)flame + 1.0f, 14.0f, (f32)flame + 1.0f, 512.0f, 512.0f, MENU_WHITE);
-		if (arrow > 0) gui_sprite(px + 79.0f, py + 34.0f, (f32)arrow + 1.0f, 16.0f, ox + 176.0f, oy + 14.0f, (f32)arrow + 1.0f, 16.0f, 512.0f, 512.0f, MENU_WHITE);
+		if (te->burn > 0) gui_sprite(px + 56.0f, py + 36.0f + 12.0f - (f32)flame + 1.0f, 14.0f, (f32)flame + 1.0f, ox + 176.0f, oy + 12.0f - (f32)flame + 1.0f, 14.0f, (f32)flame + 1.0f, 1024.0f, 512.0f, MENU_WHITE);
+		if (arrow > 0) gui_sprite(px + 79.0f, py + 34.0f, (f32)arrow + 1.0f, 16.0f, ox + 176.0f, oy + 14.0f, (f32)arrow + 1.0f, 16.0f, 1024.0f, 512.0f, MENU_WHITE);
 	}
-	if (container_kind == UI_INVENTORY) gui_text("Crafting", px + 86.0f, py + 16.0f, label);
+	if (container_kind == UI_ENCHANT) draw_enchant_offers(px, py, ox, oy);
+	else if (container_kind == UI_ANVIL) draw_anvil_parts(px, py, ox, oy);
+	else if (container_kind == UI_BREWING && te && te->cook) {
+		/* GuiBrewingStand: the arrow fills down as the brew runs, and the bubbles cycle */
+		static const u8 rise[7] = { 29, 24, 20, 16, 11, 6, 0 };
+		int arrow = (int)(28.0f * (1.0f - (f32)te->cook / (f32)BREW_TICKS)), bubble = rise[(te->cook / 2) % 7];
+		if (arrow > 0) gui_sprite(px + 97.0f, py + 16.0f, 9.0f, (f32)arrow, ox + 176.0f, oy, 9.0f, (f32)arrow, 1024.0f, 512.0f, MENU_WHITE);
+		if (bubble > 0) gui_sprite(px + 65.0f, py + 43.0f - (f32)bubble, 12.0f, (f32)bubble, ox + 185.0f, oy + 29.0f - (f32)bubble, 12.0f, (f32)bubble, 1024.0f, 512.0f, MENU_WHITE);
+	}
+	if (container_kind == UI_ENCHANT) gui_text("Enchant", px + 12.0f, py + 5.0f, label);
+	else if (container_kind == UI_ANVIL) gui_text("Repair", px + 60.0f, py + 6.0f, label);
+	else if (container_kind == UI_BREWING) gui_text("Brewing Stand", px + (176.0f - (f32)font_text_width("Brewing Stand")) * 0.5f, py + 6.0f, label);
+	else if (container_kind == UI_INVENTORY) gui_text("Crafting", px + 86.0f, py + 16.0f, label);
 	else if (container_kind == UI_TABLE) gui_text("Crafting", px + 28.0f, py + 6.0f, label);
 	else if (container_kind == UI_FURNACE) gui_text("Furnace", px + (176.0f - (f32)font_text_width("Furnace")) * 0.5f, py + 6.0f, label);
 	else if (container_kind == UI_CHEST) gui_text("Chest", px + 8.0f, py + 6.0f, label);
@@ -1487,25 +1757,15 @@ static void draw_container_screen(void)
 	gui_bind(&container_texture);
 	for (i = 0; i < ui_slot_count; ++i)
 		if (ui_slots[i].type == UT_ARMOR && !ui_slots[i].stack->count)
-			gui_sprite(px + ui_slots[i].x, py + ui_slots[i].y, 16.0f, 16.0f, 232.0f, (f32)(ui_slots[i].arg - 1) * 16.0f, 16.0f, 16.0f, 512.0f, 512.0f, MENU_WHITE);
+			gui_sprite(px + ui_slots[i].x, py + ui_slots[i].y, 16.0f, 16.0f, 232.0f, (f32)(ui_slots[i].arg - 1) * 16.0f, 16.0f, 16.0f, 1024.0f, 512.0f, MENU_WHITE);
 	for (i = 0; i < ui_slot_count; ++i) draw_slot_stack(ui_slots[i].stack, px + ui_slots[i].x, py + ui_slots[i].y, 1);
+	if (effect_panels) draw_effect_panels(px - 124.0f, py);
 	draw_container_hints(gui_width, gui_height);
-	draw_gui_box(px + ui_slots[ui_cursor].x, py + ui_slots[ui_cursor].y, 16.0f, 16.0f, light);
+	if (ui_slots[ui_cursor].type != UT_OPTION && ui_slots[ui_cursor].type != UT_NAME) draw_gui_box(px + ui_slots[ui_cursor].x, py + ui_slots[ui_cursor].y, 16.0f, 16.0f, light);
 	if (held_stack.count) {
 		draw_slot_stack(&held_stack, px + ui_slots[ui_cursor].x + 4.0f, py + ui_slots[ui_cursor].y + 4.0f, 1);
 	} else if (ui_slots[ui_cursor].stack->count) {
-		/* the name of the item under the cursor, in vanilla's dark box */
-		GXColor box = { 16, 0, 16, 230 }, edge = { 80, 0, 255, 140 };
-		char name[40];
-		f32 w, x, y;
-		item_display_name(ui_slots[ui_cursor].stack->item, name, sizeof name);
-		w = (f32)font_text_width(name);
-		x = px + ui_slots[ui_cursor].x + 14.0f;
-		y = py + ui_slots[ui_cursor].y - 12.0f;
-		if (x + w + 6.0f > gui_width) x = gui_width - w - 6.0f;
-		draw_gui_box(x - 3.0f, y - 3.0f, w + 6.0f, FONT_CELL + 6.0f, edge);
-		draw_gui_box(x - 2.0f, y - 2.0f, w + 4.0f, FONT_CELL + 4.0f, box);
-		gui_text(name, x, y, MENU_WHITE);
+		draw_item_tooltip(ui_slots[ui_cursor].stack, px + ui_slots[ui_cursor].x + 14.0f, py + ui_slots[ui_cursor].y - 12.0f, gui_width);
 	}
 }
 

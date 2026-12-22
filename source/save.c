@@ -1,6 +1,11 @@
+#include "weather.h"
 #include "boats.h"
+#include "signs.h"
+#include "devices.h"
 #include "mobs.h"
 #include "save.h"
+#include "names.h"
+#include "effects.h"
 #include "spawn.h"
 #include "blockdata.h"
 #include "chest.h"
@@ -87,6 +92,17 @@ static int read_world_header(FILE *file, WorldFileHeader *header, WorldSettings 
 }
 
 /* Lists saved worlds by file name, since each name holds its seed. Headers give the mode and difficulty. */
+/* The name section of an open world file, just past the header: after the edits, before everything else. */
+static void read_world_name(FILE *file, const WorldFileHeader *header, char *name)
+{
+	SectionHeader section;
+	strcpy(name, "New World");
+	if (header->edit_count > WORLD_MAX_EDITS || fseek(file, (long)(header->edit_count * sizeof(BlockEdit)), SEEK_CUR)) return;
+	if (fread(&section, sizeof section, 1, file) != 1 || section.id != SECTION_WORLD_NAME || section.bytes != WORLD_NAME_CHARS + 1) return;
+	if (fread(name, WORLD_NAME_CHARS + 1, 1, file) != 1) strcpy(name, "New World");
+	name[WORLD_NAME_CHARS] = 0;
+}
+
 void scan_saved_worlds(void)
 {
 	DIR *dir;
@@ -108,6 +124,7 @@ void scan_saved_worlds(void)
 				if (read_world_header(file, &header, &settings) && header.seed == seed) {
 					saved_worlds[saved_world_count].seed = seed;
 					saved_worlds[saved_world_count].settings = settings;
+					read_world_name(file, &header, saved_worlds[saved_world_count].name);
 					++saved_world_count;
 				}
 				fclose(file);
@@ -196,10 +213,20 @@ static ItemStack pending_armor[4];
 static int pending_has_armor;
 static s32 pending_bed[4];
 static int pending_has_bed;
+static Effect pending_effects[FX_COUNT];
+static WeatherRecord pending_weather;
+static int pending_has_weather;
 static f32 pending_boats[BOAT_MAX][4];
 static int pending_boat_count;
-static f32 pending_pigs[MOB_MAX][5];
+static f32 pending_pigs[MOB_MAX][5]; /* builds before the mob section saved only saddled pigs */
 static int pending_pig_count;
+static u8 *pending_mobs;
+static u32 pending_mobs_bytes;
+static u8 *pending_signs;
+static u32 pending_signs_bytes;
+static char pending_world_name[WORLD_NAME_CHARS + 1];
+static u8 *pending_names;
+static u32 pending_names_bytes;
 
 static u8 *read_blob(FILE *file, u32 bytes)
 {
@@ -208,19 +235,102 @@ static u8 *read_blob(FILE *file, u32 bytes)
 	return data;
 }
 
+/* The player record and armour as they were before stacks carried enchantments. */
+typedef struct {
+	f32 health, food, exhaustion;
+	u32 experience;
+	u8 hotbar_selection;
+	u8 reserved[3];
+	ItemStackV11 items[INVENTORY_SLOTS];
+	ItemStackV11 held_stack;
+} PlayerSaveV11;
+
+/* Version 12 stacks had no name number. */
+typedef struct {
+	f32 health, food, exhaustion;
+	u32 experience;
+	u8 hotbar_selection;
+	u8 reserved[3];
+	ItemStackV12 items[INVENTORY_SLOTS];
+	ItemStackV12 held_stack;
+} PlayerSaveV12;
+
+static ItemStack widen12(ItemStackV12 was)
+{
+	ItemStack s = { 0 };
+	s.item = was.item;
+	s.count = was.count;
+	s.wear = was.wear;
+	memcpy(s.ench, was.ench, sizeof s.ench);
+	s.repair = was.repair;
+	return s;
+}
+
+static ItemStack widen(ItemStackV11 was)
+{
+	ItemStack s = { 0 };
+	s.item = was.item;
+	s.count = was.count;
+	s.wear = was.wear;
+	return s;
+}
+
 static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 {
 	SectionHeader header;
-	free(pending_bdata); free(pending_tiles);
-	pending_bdata = pending_tiles = NULL;
+	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs);
+	pending_bdata = pending_tiles = pending_signs = pending_mobs = NULL;
 	pending_has_armor = 0;
+	free(pending_names);
+	pending_names = NULL;
+	memset(pending_world_name, 0, sizeof pending_world_name);
 	pending_has_bed = 0;
+	memset(pending_effects, 0, sizeof pending_effects);
+	pending_has_weather = 0;
 	pending_boat_count = 0;
 	pending_pig_count = 0;
 	while (fread(&header, sizeof(header), 1, file) == 1) {
 		if (header.id == SECTION_PLAYER && header.bytes == sizeof(*player)) {
 			if (fread(player, sizeof(*player), 1, file) != 1) return;
 			*has_player = 1;
+		} else if (header.id == SECTION_PLAYER && header.bytes == sizeof(PlayerSaveV11)) {
+			PlayerSaveV11 was;
+			int i;
+			if (fread(&was, sizeof was, 1, file) != 1) return;
+			memset(player, 0, sizeof *player);
+			player->health = was.health; player->food = was.food; player->exhaustion = was.exhaustion;
+			player->experience = was.experience; player->hotbar_selection = was.hotbar_selection;
+			for (i = 0; i < INVENTORY_SLOTS; ++i) player->items[i] = widen(was.items[i]);
+			player->held_stack = widen(was.held_stack);
+			*has_player = 1;
+		} else if (header.id == SECTION_PLAYER && header.bytes == sizeof(PlayerSaveV12)) {
+			PlayerSaveV12 was;
+			int i;
+			if (fread(&was, sizeof was, 1, file) != 1) return;
+			memset(player, 0, sizeof *player);
+			player->health = was.health; player->food = was.food; player->exhaustion = was.exhaustion;
+			player->experience = was.experience; player->hotbar_selection = was.hotbar_selection;
+			for (i = 0; i < INVENTORY_SLOTS; ++i) player->items[i] = widen12(was.items[i]);
+			player->held_stack = widen12(was.held_stack);
+			*has_player = 1;
+		} else if (header.id == SECTION_ARMOR && header.bytes == 4 * sizeof(ItemStackV12)) {
+			ItemStackV12 was[4];
+			int i;
+			if (fread(was, sizeof was, 1, file) != 1) return;
+			for (i = 0; i < 4; ++i) pending_armor[i] = widen12(was[i]);
+			pending_has_armor = 1;
+		} else if (header.id == SECTION_WORLD_NAME && header.bytes == sizeof pending_world_name) {
+			if (fread(pending_world_name, sizeof pending_world_name, 1, file) != 1) return;
+		} else if (header.id == SECTION_NAMES && header.bytes <= ITEM_NAMES_MAX * (ITEM_NAME_CHARS + 1)) {
+			pending_names = read_blob(file, header.bytes);
+			pending_names_bytes = header.bytes;
+			if (!pending_names) return;
+		} else if (header.id == SECTION_ARMOR && header.bytes == 4 * sizeof(ItemStackV11)) {
+			ItemStackV11 was[4];
+			int i;
+			if (fread(was, sizeof was, 1, file) != 1) return;
+			for (i = 0; i < 4; ++i) pending_armor[i] = widen(was[i]);
+			pending_has_armor = 1;
 		} else if (header.id == SECTION_BDATA && header.bytes < (1u << 20)) {
 			pending_bdata = read_blob(file, header.bytes);
 			pending_bdata_bytes = header.bytes;
@@ -229,6 +339,19 @@ static void read_sections(FILE *file, PlayerSave *player, int *has_player)
 			pending_tiles = read_blob(file, header.bytes);
 			pending_tiles_bytes = header.bytes;
 			if (!pending_tiles) return;
+		} else if (header.id == SECTION_SIGNS && header.bytes < (1u << 16)) {
+			pending_signs = read_blob(file, header.bytes);
+			pending_signs_bytes = header.bytes;
+			if (!pending_signs) return;
+		} else if (header.id == SECTION_MOBS && header.bytes < (1u << 16) && header.bytes % sizeof(MobRecord) == 0) {
+			pending_mobs = read_blob(file, header.bytes);
+			pending_mobs_bytes = header.bytes;
+			if (!pending_mobs) return;
+		} else if (header.id == SECTION_WEATHER && header.bytes == sizeof pending_weather) {
+			if (fread(&pending_weather, sizeof pending_weather, 1, file) != 1) return;
+			pending_has_weather = 1;
+		} else if (header.id == SECTION_EFFECTS && header.bytes == sizeof pending_effects) {
+			if (fread(pending_effects, sizeof pending_effects, 1, file) != 1) return;
 		} else if (header.id == SECTION_BED && header.bytes == sizeof pending_bed) {
 			if (fread(pending_bed, sizeof pending_bed, 1, file) != 1) return;
 			pending_has_bed = 1;
@@ -270,12 +393,20 @@ int save_world(void)
 	header.selected_block = selected_block;
 	ok = fwrite(&header, sizeof(header), 1, file) == 1 && fwrite(&world_settings, sizeof(world_settings), 1, file) == 1;
 	if (ok && block_edit_count) ok = fwrite(block_edits, sizeof(BlockEdit), block_edit_count, file) == block_edit_count;
+	/* the name comes first, so the world list finds it without reading the rest */
+	if (ok) ok = write_section(file, SECTION_WORLD_NAME, world_name, sizeof world_name);
 	if (ok) {
 		PlayerSave player;
 		capture_player(&player);
 		ok = write_section(file, SECTION_PLAYER, &player, sizeof(player));
 	}
 	if (ok) ok = write_section(file, SECTION_ARMOR, armor, sizeof(ItemStack) * 4);
+	if (ok) {
+		u32 bytes = 0;
+		u8 *blob = names_pack(&bytes);
+		if (blob) { if (bytes) ok = write_section(file, SECTION_NAMES, blob, bytes); free(blob); }
+	}
+	if (ok) ok = write_section(file, SECTION_EFFECTS, effects, sizeof effects);
 	if (ok) {
 		s32 bed[4] = { bed_set, bed_x, bed_y, bed_z };
 		ok = write_section(file, SECTION_BED, bed, sizeof bed);
@@ -286,9 +417,23 @@ int save_world(void)
 		if (count) ok = write_section(file, SECTION_BOATS, boats, (u32)count * sizeof boats[0]);
 	}
 	if (ok) {
-		f32 pigs[MOB_MAX][5];
-		int count = mobs_pack_saddled(pigs);
-		if (count) ok = write_section(file, SECTION_PIGS, pigs, (u32)count * sizeof pigs[0]);
+		MobRecord *records = malloc((MOB_STASH_MAX + MOB_MAX) * sizeof *records);
+		ok = records != NULL;
+		if (ok) {
+			int count = mobs_pack(records);
+			if (count) ok = write_section(file, SECTION_MOBS, records, (u32)count * sizeof *records);
+			free(records);
+		}
+	}
+	if (ok) {
+		WeatherRecord weather;
+		weather_save(&weather);
+		ok = write_section(file, SECTION_WEATHER, &weather, sizeof weather);
+	}
+	if (ok) {
+		u32 bytes = 0;
+		u8 *blob = signs_pack(&bytes);
+		if (blob) { if (bytes) ok = write_section(file, SECTION_SIGNS, blob, bytes); free(blob); }
 	}
 	if (ok) {
 		u32 bytes = 0;
@@ -348,18 +493,29 @@ int load_world(u32 seed)
 	world_seed = header.seed;
 	world_settings = settings;
 	reset_survival_state();
+	pending_world_name[WORLD_NAME_CHARS] = 0;
+	strcpy(world_name, pending_world_name[0] ? pending_world_name : "New World");
 	if (has_player) restore_player(&player);
 	if (pending_has_armor) {
 		int i;
 		for (i = 0; i < 4; ++i) armor[i] = migrate_stack(pending_armor[i]);
 	}
+	if (pending_has_weather) weather_load(&pending_weather);
 	bed_set = pending_has_bed ? pending_bed[0] : 0;
+	memcpy(effects, pending_effects, sizeof effects);
 	bed_x = pending_bed[1]; bed_y = pending_bed[2]; bed_z = pending_bed[3];
 	boats_unpack((const f32 (*)[4])pending_boats, pending_boat_count);
-	mobs_unpack_saddled((const f32 (*)[5])pending_pigs, pending_pig_count);
+	{
+		int i;
+		for (i = 0; i < pending_pig_count; ++i) {
+			MobRecord pig = { pending_pigs[i][0], pending_pigs[i][1], pending_pigs[i][2], pending_pigs[i][3], pending_pigs[i][4], 0.0f, MOB_PIG, 0, 0, 0, 0, 1, 1, 0 };
+			mobs_unpack(&pig, 1);
+		}
+		if (pending_mobs) mobs_unpack((const MobRecord *)pending_mobs, (int)(pending_mobs_bytes / sizeof(MobRecord)));
+	}
 	if (pending_bdata) bdata_unpack(pending_bdata, pending_bdata_bytes);
 	if (pending_tiles) {
-		tile_unpack(pending_tiles, pending_tiles_bytes);
+		tile_unpack(pending_tiles, pending_tiles_bytes, loaded_world_version);
 		if (loaded_world_version < 10u) tile_reset();
 		else {
 			int t, k;
@@ -367,12 +523,26 @@ int load_world(u32 seed)
 				for (k = 0; k < TILE_SLOTS; ++k) tiles[t].slots[k] = migrate_stack(tiles[t].slots[k]);
 		}
 	}
-	free(pending_bdata); free(pending_tiles);
-	pending_bdata = pending_tiles = NULL;
+	if (pending_signs) signs_unpack(pending_signs, pending_signs_bytes);
+	if (pending_names) names_unpack(pending_names, pending_names_bytes);
+	free(pending_names);
+	pending_names = NULL;
+	free(pending_bdata); free(pending_tiles); free(pending_signs); free(pending_mobs);
+	pending_bdata = pending_tiles = pending_signs = pending_mobs = NULL;
 	block_edits = edits;
 	block_edit_count = header.edit_count;
 	block_edit_capacity = header.edit_count;
 	rebuild_block_edit_index();
+	if (header.version < 12u) {
+		/* the oak door's sixteen variants were sixteen ids: now one id, the variant in the data byte */
+		u32 i;
+		for (i = 0; i < block_edit_count; ++i) {
+			int variant = (int)block_edits[i].block - BLOCK_OAK_DOOR;
+			if (variant <= 0 || variant > 15) continue;
+			block_edits[i].block = BLOCK_OAK_DOOR;
+			bdata_set(block_edits[i].x, block_edits[i].y, block_edits[i].z, (u8)variant);
+		}
+	}
 	farm_rescan();
 	yaw = header.yaw;
 	pitch = header.pitch;

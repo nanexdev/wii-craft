@@ -323,7 +323,7 @@ static SfxSet sfx_orb;
 static SfxSet sfx_fizz, sfx_fuse;
 static SfxSet sfx_fire;
 static SfxSet sfx_ignite;
-static SfxSet sfx_door_open, sfx_door_close, sfx_levelup, sfx_note[5], sfx_cave, sfx_player_hurt, sfx_fall_big, sfx_fall_small, sfx_eat, sfx_burp, sfx_itembreak, sfx_chest_open, sfx_chest_close, sfx_drink;
+static SfxSet sfx_door_open, sfx_door_close, sfx_levelup, sfx_note[5], sfx_cave, sfx_player_hurt, sfx_fall_big, sfx_fall_small, sfx_eat, sfx_burp, sfx_itembreak, sfx_chest_open, sfx_chest_close, sfx_drink, sfx_rain, sfx_thunder;
 /* Arrow clips from sounds/random/. random.bow is one file, random.bowhit has four variants. */
 static SfxSet sfx_bow;
 static SfxSet sfx_bowhit;
@@ -429,7 +429,7 @@ static int material_for_block(int block)
 		return MAT_SNOW;
 	if (block == BLOCK_CACTUS || (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL))
 		return MAT_CLOTH;
-	if (block == BLOCK_ICE || block == BLOCK_PACKED_ICE || block == BLOCK_GLOWSTONE || block == BLOCK_REDSTONE_LAMP_OFF || block == BLOCK_REDSTONE_LAMP_ON)
+	if (block == BLOCK_ICE || block == BLOCK_PACKED_ICE || block == BLOCK_GLOWSTONE || block == BLOCK_GLASS || block == BLOCK_GLASS_PANE || block == BLOCK_REDSTONE_LAMP_OFF || block == BLOCK_REDSTONE_LAMP_ON)
 		return MAT_GLASS;
 	if (block == BLOCK_GOLD_BLOCK || block == BLOCK_IRON_BLOCK || block == BLOCK_DIAMOND_BLOCK || block == BLOCK_EMERALD_BLOCK || block == BLOCK_REDSTONE_BLOCK || block == BLOCK_MOB_SPAWNER)
 		return MAT_METAL;
@@ -441,7 +441,7 @@ static int material_for_block(int block)
 		(block >= BLOCK_OAK_PLANKS && block <= BLOCK_DARK_OAK_PLANKS) ||
 		(block >= BLOCK_OAK_SLAB && block <= BLOCK_DARK_OAK_SLAB_TOP) ||
 		(block >= BLOCK_OAK_STAIRS && block <= BLOCK_OAK_STAIRS_SOUTH_TOP) ||
-		(block >= BLOCK_OAK_DOOR && block <= BLOCK_OAK_DOOR_SOUTH_OPEN_TOP) ||
+		block == BLOCK_OAK_DOOR || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL || block == BLOCK_NETHER_WART_CROP ||
 		(block >= BLOCK_TORCH && block <= BLOCK_TORCH_SOUTH) ||
 		block == BLOCK_CRAFTING_TABLE || block == BLOCK_BED || block == BLOCK_CHEST || block == BLOCK_OAK_FENCE || block == BLOCK_BOOKSHELF || block == BLOCK_PUMPKIN || block == BLOCK_MELON ||
 		block == BLOCK_BROWN_MUSHROOM_BLOCK || block == BLOCK_RED_MUSHROOM_BLOCK || block == BLOCK_MUSHROOM_STEM || block == BLOCK_FIRE)
@@ -596,6 +596,8 @@ void sound_init(void)
 	sfx_load_set(&sfx_note[3], "note", "hat");
 	sfx_load_set(&sfx_note[4], "note", "bassattack");
 	sfx_load_set(&sfx_cave, "ambient", "cave");
+	sfx_load_set(&sfx_rain, "ambient", "rain");
+	sfx_load_set(&sfx_thunder, "ambient", "thunder");
 	sfx_load_set(&sfx_player_hurt, "random", "hurt");
 	sfx_load_set(&sfx_fall_big, "random", "fallbig");
 	sfx_load_set(&sfx_fall_small, "random", "fallsmall");
@@ -775,6 +777,17 @@ void sound_play_note(int instrument, int note, f32 x, f32 y, f32 z)
 }
 
 /* World.func_147467_a: ambient.cave.cave at volume 0.7, pitch 0.8 to 1. */
+/* ambient.weather.rain and ambient.weather.thunder */
+void sound_play_rain(int volume, int pitch)
+{
+	sfx_play(SOUND_EXPLOSION_VOICE, sfx_pick(&sfx_rain), (u32)pitch, volume, SOUND_CATEGORY_AMBIENT);
+}
+
+void sound_play_thunder(void)
+{
+	sfx_play(SOUND_EXPLOSION_VOICE, sfx_pick(&sfx_thunder), pitch_percent(0.8f + sound_unit() * 0.2f), 255, SOUND_CATEGORY_AMBIENT);
+}
+
 void sound_play_cave(f32 x, f32 y, f32 z)
 {
 	f32 gain, pan;

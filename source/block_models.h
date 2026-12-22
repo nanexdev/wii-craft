@@ -149,3 +149,27 @@ static const ModelBox bed_model[2] = {
 static const ModelBox crop_model[1] = {
 	{ {0, 0, 0}, {16, 4, 16}, {WHEAT_TILE, WHEAT_TILE, WHEAT_TILE} },
 };
+
+/* Glass pane: the middle post, then the arm toward each side (west, east, north, south) that model_boxes adds for every link. Thin edges take the pane edge tile. */
+static const ModelBox pane_model[1] = { MODEL_BOX3(7, 0, 7, 9, 16, 9, GLASS_PANE_TOP_TILE, GLASS_TILE, GLASS_PANE_TOP_TILE) };
+static const ModelBox pane_arm_model[4] = {
+	MODEL_BOX3(0, 0, 7, 7, 16, 9, GLASS_PANE_TOP_TILE, GLASS_TILE, GLASS_PANE_TOP_TILE),
+	MODEL_BOX3(9, 0, 7, 16, 16, 9, GLASS_PANE_TOP_TILE, GLASS_TILE, GLASS_PANE_TOP_TILE),
+	MODEL_BOX3(7, 0, 0, 9, 16, 7, GLASS_PANE_TOP_TILE, GLASS_TILE, GLASS_PANE_TOP_TILE),
+	MODEL_BOX3(7, 0, 9, 9, 16, 16, GLASS_PANE_TOP_TILE, GLASS_TILE, GLASS_PANE_TOP_TILE),
+};
+/* The closed bottom trapdoor; model_boxes moves it for the other states. */
+static const ModelBox trapdoor_model[1] = { MODEL_BOX(0, 0, 0, 16, 3, 16, TRAPDOOR_TILE) };
+/* Fence gate: the two posts of a gate that spans x; the rest is built by model_boxes. */
+static const ModelBox gate_model[2] = { MODEL_BOX(0, 5, 7, 2, 16, 9, PLANKS_OAK_TILE), MODEL_BOX(14, 5, 7, 16, 16, 9, PLANKS_OAK_TILE) };
+static const ModelBox button_model[1] = { MODEL_BOX(0, 6, 5, 2, 10, 11, STONE_TILE) };
+/* Signs are drawn each frame with their text; these boxes are only what the crosshair outlines. */
+static const ModelBox sign_post_model[1] = { MODEL_BOX(4, 0, 4, 12, 16, 12, PLANKS_OAK_TILE) };
+static const ModelBox sign_wall_model[1] = { MODEL_BOX(0, 4, 0, 2, 12, 16, PLANKS_OAK_TILE) };
+static const ModelBox enchanting_model[1] = { MODEL_BOX3(0, 0, 0, 16, 12, 16, ENCHANT_TOP_TILE, ENCHANT_SIDE_TILE, ENCHANT_BOTTOM_TILE) };
+static const ModelBox brewing_model[4] = {
+	MODEL_BOX(7, 0, 7, 9, 14, 9, BREWING_STAND_TILE),
+	MODEL_BOX(9, 0, 5, 15, 2, 11, BREWING_BASE_TILE),
+	MODEL_BOX(2, 0, 1, 8, 2, 7, BREWING_BASE_TILE),
+	MODEL_BOX(2, 0, 9, 8, 2, 15, BREWING_BASE_TILE),
+};

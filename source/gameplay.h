@@ -4,6 +4,7 @@
 void update_target(void);
 void interact_with_target(u32 pressed, u32 held, f32 seconds);
 int solid_at(int x, int y, int z);
+void player_struck(void); /* by lightning */
 const char *placeable_block_name(int block);
 void player_dismount_beside(f32 x, f32 y, f32 z, f32 top);
 void player_teleport(f32 x, f32 feet, f32 z);
@@ -23,6 +24,7 @@ void player_knockback(f32 from_x, f32 from_z);
 void player_push(f32 vx, f32 vy, f32 vz);
 /* Camera roll of the hit just taken, radians (EntityRenderer.hurtCameraEffect). */
 f32 player_hurt_roll(void);
+f32 player_hurt_tilt(void);
 int player_sprinting(void);
 void player_stop_sprint(void);
 f32 difficulty_scaled_damage(f32 amount);

@@ -1,5 +1,16 @@
+#include "keyboard.h"
+#include "names.h"
 #include "container.h"
 #include "chest.h"
+#include "blockdata.h"
+#include "brewing.h"
+#include "mesh.h"
+#include "world.h"
+#include "world_edit.h"
+#include "lighting.h"
+#include <ogc/lwp_watchdog.h>
+#include "enchant.h"
+#include "signs.h"
 #include "blocks.h"
 #include "survival.h"
 #include "gameplay.h"
@@ -17,6 +28,26 @@ ItemStack craft_out;
 static TileEntity *ui_tile;
 static ItemStack craft_grid[9];
 static int craft_w;
+/* What lies on the enchanting table or the anvil; it goes back to the player when the screen closes. The anvil's third is its result. */
+static ItemStack work[3], no_stack;
+static int at_x, at_y, at_z, anvil_used, anvil_broke;
+static u32 offer_key;
+/* The anvil's name field: it takes the name of whatever is put in the first place. */
+static char anvil_name[ITEM_NAME_CHARS + 1];
+static ItemStack named_for;
+static int renaming;
+int enchant_offer[3], anvil_cost;
+u32 enchant_words;
+
+const char *anvil_renaming(void)
+{
+	return renaming ? anvil_name : NULL;
+}
+
+const char *anvil_name_field(void)
+{
+	return anvil_name;
+}
 
 TileEntity *container_tile(void)
 {
@@ -31,7 +62,91 @@ static void add_slot(ItemStack *stack, int x, int y, int type, int arg, int area
 
 static void clear_stack(ItemStack *s)
 {
-	s->item = BLOCK_AIR; s->count = 0; s->wear = 0;
+	memset(s, 0, sizeof *s);
+}
+
+static int shelf(int x, int y, int z)
+{
+	return block_at(x, y, z) == BLOCK_BOOKSHELF;
+}
+
+/* ContainerEnchantment.onCraftMatrixChanged: bookshelves two blocks out count when the cells between are empty, at the table's height and one above. */
+static int count_shelves(int x, int y, int z)
+{
+	int dx, dz, n = 0;
+	for (dz = -1; dz <= 1; ++dz)
+		for (dx = -1; dx <= 1; ++dx) {
+			if ((!dx && !dz) || block_at(x + dx, y, z + dz) != BLOCK_AIR || block_at(x + dx, y + 1, z + dz) != BLOCK_AIR) continue;
+			n += shelf(x + dx * 2, y, z + dz * 2) + shelf(x + dx * 2, y + 1, z + dz * 2);
+			if (dx && dz) n += shelf(x + dx * 2, y, z + dz) + shelf(x + dx * 2, y + 1, z + dz) + shelf(x + dx, y, z + dz * 2) + shelf(x + dx, y + 1, z + dz * 2);
+		}
+	return n;
+}
+
+/* The offers of the enchanting table and the result of the anvil, after anything on them moved. */
+static void work_refresh(void)
+{
+	if (container_kind == UI_ENCHANT) {
+		u32 key = work[0].count ? (u32)work[0].item << 16 | (u32)ench_count(&work[0]) << 8 | 1u : 0u;
+		int i, shelves;
+		if (key == offer_key) return;
+		offer_key = key;
+		memset(enchant_offer, 0, sizeof enchant_offer);
+		if (!work[0].count || ench_count(&work[0])) return;
+		shelves = count_shelves(at_x, at_y, at_z);
+		for (i = 0; i < 3; ++i) enchant_offer[i] = ench_table_level(work[0].item, i, shelves);
+		enchant_words = (u32)gettime();
+	} else if (container_kind == UI_ANVIL) {
+		ItemStack now = work[0];
+		now.count = now.count != 0; /* taking some of the stack leaves the name as typed */
+		if (memcmp(&now, &named_for, sizeof now)) {
+			named_for = now;
+			anvil_name[0] = 0;
+			if (now.count) stack_display_name(&work[0], anvil_name, sizeof anvil_name);
+		}
+		clear_stack(&work[2]);
+		if (!anvil_result(&work[0], &work[1], anvil_name, &work[2], &anvil_cost, &anvil_used)) anvil_cost = 0;
+		/* too dear for anyone: the screen says so */
+		if (anvil_cost >= 40 && survival_active) clear_stack(&work[2]);
+	}
+}
+
+static void enchant_choose(int i)
+{
+	int cost = enchant_offer[i];
+	if (!cost || !work[0].count || (survival_active && player_level() < cost)) return;
+	if (!ench_apply_table(&work[0], cost)) return;
+	if (survival_active) player_take_levels(cost);
+	sound_play_orb();
+}
+
+static int anvil_can_take(void)
+{
+	return work[2].count && (!survival_active || player_level() >= anvil_cost);
+}
+
+/* The result leaves the anvil: the levels and the material are paid, and the anvil may take a knock. */
+static void anvil_take(ItemStack *into)
+{
+	*into = work[2];
+	if (survival_active) player_take_levels(anvil_cost);
+	clear_stack(&work[0]);
+	work[1].count = (u8)(work[1].count > anvil_used ? work[1].count - anvil_used : 0);
+	if (!work[1].count) clear_stack(&work[1]);
+	sound_play_place(BLOCK_ANVIL);
+	/* ContainerRepair's output slot: 12 in 100 a damage stage, and the third breaks it */
+	if (survival_active && (u32)gettime() % 100u < 12u) {
+		int stage = bdata_get(at_x, at_y, at_z) + 1;
+		if (stage > 2) {
+			set_block(at_x, at_y, at_z, BLOCK_AIR);
+			sound_play_break(BLOCK_ANVIL);
+			anvil_broke = 1;
+		} else {
+			bdata_set(at_x, at_y, at_z, (u8)stage);
+			mark_neighbourhood_dirty(at_x, at_z);
+		}
+	}
+	work_refresh();
 }
 
 static void craft_refresh(void)
@@ -75,6 +190,21 @@ static void build_layout(void)
 		for (r = 0; r < 3; ++r)
 			for (c = 0; c < 9; ++c) add_slot(&ui_tile->slots[r * 9 + c], 8 + c * 18, 18 + r * 18, UT_NORMAL, 0, A_STORE);
 		add_inventory(85);
+	} else if (container_kind == UI_ENCHANT) {
+		add_slot(&work[0], 25, 47, UT_ENCHANT, 0, A_STORE);
+		/* the three offers are places for the cursor, not slots */
+		for (r = 0; r < 3; ++r) add_slot(&no_stack, 106, 15 + r * 19, UT_OPTION, r, A_OUT);
+		add_inventory(84);
+	} else if (container_kind == UI_ANVIL) {
+		add_slot(&work[0], 27, 47, UT_ANVIL, 0, A_STORE);
+		add_slot(&work[1], 76, 47, UT_ANVIL, 0, A_STORE);
+		add_slot(&work[2], 134, 47, UT_OUT_ANVIL, 0, A_OUT);
+		add_slot(&no_stack, 62, 20, UT_NAME, 0, A_OUT); /* the name field, a place for the cursor */
+		add_inventory(84);
+	} else if (container_kind == UI_BREWING) {
+		for (c = 0; c < 3; ++c) add_slot(&ui_tile->slots[c], 56 + c * 23, c == 1 ? 53 : 46, UT_BOTTLE, 0, A_STORE);
+		add_slot(&ui_tile->slots[BREW_INGREDIENT], 79, 17, UT_INGREDIENT, 0, A_STORE);
+		add_inventory(84);
 	}
 	craft_refresh();
 }
@@ -95,6 +225,19 @@ void container_open(int kind, TileEntity *tile)
 	}
 }
 
+void container_open_at(int kind, int x, int y, int z)
+{
+	at_x = x; at_y = y; at_z = z;
+	offer_key = 0;
+	anvil_cost = 0;
+	anvil_broke = 0;
+	renaming = 0;
+	memset(&named_for, 0, sizeof named_for);
+	anvil_name[0] = 0;
+	memset(enchant_offer, 0, sizeof enchant_offer);
+	container_open(kind, NULL);
+}
+
 /* Puts the grid and the held stack back in the inventory, or on the ground. */
 void container_close(void)
 {
@@ -102,15 +245,31 @@ void container_close(void)
 	for (i = 0; i < 9; ++i) {
 		int left;
 		if (!craft_grid[i].count) continue;
-		left = inventory_give(craft_grid[i].item, craft_grid[i].count);
-		if (left > 0) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, craft_grid[i].item, left);
+		left = inventory_give_stack(&craft_grid[i]);
+		if (left > 0) {
+			craft_grid[i].count = (u8)left;
+			drop_stack(&craft_grid[i]);
+		}
 		clear_stack(&craft_grid[i]);
 	}
 	clear_stack(&craft_out);
+	for (i = 0; i < 2; ++i) {
+		int left;
+		if (!work[i].count) continue;
+		left = inventory_give_stack(&work[i]);
+		if (left > 0) {
+			work[i].count = (u8)left;
+			drop_stack(&work[i]);
+		}
+		clear_stack(&work[i]);
+	}
+	clear_stack(&work[2]);
+	renaming = 0;
 	if (container_kind == UI_CHEST) {
 		sound_play_chest(0);
 		if (ui_tile) chest_lid_set(ui_tile->x, ui_tile->y, ui_tile->z, 0);
 	}
+	if (container_kind == UI_SIGN) sign_edit_close();
 	container_kind = UI_NONE;
 	ui_tile = NULL;
 }
@@ -118,7 +277,9 @@ void container_close(void)
 static int accepts(const UiSlot *s, int item)
 {
 	switch (s->type) {
-	case UT_OUT_CRAFT: case UT_OUT_FURNACE: return 0;
+	case UT_OUT_CRAFT: case UT_OUT_FURNACE: case UT_OUT_ANVIL: case UT_OPTION: case UT_NAME: return 0;
+	case UT_BOTTLE: return item == ITEM_POTION || item == ITEM_SPLASH_POTION || item == ITEM_GLASS_BOTTLE;
+	case UT_INGREDIENT: return brew_ingredient(item);
 	case UT_ARMOR: return !is_block_item(item) && item_def(item)->armor_slot == s->arg;
 	case UT_FUEL: return item_fuel_time(item) > 0;
 	case UT_INPUT: { int a, b, c; return smelt_lookup(item, &a, &b, &c); }
@@ -126,9 +287,15 @@ static int accepts(const UiSlot *s, int item)
 	}
 }
 
+/* The enchanting table and each bottle place hold one. */
+static int slot_max(const UiSlot *s, int item)
+{
+	return s->type == UT_ENCHANT || s->type == UT_BOTTLE ? 1 : item_stack_max(item);
+}
+
 static int can_merge(const ItemStack *a, const ItemStack *b)
 {
-	return a->item == b->item && a->wear == b->wear && item_stack_max(a->item) > 1;
+	return a->item == b->item && a->wear == b->wear && a->name == b->name && item_stack_max(a->item) > 1 && !ench_count(a) && !ench_count(b);
 }
 
 /* Taking smelted items out pays the experience they earned, in whole points with the fraction as a chance, at the player's feet as SlotFurnace.onCrafting does. before is the stack's size, taken how many left it. */
@@ -164,6 +331,23 @@ static void slot_click(int index, int button)
 		take_craft();
 		return;
 	}
+	if (s->type == UT_OPTION) {
+		enchant_choose(s->arg);
+		work_refresh();
+		return;
+	}
+	if (s->type == UT_NAME) {
+		if (!held_stack.count && work[0].count) {
+			keyboard_open(anvil_name, 1, sizeof anvil_name, ITEM_NAME_CHARS, 0);
+			renaming = 1;
+		}
+		return;
+	}
+	if (s->type == UT_OUT_ANVIL) {
+		if (!held_stack.count && anvil_can_take()) anvil_take(&held_stack);
+		selected_block = hand_block();
+		return;
+	}
 	if (!held_stack.count) {
 		int n;
 		if (!st->count) return;
@@ -174,7 +358,7 @@ static void slot_click(int index, int button)
 		st->count = (u8)(st->count - n);
 		if (!st->count) clear_stack(st);
 	} else if (accepts(s, held_stack.item)) {
-		int max = item_stack_max(held_stack.item);
+		int max = slot_max(s, held_stack.item);
 		if (!st->count) {
 			int n = button == 1 ? 1 : held_stack.count;
 			if (n > max) n = max;
@@ -188,7 +372,7 @@ static void slot_click(int index, int button)
 				st->count = (u8)(st->count + n);
 				held_stack.count = (u8)(held_stack.count - n);
 			}
-		} else if (button == 0) {
+		} else if (button == 0 && held_stack.count <= max) {
 			ItemStack swap = *st;
 			*st = held_stack;
 			held_stack = swap;
@@ -196,6 +380,7 @@ static void slot_click(int index, int button)
 	}
 	if (!held_stack.count) clear_stack(&held_stack);
 	if (s->type == UT_GRID) craft_refresh();
+	work_refresh();
 	selected_block = hand_block();
 }
 
@@ -206,7 +391,7 @@ static void move_stack(ItemStack *src, unsigned areas)
 	for (pass = 0; pass < 2 && src->count; ++pass) {
 		for (i = 0; i < ui_slot_count && src->count; ++i) {
 			UiSlot *d = &ui_slots[i];
-			int max = item_stack_max(src->item);
+			int max = slot_max(d, src->item);
 			if (!((areas >> d->area) & 1u) || d->stack == src || !accepts(d, src->item)) continue;
 			if (pass == 0 && d->stack->count && can_merge(d->stack, src) && d->stack->count < max) {
 				int n = max - d->stack->count;
@@ -232,7 +417,7 @@ static int room_for(int item, int count)
 		const UiSlot *d = &ui_slots[i];
 		if (d->area != A_MAIN && d->area != A_HOTBAR) continue;
 		if (!d->stack->count) room += max;
-		else if (d->stack->item == item && d->stack->wear == 0 && max > 1) room += max - d->stack->count;
+		else if (d->stack->item == item && d->stack->wear == 0 && !d->stack->name && max > 1) room += max - d->stack->count;
 	}
 	return room >= count;
 }
@@ -243,6 +428,16 @@ static void quick_move(int index)
 	ItemStack *st = s->stack;
 	unsigned inv = (1u << A_MAIN) | (1u << A_HOTBAR);
 	if (!st->count) return;
+	if (s->type == UT_OUT_ANVIL) {
+		if (anvil_can_take() && room_for(st->item, 1)) {
+			ItemStack made;
+			anvil_take(&made);
+			move_stack(&made, inv);
+			if (made.count) drop_stack(&made);
+			selected_block = hand_block();
+		}
+		return;
+	}
 	if (s->type == UT_OUT_CRAFT) {
 		/* shift on a result crafts until the grid or the inventory is out */
 		int guard = 64;
@@ -256,7 +451,8 @@ static void quick_move(int index)
 	}
 	if (s->area == A_MAIN || s->area == A_HOTBAR) {
 		if (!is_block_item(st->item) && item_def(st->item)->armor_slot) move_stack(st, 1u << A_ARMOR);
-		if (st->count && (container_kind == UI_FURNACE || container_kind == UI_CHEST)) move_stack(st, 1u << A_STORE);
+		if (st->count && (container_kind == UI_FURNACE || container_kind == UI_CHEST || container_kind == UI_ANVIL || container_kind == UI_BREWING ||
+			(container_kind == UI_ENCHANT && ench_table_level(st->item, 2, 0)))) move_stack(st, 1u << A_STORE);
 		if (st->count) move_stack(st, s->area == A_MAIN ? 1u << A_HOTBAR : 1u << A_MAIN);
 	} else {
 		int before = st->count;
@@ -264,6 +460,7 @@ static void quick_move(int index)
 		if (s->type == UT_OUT_FURNACE) furnace_xp(before - st->count, before);
 		if (s->type == UT_GRID) craft_refresh();
 	}
+	work_refresh();
 	selected_block = hand_block();
 }
 
@@ -305,16 +502,28 @@ static void drop_from_screen(void)
 		clear_stack(&held_stack);
 		return;
 	}
-	if (s->type == UT_OUT_CRAFT || !s->stack->count) return;
+	if (s->type == UT_OUT_CRAFT || s->type == UT_OUT_ANVIL || !s->stack->count) return;
 	if (s->type == UT_OUT_FURNACE) furnace_xp(s->stack->count, s->stack->count);
 	drop_stack(s->stack);
 	clear_stack(s->stack);
 	if (s->type == UT_GRID) craft_refresh();
+	work_refresh();
 	selected_block = hand_block();
 }
 
 void container_input(const InputState *in)
 {
+	if (container_kind == UI_SIGN) {
+		sign_editor_input(in);
+		return;
+	}
+	if (renaming) {
+		if (keyboard_input(in)) {
+			renaming = 0;
+			work_refresh();
+		}
+		return;
+	}
 	if (in->pressed & IN_UP) move_cursor(0, -1);
 	if (in->pressed & IN_DOWN) move_cursor(0, 1);
 	if (in->pressed & IN_LEFT) move_cursor(-1, 0);
@@ -323,5 +532,8 @@ void container_input(const InputState *in)
 	if (in->pressed & IN_CYCLE) slot_click(ui_cursor, 1);
 	if (in->pressed & (IN_QUICK | IN_CLIMB_DOWN)) quick_move(ui_cursor);
 	if (in->pressed & IN_DROP) drop_from_screen();
-	if (in->pressed & IN_BACK) close_inventory();
+	if ((in->pressed & IN_BACK) || anvil_broke) {
+		anvil_broke = 0;
+		close_inventory();
+	}
 }

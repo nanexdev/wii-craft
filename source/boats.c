@@ -2,6 +2,7 @@
 #include <math.h>
 #include <string.h>
 #include "boats.h"
+#include "enchant.h"
 #include "blocks.h"
 #include "effects.h"
 #include "gameplay.h"
@@ -231,7 +232,7 @@ static void boat_tick(int index, f32 forward, f32 strafe)
 	if (move_axis(b, 2, b->vz)) { stopped = 1; b->vz = 0.0f; }
 	if (b->on_ground) {
 		if (b->fall > 3.0f) {
-			if (ridden == index) hurt_player_raw(ceilf(b->fall - 3.0f));
+			if (ridden == index) { damage_kind = DMG_FALL; hurt_player_raw(ceilf(b->fall - 3.0f)); }
 			wreck(index);
 			return;
 		}

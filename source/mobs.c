@@ -1,5 +1,7 @@
 #include <limits.h>
+#include "weather.h"
 #include "mobs.h"
+#include "enchant.h"
 #include "arrows.h"
 #include "boats.h"
 #include "projectiles.h"
@@ -648,7 +650,14 @@ static void mob_think(Mob *m, f32 px, f32 py, f32 pz, f32 dist_sq, int hostile_o
 	const MobDef *d = &mob_defs[m->kind];
 	int gx, gy, gz;
 	f32 sight = m->kind == MOB_ZOMBIE ? MOB_ZOMBIE_SIGHT_RANGE : MOB_SIGHT_RANGE;
-	int calm_spider = (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) && light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z)).r >= MOB_SPIDER_LIGHT;
+	int calm_spider;
+	/* EntityMob: an invisible player is only seen at 7 in 100 of the range, a little further in armour */
+	if (effect_amp(FX_INVIS) >= 0) {
+		int i, worn = 0;
+		for (i = 0; i < 4; ++i) worn += armor[i].count ? 1 : 0;
+		sight *= 0.07f * (f32)(worn > 1 ? worn : 1);
+	}
+	calm_spider = (m->kind == MOB_SPIDER || m->kind == MOB_CAVE_SPIDER) && light_color_at((int)floorf(m->x), (int)floorf(m->y + 0.5f), (int)floorf(m->z)).r >= MOB_SPIDER_LIGHT;
 	if (m->kind == MOB_ENDERMAN && m->anger <= 0.0f && hostile_on && dist_sq < 64.0f * 64.0f && mob_stared_at(m, px, py, pz)) {
 		m->anger = MOB_ENDER_ANGER;
 		mob_say(m, SOUND_MOB_ATTACK); /* the scream */
@@ -1059,7 +1068,7 @@ static void mob_fall(Mob *m, f32 ticks)
 			if (!was_ground && !m->in_water && !m->dying && m->kind != MOB_CHICKEN && m->fall_peak - top > MOB_FALL_SAFE) {
 				f32 cost = ceilf(m->fall_peak - top - MOB_FALL_SAFE);
 				sound_play_fall(cost > 4.0f, m->kind, m->x, m->y, m->z);
-				if (ridden_mob >= 0 && m == &mobs[ridden_mob]) hurt_player_raw(cost);
+				if (ridden_mob >= 0 && m == &mobs[ridden_mob]) { damage_kind = DMG_FALL; hurt_player_raw(cost); }
 				mob_hurt(m, cost);
 			}
 			m->fall_peak = top;
@@ -1079,9 +1088,20 @@ static void mob_explode(Mob *m, f32 dist_sq)
 }
 
 /* A mob hits the player: difficulty scaling, then the hit itself and, when it lands, the shove away from the mob. */
+static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, int by_player);
+
 static void mob_hit_player(const Mob *m, f32 amount)
 {
-	if (hurt_player(difficulty_scaled_damage(amount))) player_knockback(m->x, m->z);
+	if (hurt_player(difficulty_scaled_damage(amount))) {
+		int i, thorns = armor_ench(EN_THORNS);
+		player_knockback(m->x, m->z);
+		/* EnchantmentThorns: 15 in 100 a level to hurt the attacker for 1 to 4, at a price in durability */
+		if (thorns && mob_rand() < 0.15f * (f32)thorns) {
+			mob_hurt_from((Mob *)m, 1.0f + (f32)mob_rand_int(4), player_x, player_z, 0, 1);
+			for (i = 0; i < 4; ++i)
+				if (ench_level(&armor[i], EN_THORNS)) { armor_damage(i, 3); break; }
+		}
+	}
 }
 
 /* True when no solid block lies on the line between two points. */
@@ -1127,7 +1147,6 @@ static void mob_ranged(Mob *m, f32 ticks, f32 dist_sq)
 }
 
 static void mob_hurt(Mob *m, f32 amount);
-static int mob_hurt_from(Mob *m, f32 amount, f32 from_x, f32 from_z, int knock, int by_player);
 static void mob_finish_death(Mob *m);
 static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z);
 
@@ -1161,6 +1180,10 @@ static void mob_sun_burn(Mob *m, f32 ticks)
 			/* standing in fire: alight for eight seconds and a point a second, which the burn below counts */
 			m->burn = MOB_BURN_TICKS;
 		}
+	}
+	if (weather_rains_on((int)floorf(m->x), (int)floorf(m->y + 1.0f), (int)floorf(m->z))) {
+		m->burn = 0.0f;
+		return;
 	}
 	if (m->burn > 0.0f) {
 		f32 before = m->burn;
@@ -1714,6 +1737,47 @@ static void ride_reset(void)
 	boosting = 0;
 }
 
+/* Animals, villagers and golems stay in the world (and in the save) however far the player goes, as in 1.7.10; a saddled pig always does. */
+static MobRecord stash[MOB_STASH_MAX];
+static int stash_count;
+static f32 stash_timer;
+
+#define STASH_RESTORE_RANGE 48.0f /* blocks: inside this a stashed mob comes back */
+#define STASH_COUNT_RANGE 96.0f /* blocks: stashed animals this near still count toward the spawn cap */
+
+static int mob_persists(const Mob *m)
+{
+	return !m->dying && (m->saddled || !mob_can_despawn(m->kind));
+}
+
+static void record_mob(const Mob *m, MobRecord *r)
+{
+	r->x = m->x; r->y = m->y; r->z = m->z; r->yaw = m->yaw; r->health = m->health; r->grow_age = m->grow_age;
+	r->kind = m->kind; r->variant = m->variant; r->marking = m->marking; r->color = m->color;
+	r->sheared = m->sheared; r->saddled = m->saddled; r->size = m->size; r->pad = 0;
+}
+
+static void stash_record(const MobRecord *r)
+{
+	int i;
+	if (stash_count < MOB_STASH_MAX) {
+		stash[stash_count++] = *r;
+		return;
+	}
+	/* full: the oldest one without a saddle makes way */
+	for (i = 0; i < MOB_STASH_MAX - 1 && stash[i].saddled; ++i) {}
+	memmove(&stash[i], &stash[i + 1], (size_t)(MOB_STASH_MAX - 1 - i) * sizeof stash[0]);
+	stash[MOB_STASH_MAX - 1] = *r;
+}
+
+static void stash_mob(Mob *m)
+{
+	MobRecord r;
+	record_mob(m, &r);
+	stash_record(&r);
+	m->active = 0;
+}
+
 int mobs_riding(void) { return ridden_mob >= 0; }
 void mobs_leave(void) { ridden_mob = -1; }
 
@@ -1780,9 +1844,13 @@ static void mob_tick(Mob *m, f32 ticks, f32 px, f32 py, f32 pz, int hostile_on)
 	m->moving = 0;
 	m->move_speed = 0.0f;
 	m->climbing = 0;
-	if (m->saddled && !find_loaded_chunk(chunk_coordinate((int)floorf(m->x)), chunk_coordinate((int)floorf(m->z)))) return;
-	if (dist_sq > MOB_DESPAWN_RANGE * MOB_DESPAWN_RANGE) {
-		if (!m->saddled) m->active = 0;
+	if (mob_persists(m)) {
+		if (dist_sq > MOB_DESPAWN_RANGE * MOB_DESPAWN_RANGE || !find_loaded_chunk(chunk_coordinate((int)floorf(m->x)), chunk_coordinate((int)floorf(m->z)))) {
+			stash_mob(m);
+			return;
+		}
+	} else if (dist_sq > MOB_DESPAWN_RANGE * MOB_DESPAWN_RANGE) {
+		m->active = 0;
 		return;
 	}
 	if (dist_sq > MOB_ACTIVE_RANGE * MOB_ACTIVE_RANGE) return;
@@ -1917,7 +1985,7 @@ static int mob_surface(int x, int y0, int z, int *out)
 	int y;
 	for (y = y0 + 6; y >= y0 - 10; --y) {
 		if (y < 1 || y + 2 >= CHUNK_HEIGHT) continue;
-		if (solid_at(x, y, z) && !mob_blocked(x, y + 1, z) && !mob_blocked(x, y + 2, z)) {
+		if (solid_at(x, y, z) && !(block_def(block_at(x, y, z))->flags & BF_CLEAR) && !mob_blocked(x, y + 1, z) /* nothing spawns on glass */ && !mob_blocked(x, y + 2, z)) {
 			*out = y + 1;
 			return 1;
 		}
@@ -1946,6 +2014,7 @@ static Mob *mob_spawn(int kind, f32 x, f32 y, f32 z)
 			}
 		}
 		if (!m) return NULL;
+		if (mob_persists(m)) stash_mob(m);
 	}
 	memset(m, 0, sizeof(*m));
 	sound_mob_prefetch(kind);
@@ -2077,6 +2146,38 @@ static void mob_count(MobCounts *n)
 		else if (mob_is_monster(o->kind)) ++n->hostile;
 		else ++n->passive;
 	}
+	for (i = 0; i < stash_count; ++i) {
+		f32 dx = stash[i].x - player_x, dz = stash[i].z - player_z;
+		if (stash[i].kind != MOB_SQUID && dx * dx + dz * dz < STASH_COUNT_RANGE * STASH_COUNT_RANGE) ++n->passive;
+	}
+}
+
+/* Brings back the stashed mobs the player has come near, while there are free places. */
+static void stash_restore(f32 px, f32 pz)
+{
+	int i, slot = 0;
+	for (i = stash_count - 1; i >= 0; --i) {
+		const MobRecord *r = &stash[i];
+		f32 dx = r->x - px, dz = r->z - pz;
+		Mob *m;
+		if (dx * dx + dz * dz > STASH_RESTORE_RANGE * STASH_RESTORE_RANGE) continue;
+		if (!find_loaded_chunk(chunk_coordinate((int)floorf(r->x)), chunk_coordinate((int)floorf(r->z)))) continue;
+		while (slot < MOB_MAX && mobs[slot].active) ++slot;
+		if (slot >= MOB_MAX) return;
+		m = mob_spawn(r->kind, r->x, r->y, r->z);
+		if (!m) return;
+		m->yaw = m->body_yaw = r->yaw;
+		m->health = r->health;
+		m->grow_age = r->grow_age;
+		m->variant = r->variant;
+		m->marking = r->marking;
+		m->color = r->color;
+		m->sheared = r->sheared;
+		m->saddled = r->saddled;
+		m->size = r->size ? r->size : 1;
+		m->fall_peak = m->y;
+		stash[i] = stash[--stash_count];
+	}
 }
 
 /* BiomeGenBase.spawnableCreatureList weights: sheep 12, pig 10, chicken 10, cow 8. */
@@ -2086,12 +2187,14 @@ static int mob_pick_passive(void)
 	return r < 10.0f ? MOB_PIG : (r < 18.0f ? MOB_COW : (r < 30.0f ? MOB_SHEEP : MOB_CHICKEN));
 }
 
-/* spawnableMonsterList weights: spider, zombie, skeleton, creeper and slime 100 each, enderman 10. */
+#define MOB_BLAZE_DEPTH 20
+
+/* spawnableMonsterList weights: spider, zombie, skeleton, creeper and slime 100 each, enderman 10, witch 5. */
 static int mob_pick_hostile(void)
 {
-	f32 r = mob_rand() * 510.0f;
+	f32 r = mob_rand() * 515.0f;
 	static const u8 kinds[5] = { MOB_SPIDER, MOB_ZOMBIE, MOB_SKELETON, MOB_CREEPER, MOB_SLIME };
-	return r >= 500.0f ? MOB_ENDERMAN : kinds[(int)(r / 100.0f)];
+	return r >= 510.0f ? MOB_WITCH : r >= 500.0f ? MOB_ENDERMAN : kinds[(int)(r / 100.0f)];
 }
 
 /* The light a spawn sees: block light, or sky light dimmed by the time of day. The stored sky light never changes with the sun, so without this every field is bright at midnight and no hostile can spawn outdoors. */
@@ -2101,6 +2204,7 @@ static int mob_spawn_light(int x, int y, int z)
 	int sky = light_level_at(LIGHT_SKY, x, y, z);
 	int block = light_level_at(LIGHT_BLOCK, x, y, z);
 	if (sky < 0 || block < 0) return 15;
+	if (weather_thunder() > 0.9f) sky = sky > 10 ? sky - 10 : 0;
 	sky = sky * (int)frame_daylight_color.r / 255;
 	return sky > block ? sky : block;
 }
@@ -2155,6 +2259,9 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 		kind = mob_pick_hostile();
 		if (kind == MOB_SLIME && !mob_slime_spawn_ok(x, gy, z)) return;
 		if (kind == MOB_ENDERMAN) pack = 1 + (int)(mob_rand() * 4.0f);
+		if (kind == MOB_WITCH) pack = 1;
+		/* there is no Nether here, so blazes, which brewing needs, haunt the deepest caves */
+		if (gy <= MOB_BLAZE_DEPTH && mob_rand() < 0.08f) { kind = MOB_BLAZE; pack = 1; }
 		hostile_kind = 1;
 	} else {
 		return;
@@ -2184,6 +2291,8 @@ static void mob_spawn_attempt(f32 px, f32 py, f32 pz, int hostile_on)
 void mobs_reset(void)
 {
 	memset(mobs, 0, sizeof(mobs));
+	stash_count = 0;
+	stash_timer = 0.0f;
 	ridden_mob = -1;
 	ride_reset();
 	mob_seed = world_seed ^ 0x9e3779b9u;
@@ -2197,6 +2306,11 @@ void mobs_update(f32 ticks)
 	f32 px = player_x, py = player_y - PLAYER_EYE_HEIGHT, pz = player_z; /* py is the player's feet */
 	int hostile_on = survival_active && !survival_peaceful;
 	searches_left = MOB_SEARCHES_PER_FRAME;
+	stash_timer -= ticks;
+	if (stash_timer <= 0.0f) {
+		stash_timer = 10.0f;
+		stash_restore(px, pz);
+	}
 	spawn_timer -= ticks;
 	if (spawn_timer <= 0.0f) {
 		spawn_timer = MOB_SPAWN_INTERVAL;
@@ -2221,33 +2335,20 @@ void mobs_update(f32 ticks)
 	}
 }
 
-int mobs_pack_saddled(f32 out[MOB_MAX][5])
+int mobs_pack(MobRecord *out)
 {
 	int i, count = 0;
-	for (i = 0; i < MOB_MAX; ++i) {
-		const Mob *m = &mobs[i];
-		if (!m->active || m->dying || !m->saddled) continue;
-		out[count][0] = m->x;
-		out[count][1] = m->y;
-		out[count][2] = m->z;
-		out[count][3] = m->yaw;
-		out[count][4] = m->health;
-		++count;
-	}
-	return count;
+	for (i = 0; i < MOB_MAX; ++i)
+		if (mobs[i].active && mob_persists(&mobs[i])) record_mob(&mobs[i], &out[count++]);
+	memcpy(&out[count], stash, (size_t)stash_count * sizeof stash[0]);
+	return count + stash_count;
 }
 
-void mobs_unpack_saddled(const f32 in[MOB_MAX][5], int count)
+void mobs_unpack(const MobRecord *in, int count)
 {
 	int i;
-	for (i = 0; i < count && i < MOB_MAX; ++i) {
-		Mob *m = mob_spawn(MOB_PIG, in[i][0], in[i][1], in[i][2]);
-		if (!m) return;
-		m->saddled = 1;
-		m->yaw = m->body_yaw = in[i][3];
-		m->health = in[i][4];
-		m->fall_peak = m->y;
-	}
+	for (i = 0; i < count; ++i)
+		if (in[i].kind < MOB_COUNT) stash_record(&in[i]);
 }
 
 /* Slab test of a ray against a mob's hit box. Returns the entry distance when it lies before limit. */
@@ -2283,6 +2384,7 @@ static int mob_ray_hit(const Mob *m, const f32 o[3], const f32 dir[3], f32 limit
 /* Experience and items of a death, EntityLiving.onDeathUpdate and dropFewItems. Survival only. */
 static void mob_drop(Mob *m, int item, int count)
 {
+	if (m->looting && item != ITEM_SADDLE) count += mob_rand_int(m->looting + 1);
 	if (count > 0) spawn_entity_item(m->x, m->y + 0.3f, m->z, item, count);
 }
 
@@ -2313,7 +2415,7 @@ static void mob_drops(Mob *m)
 	case MOB_ZOMBIE:
 		mob_drop(m, ITEM_ROTTEN_FLESH, mob_rand_int(3));
 		/* EntityZombie.dropRareDrop: five in two hundred of the player's kills, the only source of carrots and potatoes */
-		if (m->by_player && mob_rand_int(200) < 5) {
+		if (m->by_player && mob_rand_int(200) < 5 + m->looting) {
 			int roll = mob_rand_int(3);
 			mob_drop(m, roll == 0 ? ITEM_IRON_INGOT : roll == 1 ? ITEM_CARROT : ITEM_POTATO, 1);
 		}
@@ -2354,7 +2456,16 @@ static void mob_drops(Mob *m)
 	case MOB_SLIME: if (m->size == 1) mob_drop(m, ITEM_SLIMEBALL, mob_rand_int(3)); xp = m->size; break;
 	case MOB_MAGMA_CUBE: if (m->size > 1 && mob_rand_int(4) == 3) mob_drop(m, ITEM_MAGMA_CREAM, 1); xp = m->size; break;
 	case MOB_GHAST: mob_drop(m, ITEM_GHAST_TEAR, mob_rand_int(2)); mob_drop(m, ITEM_GUNPOWDER, mob_rand_int(3)); xp = 5; break;
-	case MOB_BLAZE: if (m->by_player) mob_drop(m, ITEM_BLAZE_ROD, mob_rand_int(2)); xp = 10; break;
+	case MOB_BLAZE:
+		if (m->by_player) {
+			mob_drop(m, ITEM_BLAZE_ROD, mob_rand_int(2));
+			/* stand-ins for what the Nether would give: its wart and the sand it grows on, and now and then a ghast's tear */
+			if (mob_rand_int(2) == 0) mob_drop(m, ITEM_NETHER_WART, 1 + mob_rand_int(2));
+			if (mob_rand_int(3) == 0) mob_drop(m, BLOCK_SOUL_SAND, 1);
+			if (mob_rand_int(8) == 0) mob_drop(m, ITEM_GHAST_TEAR, 1);
+		}
+		xp = 10;
+		break;
 	case MOB_SNOW_GOLEM: mob_drop(m, ITEM_SNOWBALL, mob_rand_int(16)); break;
 	case MOB_IRON_GOLEM: mob_drop(m, ITEM_IRON_INGOT, 3 + mob_rand_int(3)); break;
 	default: break;
@@ -2530,6 +2641,29 @@ static void mob_enderman_teleport(Mob *m)
 }
 
 /* Hit by a projectile or blast flying along (dx, dz): the shove follows its heading. An enderman shrugs off projectiles and blinks away. */
+void mobs_ignite(int index, f32 ticks)
+{
+	if (index >= 0 && index < MOB_MAX && mobs[index].active && mobs[index].burn < ticks) mobs[index].burn = ticks;
+}
+
+/* EntityLightningBolt: mobs within three blocks are hurt and set alight, and a pig turns into a zombie pigman. */
+void mobs_lightning(f32 x, f32 y, f32 z)
+{
+	int i;
+	for (i = 0; i < MOB_MAX; ++i) {
+		Mob *m = &mobs[i];
+		if (!m->active || fabsf(m->x - x) > 3.0f || fabsf(m->z - z) > 3.0f || fabsf(m->y - y) > 6.0f) continue;
+		if (m->kind == MOB_PIG && !m->saddled) {
+			f32 mx = m->x, my = m->y, mz = m->z;
+			m->active = 0;
+			mob_spawn(MOB_PIGZOMBIE, mx, my, mz);
+			continue;
+		}
+		mob_hurt_from(m, 5.0f, x, z, 0, 0);
+		mobs_ignite(i, 160.0f);
+	}
+}
+
 void mobs_arrow_damage(int index, f32 amount, f32 dx, f32 dz)
 {
 	if (index < 0 || index >= MOB_MAX || !mobs[index].active) return;
@@ -2719,15 +2853,22 @@ int mobs_attack_view(void)
 	if (best < 0) return 0;
 	{
 		/* EntityPlayer.attackTargetEntityWithCurrentItem: the held tool's damage, half again when the blow lands while falling. */
-		f32 damage = mob_held_damage();
-		int tool = item_def(hand_item())->tool;
+		f32 damage = mob_held_damage(), magic = 0.0f;
+		int tool = item_def(hand_item())->tool, knock = held_ench(EN_KNOCKBACK), fire = held_ench(EN_FIRE_ASPECT);
+		int kind = mobs[best].kind, looting = held_ench(EN_LOOTING);
+		/* EnchantmentDamage: Sharpness on anything, Smite on the undead, Bane of Arthropods on spiders and silverfish */
+		magic += 1.25f * (f32)held_ench(EN_SHARPNESS);
+		if (kind == MOB_ZOMBIE || kind == MOB_SKELETON || kind == MOB_PIGZOMBIE || kind == MOB_WITHER) magic += 2.5f * (f32)held_ench(EN_SMITE);
+		if (kind == MOB_SPIDER || kind == MOB_CAVE_SPIDER || kind == MOB_SILVERFISH) magic += 2.5f * (f32)held_ench(EN_BANE);
+		mobs[best].looting = (u8)looting;
 		if (tool == TOOL_SWORD) hand_item_damage(1); /* ItemSword.hitEntity costs 1, the other tools 2 */
 		else if (tool) hand_item_damage(2);
 		if (!on_ground && velocity_y < 0.0f && !mobs[best].in_water) damage *= MOB_CRIT_SCALE;
-		if (mob_hurt_from(&mobs[best], damage, player_x, player_z, 1, 1) && player_sprinting()) {
-			/* a sprinting blow counts as one level of Knockback: half a block a tick along the player's heading and a little up, and the player slows to 0.6 and stops sprinting */
-			mobs_push(best, sinf(yaw) * 0.5f, 0.1f, cosf(yaw) * 0.5f);
-			player_stop_sprint();
+		if (fire && mobs[best].burn <= 0.0f) mobs_ignite(best, 80.0f * (f32)fire);
+		if (mob_hurt_from(&mobs[best], damage + magic, player_x, player_z, 1, 1)) {
+			/* each level of Knockback, and sprinting as one more: half a block a tick along the player's heading and a little up; a sprinting player slows to 0.6 and stops sprinting */
+			if (player_sprinting()) { ++knock; player_stop_sprint(); }
+			if (knock) mobs_push(best, sinf(yaw) * 0.5f * (f32)knock, 0.1f, cosf(yaw) * 0.5f * (f32)knock);
 		}
 	}
 	return 1;

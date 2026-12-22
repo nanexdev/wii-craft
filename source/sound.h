@@ -44,6 +44,8 @@ void sound_play_lava(int pop);
 /* Item pickup, orb pickup, an item burnt in lava, and a fire's crackle. */
 void sound_play_pop(void);
 void sound_play_orb(void);
+void sound_play_rain(int volume, int pitch); /* pitch in percent */
+void sound_play_thunder(void);
 void sound_play_fizz(void);
 void sound_play_fuse(void);
 void sound_play_fire(void);

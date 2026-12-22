@@ -14,6 +14,7 @@ typedef enum { PROJ_LARGE_FIREBALL, PROJ_SMALL_FIREBALL, PROJ_SNOWBALL, PROJ_POT
 typedef struct {
 	u8 active;
 	u8 kind;
+	u8 potion; /* what a splash potion holds */
 	s16 shooter; /* mob index, or PROJECTILE_NO_SHOOTER */
 	f32 x, y, z;
 	f32 vx, vy, vz; /* blocks per tick */

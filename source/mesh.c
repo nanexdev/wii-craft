@@ -1,6 +1,7 @@
 #include <malloc.h>
 #include <stdint.h>
 #include "mesh.h"
+#include "effects.h"
 #include "blockdata.h"
 #include "farming.h"
 #include "caves.h"
@@ -105,6 +106,7 @@ int load_block_textures(void)
 	if (!sd_asset_open_tpl(&explosion_texture_tpl, "explosion.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&shadow_texture_tpl, "shadow.tpl", NULL)) return 0;
 	if (!sd_asset_open_tpl(&underwater_texture_tpl, "underwater.tpl", NULL)) return 0;
+	if (!sd_asset_open_tpl(&glint_texture_tpl, "glint.tpl", NULL)) return 0;
 	if (TPL_GetTexture(&block_texture_tpl, 0, &block_atlas_texture) < 0) return 0;
 	if (TPL_GetTexture(&tint_texture_tpl, 0, &tint_texture) < 0) return 0;
 	if (TPL_GetTexture(&water_texture_tpl, 0, &water_texture) < 0) return 0;
@@ -125,6 +127,9 @@ int load_block_textures(void)
 	if (TPL_GetTexture(&explosion_texture_tpl, 0, &explosion_texture) < 0) return 0;
 	if (TPL_GetTexture(&shadow_texture_tpl, 0, &shadow_texture) < 0) return 0;
 	if (TPL_GetTexture(&underwater_texture_tpl, 0, &underwater_texture) < 0) return 0;
+	if (TPL_GetTexture(&glint_texture_tpl, 0, &glint_texture) < 0) return 0;
+	GX_InitTexObjFilterMode(&glint_texture, GX_LINEAR, GX_LINEAR);
+	GX_InitTexObjWrapMode(&glint_texture, GX_REPEAT, GX_REPEAT);
 	GX_InitTexObjFilterMode(&xp_orb_texture, GX_NEAR, GX_NEAR);
 	GX_InitTexObjWrapMode(&xp_orb_texture, GX_CLAMP, GX_CLAMP);
 	GX_InitTexObjFilterMode(&underwater_texture, GX_LINEAR, GX_LINEAR);
@@ -242,6 +247,7 @@ static int face_visible_in_chunk(const WorldChunk *chunk, int local_x, int y, in
 		neighbor = chunk_block(edge, nx & (CHUNK_SIZE - 1), ny, nz & (CHUNK_SIZE - 1));
 	}
 	if (mesh_opaque[neighbor]) return 0;
+	if (neighbor == own && (block_def(own)->flags & BF_CLEAR)) return 0; /* no faces between two panes of glass */
 	if (face == 0 && is_partial(neighbor)) return 0; /* snow covers the whole top of the block below */
 	return !(is_fluid(own) && is_fluid(neighbor) && fluid_kind(own) == fluid_kind(neighbor));
 }
@@ -445,6 +451,7 @@ static void build_slice_masks(const WorldChunk *chunk, int local_x, u32 quads[ME
 				fire_register(chunk->chunk_x * CHUNK_SIZE + local_x, y, chunk->chunk_z * CHUNK_SIZE + local_z);
 				continue;
 			}
+			if (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) continue; /* signs and their text are drawn each frame */
 			def = block_def(block);
 			if (def->model_count) {
 				/* model boxes: six quads per box, all in the wall layer. Fence rails depend on neighbours, so count them as the emitter will. */
@@ -636,7 +643,7 @@ static void fill_slice_tint(const WorldChunk *chunk, int local_x)
 			}
 			biome = column->biome[world_x - column->chunk_x * CHUNK_SIZE][world_z - column->chunk_z * CHUNK_SIZE];
 			for (kind = 0; kind < TINT_KIND_COUNT; ++kind) {
-				u32 colour = biome_def(biome)->tint[kind];
+				u32 colour = biome_tint(biome, kind);
 				sums[dz][kind][0] += (colour >> 16) & 0xFF;
 				sums[dz][kind][1] += (colour >> 8) & 0xFF;
 				sums[dz][kind][2] += colour & 0xFF;
@@ -1015,6 +1022,7 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 		cell[2] = local_z + 1;
 		mask = slice_layer_faces[layer][y][local_z] & group_mask;
 		vertex_tint = slice_tint[local_z][tint_kind(block)];
+		if (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) continue;
 		if (is_model(block)) {
 			/* model boxes: every face of every box, no culling in the wall layer */
 			if (layer == LAYER_WALL && (block_def(block)->flags & BF_TORCH)) {
@@ -1187,7 +1195,8 @@ void setup_lit_stages(int tinted)
 	GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K3);
 	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
 	GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_RASC, GX_CC_KONST, GX_CC_RASA);
-	GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG0);
+	/* Night Vision lifts every light level by half */
+	GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, effect_amp(FX_NIGHT_VISION) >= 0 ? GX_TB_ADDHALF : GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG0);
 	GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO);
 	GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG0);
 	if (tinted) {

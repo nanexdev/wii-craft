@@ -17,8 +17,8 @@ TPLFile block_texture_tpl, tint_texture_tpl, water_texture_tpl, lava_texture_tpl
 GXTexObj block_atlas_texture, tint_texture, water_texture, lava_texture, sky_texture, cloud_texture;
 
 TPLFile font_texture_tpl;
-TPLFile xp_orb_texture_tpl, particle_texture_tpl, fire_texture_tpl, explosion_texture_tpl, shadow_texture_tpl, underwater_texture_tpl;
-GXTexObj xp_orb_texture, particle_texture, fire_texture, explosion_texture, shadow_texture, underwater_texture;
+TPLFile xp_orb_texture_tpl, particle_texture_tpl, fire_texture_tpl, explosion_texture_tpl, shadow_texture_tpl, underwater_texture_tpl, glint_texture_tpl;
+GXTexObj xp_orb_texture, particle_texture, fire_texture, explosion_texture, shadow_texture, underwater_texture, glint_texture;
 s32 fire_cells[FIRE_MAX][3];
 int fire_cell_count;
 
@@ -139,3 +139,4 @@ const int fluid_slope_search[FLUID_COUNT] = { 4, 2 };
 f32 spawn_x = PLAYER_START_X, spawn_z = PLAYER_START_Z;
 
 u32 world_seed;
+char world_name[WORLD_NAME_CHARS + 1];

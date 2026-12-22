@@ -1,9 +1,13 @@
+#include "weather.h"
 #include "arrows.h"
 #include "boats.h"
 #include "spawn.h"
 #include "fishing.h"
 #include "projectiles.h"
 #include "gameplay.h"
+#include "brewing.h"
+#include "enchant.h"
+#include "devices.h"
 #include "ambience.h"
 #include "effects.h"
 #include "blockdata.h"
@@ -78,17 +82,6 @@ void update_target(void)
 static f32 break_delay;
 static f32 place_delay;
 
-/* Opens or closes the door at x, y, z by flipping the open bit of both halves. */
-static void toggle_door(int x, int y, int z)
-{
-	sound_play_door((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
-	int block = block_at(x, y, z), base = door_base(block);
-	int other = (block - base) & 1 ? y - 1 : y + 1;
-	int partner = block_at(x, other, z);
-	set_block(x, y, z, (u8)(base + ((block - base) ^ 2)));
-	if (door_base(partner) == base) set_block(x, other, z, (u8)(base + ((partner - base) ^ 2)));
-}
-
 /* ItemFlintAndSteel and BlockTNT.onBlockActivated: TNT is lit where it stands with the full fuse, any other block gets fire in the air cell in front of the clicked face. A fire with nothing to hold it is removed by its own first tick. */
 static void use_flint_and_steel(void)
 {
@@ -143,7 +136,8 @@ static void update_eating(u32 held, f32 seconds)
 	static int eat_locked, eat_slot;
 	ItemStack *stack = &inventory[hotbar_selection];
 	const ItemDef *def = item_def(hand_item());
-	int milk = hand_item() == ITEM_MILK_BUCKET;
+	int potion = hand_item() == ITEM_POTION;
+	int milk = hand_item() == ITEM_MILK_BUCKET || potion; /* a drink: no food, no crumbs, no burp */
 	f32 before = eat_time;
 	if (!(held & IN_PLACE)) eat_locked = 0;
 	if (!survival_active || inventory_open || eat_locked || (!def->food && !milk) || !(held & IN_PLACE) || (!milk && food >= FOOD_MAX && !(def->flags & IF_ALWAYS_EAT))) {
@@ -185,7 +179,14 @@ static void update_eating(u32 held, f32 seconds)
 	if (saturation > food) saturation = food;
 	if (def->food) sound_play_burp(); /* milk is drunk without a burp */
 	food_effects(stack->item);
-	if (stack->item == ITEM_MUSHROOM_STEW) {
+	if (potion) {
+		int fx, ticks, amp;
+		if (potion_effect(stack->wear, &fx, &ticks, &amp)) effect_add(fx, ticks, amp);
+		memset(stack, 0, sizeof *stack);
+		stack->item = ITEM_GLASS_BOTTLE; /* the empty bottle stays in the hand */
+		stack->count = 1;
+		selected_block = hand_block();
+	} else if (stack->item == ITEM_MUSHROOM_STEW) {
 		stack->item = ITEM_BOWL; /* the stew leaves its bowl */
 	} else if (stack->item == ITEM_MILK_BUCKET) {
 		stack->item = ITEM_BUCKET;
@@ -293,7 +294,10 @@ void update_sleep(f32 dt)
 	f32 before = sleep_timer;
 	if (sleep_timer <= 0.0f) return;
 	sleep_timer -= dt;
-	if (before > 2.0f && sleep_timer <= 2.0f) day_epoch = gettime() - millisecs_to_ticks((u32)(0.02f * (f32)DAY_LENGTH_MS)); /* just after dawn */
+	if (before > 2.0f && sleep_timer <= 2.0f) {
+		day_epoch = gettime() - millisecs_to_ticks((u32)(0.02f * (f32)DAY_LENGTH_MS)); /* just after dawn */
+		weather_clear();
+	}
 	if (sleep_timer < 0.0f) sleep_timer = 0.0f;
 }
 
@@ -340,7 +344,20 @@ static void use_bucket(void)
 		int x = (int)floorf(player_x + dx * t), y = (int)floorf(player_y + dy * t), z = (int)floorf(player_z + dz * t);
 		int b = block_at(x, y, z);
 		if (x == px && y == py && z == pz && !is_fluid(b)) continue;
-		if (item == ITEM_BUCKET) {
+		if (item == ITEM_GLASS_BOTTLE) {
+			/* ItemGlassBottle: fills from water, which stays where it is */
+			if (is_fluid(b) && fluid_kind(b) == FLUID_WATER) {
+				if (survival_active) {
+					consume_hand_item();
+					if (inventory_give(ITEM_POTION, 1)) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, ITEM_POTION, 1);
+				} else inventory_give(ITEM_POTION, 1);
+				selected_block = hand_block();
+				sound_play_bucket(0);
+				hand_swing();
+				return;
+			}
+			if (is_solid(b) || is_model(b)) return;
+		} else if (item == ITEM_BUCKET) {
 			if (is_fluid(b)) {
 				if (b != BLOCK_WATER_SOURCE && b != BLOCK_LAVA_SOURCE) return;
 				set_block(x, y, z, BLOCK_AIR);
@@ -388,7 +405,7 @@ static int use_item_on_target(void)
 		if (farm_bonemeal(target_x, target_y, target_z)) hand_swing();
 		return 1;
 	}
-	if (item == ITEM_WHEAT_SEEDS || item == ITEM_PUMPKIN_SEEDS || item == ITEM_MELON_SEEDS || item == ITEM_CARROT || item == ITEM_POTATO) {
+	if (item == ITEM_WHEAT_SEEDS || item == ITEM_PUMPKIN_SEEDS || item == ITEM_MELON_SEEDS || item == ITEM_CARROT || item == ITEM_POTATO || item == ITEM_NETHER_WART) {
 		if (place_x == target_x && place_z == target_z && place_y == target_y + 1 && farm_plant(item, place_x, place_y, place_z)) hand_swing();
 		return item != ITEM_CARROT && item != ITEM_POTATO ? 1 : 0; /* carrots and potatoes are food: when they cannot be planted the press falls through */
 	}
@@ -398,7 +415,8 @@ static int use_item_on_target(void)
 /* Blocks that take the use press themselves, so what is held is not used on them. */
 static int is_usable(int block)
 {
-	return is_door(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST;
+	return device_usable(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST ||
+		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X;
 }
 
 /* ItemSword: holding place with a sword raises it. A block that answers a press takes the press first. */
@@ -473,8 +491,8 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 		break_delay = CREATIVE_BREAK_DELAY;
 		return;
 	}
-	if (is_door(block_at(target_x, target_y, target_z))) {
-		if (pressed & IN_PLACE) toggle_door(target_x, target_y, target_z);
+	if (device_usable(block_at(target_x, target_y, target_z))) {
+		if (pressed & IN_PLACE) device_use(target_x, target_y, target_z);
 		return;
 	}
 	{
@@ -493,6 +511,17 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			if (pressed & IN_DESTROY) play_note(target_x, target_y, target_z); /* BlockNote.onBlockClicked */
 		}
 		if (tb == BLOCK_JUKEBOX && (pressed & IN_PLACE) && use_jukebox(target_x, target_y, target_z)) return;
+		if (tb == BLOCK_ENCHANTING_TABLE || tb == BLOCK_ANVIL || tb == BLOCK_ANVIL_X) {
+			if (pressed & IN_PLACE) container_open_at(tb == BLOCK_ENCHANTING_TABLE ? UI_ENCHANT : UI_ANVIL, target_x, target_y, target_z);
+			return;
+		}
+		if (tb == BLOCK_BREWING_STAND) {
+			if (pressed & IN_PLACE) {
+				TileEntity *te = tile_open(target_x, target_y, target_z, TILE_BREWING);
+				if (te) container_open(UI_BREWING, te);
+			}
+			return;
+		}
 		if (tb == BLOCK_CRAFTING_TABLE || tb == BLOCK_FURNACE || tb == BLOCK_FURNACE_LIT || tb == BLOCK_CHEST) {
 			/* a block with a screen takes the press; a chest with a solid block on it stays shut */
 			if (pressed & IN_PLACE) {
@@ -531,17 +560,23 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 	{
 		int block = selected_block;
 		int below = block_at(place_x, place_y - 1, place_z);
-		if (is_wall_item(block) || is_shape_item(block) || is_door(block)) block = block_for_placement(block);
+		if (hand_item() == ITEM_SIGN) block = BLOCK_SIGN_STANDING;
+		if (block == BLOCK_STONE_BUTTON || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_SIGN_STANDING || is_door(block)) {
+			if (device_place(block)) place_delay = PLACE_REPEAT_DELAY;
+			return;
+		}
+		if (is_wall_item(block) || is_shape_item(block)) block = block_for_placement(block);
 		if (block == BLOCK_ANVIL && fabsf(cosf(yaw)) > fabsf(sinf(yaw))) block = BLOCK_ANVIL_X; /* the horn points to the player's side, as in vanilla */
 		if (block == BLOCK_AIR || (is_plant(block) && !plant_can_stand(block, place_x, place_y, place_z))) return;
 		if (is_flat(block) && !(is_fluid(below) && fluid_kind(below) == FLUID_WATER)) return;
 		if (place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
 			!block_overlaps_player(place_x, place_y, place_z)) {
 			set_block(place_x, place_y, place_z, (u8)block);
+			/* a used anvil item carries its damage back into the world */
+			if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) { bdata_set(place_x, place_y, place_z, inventory[hotbar_selection].wear); mark_neighbourhood_dirty(place_x, place_z); }
 			if (block == BLOCK_FURNACE || block == BLOCK_CHEST) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
 			if (farm_is_grower(block)) { bdata_set(place_x, place_y, place_z, 0); farm_register(place_x, place_y, place_z); }
 			sound_play_place(block);
-			if (is_door(block)) set_block(place_x, place_y + 1, place_z, (u8)(block + 1));
 			if (block == BLOCK_PUMPKIN) mobs_try_build_golem(place_x, place_y, place_z);
 			hand_swing();
 			if (survival_active) consume_hand_item();
@@ -564,7 +599,7 @@ int block_model_hits(int bx, int by, int bz, f32 x, f32 feet, f32 z, f32 hw, f32
 	int block = block_at(bx, by, bz);
 	ModelBox boxes[FENCE_MAX_BOXES];
 	int count, box;
-	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE)) return 0;
+	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE) || !device_collides(block, bx, by, bz)) return 0;
 	count = model_bound_boxes(block, model_links(block, bx, by, bz), boxes);
 	for (box = 0; box < count; ++box) {
 		f32 lo[3], hi[3];
@@ -587,7 +622,7 @@ static f32 model_top_under(int block, int bx, int by, int bz, f32 x, f32 z, f32 
 	ModelBox boxes[FENCE_MAX_BOXES];
 	int count, box;
 	f32 top = 0.0f;
-	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE)) return 0.0f;
+	if (!is_model(block) || !(block_def(block)->flags & BF_COLLIDE) || !device_collides(block, bx, by, bz)) return 0.0f;
 	count = model_bound_boxes(block, model_links(block, bx, by, bz), boxes);
 	for (box = 0; box < count; ++box) {
 		f32 lo[3], hi[3];
@@ -730,7 +765,21 @@ void player_teleport(f32 x, f32 feet, f32 z)
 	unstick_player();
 }
 
-static f32 hurt_invuln, hurt_last; /* hurtResistantTime and lastDamage of the player */
+/* EnchantmentProtection.getFireTimeForEntity: Fire Protection shortens how long the player burns. */
+static f32 burn_time(f32 ticks)
+{
+	return ticks - floorf(ticks * (f32)armor_ench(EN_FIRE_PROTECTION) * 0.15f);
+}
+
+static f32 hurt_invuln, hurt_last;
+static f32 hurt_front, death_ticks; /* how much of the last blow came from ahead, and how long the player has been dead */
+
+void player_struck(void)
+{
+	if (!survival_active) return;
+	hurt_player(5.0f);
+	if (effect_amp(FX_FIRE_RES) < 0) player_burn_ticks = burn_time(160.0f);
+} /* hurtResistantTime and lastDamage of the player */
 static f32 kick_x, kick_z; /* knockback velocity, blocks per tick */
 static f32 kick_move_x, kick_move_z; /* the part of this frame's move that came from it */
 static f32 hurt_dir = 1.0f; /* which way the view rolls after a hit: toward the side it came from */
@@ -739,7 +788,11 @@ static u32 hurt_roll_seed = 12345u;
 /* Applies damage in survival only. Creative and adventure ignore it. As in Minecraft, a hit starts 20 ticks of protection: for the first 10 only a bigger hit counts, and only by the difference. */
 int hurt_player_raw(f32 amount)
 {
-	if (!survival_active || amount <= 0.0f) return 0;
+	int kind = damage_kind;
+	damage_kind = DMG_GENERIC;
+	if (!survival_active || amount <= 0.0f || health <= 0.0f) return 0;
+	amount = ench_protect(amount, kind);
+	if (amount <= 0.0f) return 0;
 	if (hurt_invuln > 10.0f) {
 		if (amount <= hurt_last) return 0;
 		health -= amount - hurt_last;
@@ -752,6 +805,7 @@ int hurt_player_raw(f32 amount)
 		sound_play_player_hurt();
 		hurt_roll_seed = hurt_roll_seed * 1664525u + 1013904223u;
 		hurt_dir = (hurt_roll_seed >> 24) & 1u ? 1.0f : -1.0f; /* a hit with no attacker rolls either way */
+		hurt_front = 0.0f;
 	}
 	if (health < 0.0f) health = 0.0f;
 	return 1;
@@ -767,18 +821,32 @@ int hurt_player(f32 amount)
 }
 
 /* hurtCameraEffect: sin(t^4 * pi) of the ten ticks after a hit, up to 14 degrees. */
-f32 player_hurt_roll(void)
+static f32 hurt_angle(void)
 {
 	f32 t = (hurt_invuln - 10.0f) / 10.0f;
 	if (t <= 0.0f || !survival_active) return 0.0f;
 	if (t > 1.0f) t = 1.0f;
 	t *= t;
 	t *= t;
-	return sinf(t * 3.14159265f) * 0.2443461f * hurt_dir;
+	return sinf(t * 3.14159265f) * 0.2443461f;
+}
+
+/* A blow from the side rolls the view, one from ahead or behind tips it. The dead also lean: 40 - 8000 / (ticks + 200) degrees over their twenty ticks. */
+f32 player_hurt_roll(void)
+{
+	f32 roll = hurt_angle() * hurt_dir;
+	if (survival_active && health <= 0.0f) roll += (40.0f - 8000.0f / (death_ticks + 200.0f)) * (PI / 180.0f);
+	return roll;
+}
+
+f32 player_hurt_tilt(void)
+{
+	return hurt_angle() * hurt_front;
 }
 
 void player_hurt_tick(f32 ticks)
 {
+	death_ticks = survival_active && health <= 0.0f ? fminf(death_ticks + ticks, 20.0f) : 0.0f;
 	hurt_invuln -= ticks;
 	if (hurt_invuln < 0.0f) hurt_invuln = 0.0f;
 }
@@ -796,7 +864,8 @@ void player_knockback(f32 from_x, f32 from_z)
 		dz = 0.0f;
 		len = 1.0f;
 	}
-	hurt_dir = (dx * cosf(yaw) - dz * sinf(yaw)) / len; /* the share of the blow that came from the right */
+	hurt_dir = (-dx * cosf(yaw) + dz * sinf(yaw)) / len; /* the share of the blow that came from the right */
+	hurt_front = (dx * sinf(yaw) + dz * cosf(yaw)) / len;
 	h_vel_x *= 0.5f; /* knockBack halves all the old motion, the walk included */
 	h_vel_z *= 0.5f;
 	kick_x = kick_x * 0.5f - dx / len * 0.4f;
@@ -971,7 +1040,7 @@ void update_player(const InputState *in)
 	/* Lava hits survival players every LAVA_HURT_TICKS while the body is in it. Leaving lava resets the timer. */
 	if (swimming && fluid == FLUID_LAVA) {
 		if (lava_hurt_timer <= 0.0f) {
-			if (effect_amp(FX_FIRE_RES) < 0) hurt_player(LAVA_DAMAGE);
+			if (effect_amp(FX_FIRE_RES) < 0) { damage_kind = DMG_FIRE; hurt_player(LAVA_DAMAGE); }
 			lava_hurt_timer = LAVA_HURT_TICKS;
 		}
 		lava_hurt_timer -= simulation_ticks_per_frame;
@@ -984,21 +1053,21 @@ void update_player(const InputState *in)
 		int fx = (int)floorf(player_x), fy = (int)floorf(player_y - PLAYER_EYE_HEIGHT), fz = (int)floorf(player_z);
 		f32 before = player_burn_ticks;
 		if (block_at(fx, fy, fz) == BLOCK_FIRE || block_at(fx, fy + 1, fz) == BLOCK_FIRE) {
-			player_burn_ticks = 160.0f;
+			player_burn_ticks = burn_time(160.0f);
 			fire_hurt_timer -= simulation_ticks_per_frame;
 			if (fire_hurt_timer <= 0.0f) {
-				if (effect_amp(FX_FIRE_RES) < 0) hurt_player(1.0f);
+				if (effect_amp(FX_FIRE_RES) < 0) { damage_kind = DMG_FIRE; hurt_player(1.0f); }
 				fire_hurt_timer = 20.0f;
 			}
 		} else {
 			fire_hurt_timer = 0.0f;
 		}
-		if (swimming && fluid == FLUID_LAVA) player_burn_ticks = 300.0f; /* setFire(15) */
-		else if (swimming && fluid == FLUID_WATER) player_burn_ticks = 0.0f;
+		if (swimming && fluid == FLUID_LAVA) player_burn_ticks = burn_time(300.0f); /* setFire(15) */
+		else if ((swimming && fluid == FLUID_WATER) || (player_burn_ticks > 0.0f && weather_rains_on((int)floorf(player_x), (int)floorf(player_y), (int)floorf(player_z)))) player_burn_ticks = 0.0f;
 		if (player_burn_ticks > 0.0f) {
 			player_burn_ticks -= simulation_ticks_per_frame;
 			if (player_burn_ticks < 0.0f) player_burn_ticks = 0.0f;
-			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) hurt_player_raw(1.0f);
+			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) { damage_kind = DMG_FIRE; hurt_player_raw(1.0f); }
 		}
 	}
 	/* On a boat or a pig the body does not move itself: the mount carries it. Sneaking steps off. */
@@ -1169,6 +1238,7 @@ void update_player(const InputState *in)
 		f32 fall_cost = fall - FALL_SAFE_DISTANCE - (effect_amp(FX_JUMP) >= 0 ? (f32)(effects[FX_JUMP].amp + 1) : 0.0f);
 		if (fall_cost > 0.0f) {
 			sound_play_fall((int)ceilf(fall_cost) > 4, -1, 0.0f, 0.0f, 0.0f);
+			damage_kind = DMG_FALL;
 			hurt_player_raw(fall_cost);
 		}
 	}

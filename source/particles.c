@@ -40,7 +40,7 @@ static u32 chip_tint(int block, int x, int z)
 {
 	const WorldChunk *chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
 	if (!chunk) return 0xFFFFFF;
-	return biome_def(column_biome(chunk, x, z))->tint[tint_kind(block)];
+	return biome_tint(column_biome(chunk, x, z), tint_kind(block));
 }
 
 static GXColor tint_light(GXColor light, u32 colour)

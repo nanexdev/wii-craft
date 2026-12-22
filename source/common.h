@@ -357,6 +357,17 @@
 #define CHEST_LID_INNER_TILE 203
 #define PUMPKIN_STEM_TILE 204 /* eight growth stages */
 #define MELON_STEM_TILE 212 /* eight growth stages */
+#define GLASS_TILE 220
+#define GLASS_PANE_TOP_TILE 221
+#define TRAPDOOR_TILE 222
+#define DOOR_IRON_LOWER_TILE 223
+#define DOOR_IRON_UPPER_TILE 224
+#define ENCHANT_TOP_TILE 225
+#define ENCHANT_SIDE_TILE 226
+#define ENCHANT_BOTTOM_TILE 227
+#define BREWING_BASE_TILE 228
+#define BREWING_STAND_TILE 229
+#define NETHER_WART_TILE 230
 #define FIRE_TILE 159 /* the first frame of the fire, for the inventory icon; the block itself draws from fire_strip.tpl */
 #define FIRE_MAX 192 /* fire blocks drawn at once */
 
@@ -455,6 +466,8 @@
 #define FLOWER_OXEYE_DAISY_TILE 148
 #define ANVIL_BASE_TILE 149
 #define ANVIL_TOP_TILE 150
+#define ANVIL_DAMAGED_TILE 233 /* and 234, the two damaged tops */
+#define POTION_OVERLAY_ICON 255 /* last tile of the item atlas: the liquid of a potion, to be tinted */
 #define STONE_SLAB_TOP_TILE 151
 #define STONE_SLAB_SIDE_TILE 152
 #define DOOR_WOOD_LOWER_TILE 153
@@ -465,7 +478,8 @@
 #define MUSHROOM_BLOCK_STEM_TILE 158
 
 /* Grass tint atlas order must match tools/prepare_tint_textures.py */
-#define TINT_TILE_COUNT 10 /* grass, grass overlay, tall grass, fern, four leaf tiles, vine, lily pad, side by side */
+#define TINT_TILE_COUNT 11 /* grass, grass overlay, tall grass, fern, four leaf tiles, vine, lily pad, glass, side by side */
+#define GLASS_TINT_TILE 10
 
 #define GRASS_TOP_TILE 0
 
@@ -492,9 +506,9 @@
 
 #define TINT_SAMPLES ((2 * TINT_RADIUS + 1) * (2 * TINT_RADIUS + 1))
 
-#define TINT_KIND_COUNT 3
+#define TINT_KIND_COUNT 4
 
-enum { TINT_GRASS, TINT_FOLIAGE, TINT_WATER };
+enum { TINT_GRASS, TINT_FOLIAGE, TINT_WATER, TINT_PLAIN };
 
 /* Slices 0 to 2 read columns from the chunk at -x, slices 13 to 15 read from the chunk at +x (tint blend radius 3). */
 #define SLICE_EDGE_LOW 0x0007u
@@ -578,6 +592,7 @@ typedef enum {
 #define BF_STAIRS (1u << 19) /* stairs item: its eight variants follow it in facing and half order */
 #define BF_CROP (1u << 21) /* crop: four crossed planes, tile from the growth age in block data */
 #define BF_DATA (1u << 22) /* the cell keeps a data byte (facing, age, moisture) in the block data table, cleared when the block goes */
+#define BF_CLEAR (1u << 23) /* full cube that light passes through, hiding only the faces between two of its kind: glass */
 #define BF_DOOR (1u << 20) /* door half: 16 variants follow the item, see block_list.h. Lower half needs solid ground and opens on place. */
 
 /* One box of a block model, in 1/16 block units. tile is (top, side, bottom). flip is a bitmask of faces whose s texels are mirrored. Texels follow the box, see model_face_texels. */
@@ -907,11 +922,31 @@ enum {
 
 #define HARDNESS_TOOL_FACTOR 5.0f /* seconds per hardness point when the block needs a pickaxe */
 
+#define ENCH_SLOTS 5 /* no 1.7.10 item can hold more: a sword or a bow or a helmet at most five */
 typedef struct {
 	u16 item;
 	u8 count;
-	u8 wear; /* tool and armour wear, 0 for new. It fills the byte that padded this struct, so saves keep their size: up to 255 uses it counts exactly, longer lived items count one step per max/255 uses at random. */
+	u8 wear; /* tool and armour wear, 0 for new: up to 255 uses it counts exactly, longer lived items count one step per max/255 uses at random. */
+	u8 ench[ENCH_SLOTS]; /* enchantments, see enchant.c; 0 for an empty place */
+	u8 repair; /* levels that earlier anvil work adds to the next price, vanilla's RepairCost */
+	u8 name, spare; /* the number of a name given on an anvil (names.h), 0 for none */
 } ItemStack;
+
+/* A stack as version 12 saved it. */
+typedef struct {
+	u16 item;
+	u8 count;
+	u8 wear;
+	u8 ench[ENCH_SLOTS];
+	u8 repair;
+} ItemStackV12;
+
+/* A stack as worlds before version 12 saved it. */
+typedef struct {
+	u16 item;
+	u8 count;
+	u8 wear;
+} ItemStackV11;
 
 /* One entry per non-block item, filled from item_list.h. */
 /* ItemDef.tool: what a tool is. Mining speed applies to the blocks that tool class works, see block_tool. */
@@ -974,6 +1009,7 @@ typedef struct {
 	u16 item;
 	u8 kind, active, ground;
 	u8 wear; /* of a dropped tool or armour piece */
+	u8 ench[ENCH_SLOTS], repair, name; /* and its enchantments and name */
 } Entity;
 
 /* Player state, written as the SECTION_PLAYER section. */
@@ -993,7 +1029,7 @@ typedef struct {
 } SectionHeader;
 
 /* Section ids. A chest or other block entity adds its own id here with its own payload. */
-enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7 };
+enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13 };
 
 /* Button edges and held bits, plus movement and look rates in -1..1. */
 typedef struct {
@@ -1046,7 +1082,7 @@ enum { GPU_PASS_OPAQUE, GPU_PASS_TINT, GPU_PASS_CUTOUT, GPU_PASS_LAVA, GPU_PASS_
 #define OPTIONS_FILE WORLD_DIRECTORY "/options.cfg"
 
 /* Version 6 adds sections after the block edits. Version 5 has none. */
-#define WORLD_VERSION 11u /* 11: the pumpkin and melon stems took ids, moving item ids up by two. 10: nine blocks (table, furnaces, chest, farmland, crops, bed) took ids, moving item ids up. 9: stacks carry a wear byte (older saves had padding there). 8: the fire block took an id, moving every item id up by one */
+#define WORLD_VERSION 13u /* 13: stacks carry a name number. 12: doors keep their state in block data, their old ids went to new blocks; stacks carry enchantments. 11: the pumpkin and melon stems took ids, moving item ids up by two. 10: nine blocks (table, furnaces, chest, farmland, crops, bed) took ids, moving item ids up. 9: stacks carry a wear byte (older saves had padding there). 8: the fire block took an id, moving every item id up by one */
 #define WORLD_VERSION_SETTINGS 5u
 
 #define WORLD_MAX_EDITS (1u << 18)
@@ -1060,6 +1096,8 @@ enum { GPU_PASS_OPAQUE, GPU_PASS_TINT, GPU_PASS_CUTOUT, GPU_PASS_LAVA, GPU_PASS_
 #define MENU_MAX_SLOTS 32
 
 #define MENU_LABEL_LEN 48
+
+#define WORLD_NAME_CHARS 32
 
 /* Game modes and difficulties are saved with each world. Only the names are used so far. */
 enum { GAME_MODE_SURVIVAL, GAME_MODE_CREATIVE, GAME_MODE_ADVENTURE, GAME_MODE_COUNT };
@@ -1086,6 +1124,7 @@ typedef struct {
 typedef struct {
 	u32 seed;
 	WorldSettings settings;
+	char name[WORLD_NAME_CHARS + 1];
 } SavedWorld;
 
 /* Screens. The world only updates and renders while ui_screen is UI_GAME. */
@@ -1097,11 +1136,11 @@ enum {
 };
 
 /* A button uses the wide sheet, a globe the round icon, and a list the saved world rows. */
-enum { SLOT_BUTTON, SLOT_GLOBE, SLOT_LIST, SLOT_DISABLED }; /* disabled: a greyed button the cursor passes over */
+enum { SLOT_BUTTON, SLOT_GLOBE, SLOT_LIST, SLOT_DISABLED, SLOT_FIELD }; /* disabled: a greyed button the cursor passes over */
 
 enum {
 	ACT_NONE, ACT_SINGLEPLAYER, ACT_UNAVAILABLE, ACT_QUIT, ACT_PLAY_WORLD, ACT_OPEN_CREATE, ACT_TO_TITLE, ACT_TO_SELECT,
-	ACT_DIGIT, ACT_RANDOM_SEED, ACT_GAME_MODE, ACT_DIFFICULTY, ACT_CREATE_NOW, ACT_RESUME, ACT_SAVE_GAME, ACT_SAVE_QUIT,
+	ACT_NAME_FIELD, ACT_SEED_FIELD, ACT_MORE_OPTIONS, ACT_GAME_MODE, ACT_DIFFICULTY, ACT_CREATE_NOW, ACT_RESUME, ACT_SAVE_GAME, ACT_SAVE_QUIT,
 	ACT_OPEN_CONTROLS, ACT_CONTROLS_TAB, ACT_CONTROLS_DONE, ACT_DELETE_WORLD, ACT_BIOME_PRESET,
 	ACT_OPEN_OPTIONS, ACT_OPTION_TOGGLE, ACT_SPECTATOR_TOGGLE, ACT_BRIGHTNESS, ACT_OPTIONS_DONE,
 	ACT_OPEN_SOUND_OPTIONS, ACT_SOUND_VOLUME, ACT_SOUND_OPTIONS_DONE, ACT_RESPAWN, ACT_DEATH_TITLE, ACT_DEATH_QUIT

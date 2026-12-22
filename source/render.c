@@ -1282,7 +1282,7 @@ static void draw_flat_entity(const Entity *e, const EntityDef *def)
 	xf.size = def->size;
 	xf.sin_a = sinf(angle);
 	xf.cos_a = cosf(angle);
-	flat_item_draw(&src, GX_VTXFMT3, entity_flat_point, &xf);
+	flat_item_stack(&src, e->item, e->wear, e->ench, GX_VTXFMT3, entity_flat_point, &xf, 0);
 }
 
 /* Draws every active entity by its table entry: block items on the block pipeline, then colour cubes. */
