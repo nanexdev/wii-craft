@@ -2,6 +2,8 @@
 
 Minecraft 1.7.10 rebuilt for the Nintendo Wii, as native homebrew: survival and creative, the Nether, the End, redstone, villages, mobs and bosses. It is a fan project, still being tested, and needs your own copy of Minecraft.
 
+![Mesa cliffs behind a lake](docs/screenshots/mesa.jpg)
+
 ## Play it
 
 You need:
@@ -26,6 +28,20 @@ To update, do the same with the new installer and let it replace the old files. 
 - *Found a bug?* [Tell us here](https://github.com/nanexdev/wii-craft/issues), with a photo of the screen if you can.
 
 **In the Dolphin emulator**: unzip into Dolphin's `Load/WiiSDSync` folder, turn on the SD card and press "Convert Folder to File Now" in Config, Wii. Then open `apps/wii-blocks/boot.dol`.
+
+## Screenshots
+
+Taken in Dolphin at twice the Wii's resolution, with View Distance 6 and Distant Land 24. The numbers are world seeds: type one in when creating a world to go there. The picture above is seed 147, at x -105, z 516.
+
+| | |
+|---|---|
+| ![The main menu](docs/screenshots/main-menu.jpg)<br>Main menu | ![A villager and a house, in survival](docs/screenshots/survival.jpg)<br>Survival in a savanna village, seed 1141 |
+| ![Zombies and a spider at sunset](docs/screenshots/monsters.jpg)<br>Monsters at sunset, seed 1109 | ![Farm animals in a meadow](docs/screenshots/animals.jpg)<br>Animals on the plains, seed 41 |
+| ![The player from behind, in armour](docs/screenshots/third-person.jpg)<br>Third person view, seed 1159 | ![The inventory screen](docs/screenshots/inventory.jpg)<br>Inventory |
+| ![A village from above](docs/screenshots/village.jpg)<br>Village from above, seed 1141, x 104, z -456 | ![A desert temple](docs/screenshots/desert-temple.jpg)<br>Desert temple, seed 119, x 24, z -328 |
+| ![Ice spikes on a snowy cliff](docs/screenshots/ice-spikes.jpg)<br>Ice spikes, seed 1189, near x 0, z 0 | ![Steep mountains](docs/screenshots/extreme-hills.jpg)<br>Extreme hills, seed 241, near x 0, z 0 |
+| ![A jungle with rivers](docs/screenshots/jungle.jpg)<br>Jungle, seed 1107, x -340, z 266 | ![Giant mushrooms by a lagoon](docs/screenshots/mushroom-island.jpg)<br>Mushroom island, seed 9260, near x 0, z 0 |
+| ![Lava falls over a lava sea](docs/screenshots/nether.jpg)<br>The Nether, seed 147 | ![The dragon healed by a crystal](docs/screenshots/ender-dragon.jpg)<br>The Ender Dragon, healing from a crystal |
 
 ## Controls
 
