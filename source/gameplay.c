@@ -1,3 +1,4 @@
+#include "beacon.h"
 #include "structures.h"
 #include "books.h"
 #include "progress.h"
@@ -87,6 +88,7 @@ void update_target(void)
 /* Vanilla creative break repeats every 5 ticks while held, and placement every 4 ticks. */
 #define CREATIVE_BREAK_DELAY 0.25f
 #define PLACE_REPEAT_DELAY 0.2f
+#define LOOK_RADIANS_PER_TICK 0.21f /* the view at 100%: 240 degrees a second, across and up and down alike */
 
 /* Seconds until the next creative break and placement may repeat. */
 static f32 break_delay;
@@ -95,15 +97,16 @@ static f32 place_delay;
 /* ItemFlintAndSteel and BlockTNT.onBlockActivated: TNT is lit where it stands with the full fuse, any other block gets fire in the air cell in front of the clicked face. A fire with nothing to hold it is removed by its own first tick. */
 static void use_flint_and_steel(void)
 {
-	if (block_at(target_x, target_y, target_z) == BLOCK_TNT) {
+	const int steel = hand_item() == ITEM_FLINT_AND_STEEL;
+	if (steel && block_at(target_x, target_y, target_z) == BLOCK_TNT) { /* a fire charge only sets fire to its side */
 		set_block(target_x, target_y, target_z, BLOCK_AIR);
 		tnt_prime(target_x + 0.5f, (f32)target_y, target_z + 0.5f, 80);
 	} else if (place_y >= 0 && place_y < CHUNK_HEIGHT && block_at(place_x, place_y, place_z) == BLOCK_AIR) {
 		sound_play_ignite();
 		fire_light(place_x, place_y, place_z);
-	} else return;
-	/* ItemFireball: a fire charge does the same and is used up */
-	if (hand_item() != ITEM_FIRE_CHARGE) hand_item_damage(1);
+	}
+	/* a strike costs the steel, and a fire charge is spent, even where nothing can burn */
+	if (steel) hand_item_damage(1);
 	else if (survival_active) consume_hand_item();
 	hand_swing();
 }
@@ -118,8 +121,6 @@ static u32 xorshift_value(void)
 	s ^= s << 13; s ^= s >> 17; s ^= s << 5;
 	return s;
 }
-
-#define sound_play_bucket(lava) ((void)(lava)) /* vanilla fills and empties a bucket silently */
 
 static void food_effects(int item)
 {
@@ -140,29 +141,32 @@ static void food_effects(int item)
 
 /* Holding place with food in hand eats it after 32 ticks (EntityPlayer.updateItemUse), with a bite sound every 4 ticks and a burp at the end. Food restores its points and a saturation of points * modifier * 2, capped at the food bar. A meal needs room in the bar unless the item is always edible. Milk drinks the same way, with no food. */
 static f32 eat_time;
+static int sneaking;
+static int is_usable(int x, int y, int z);
 
 f32 eating_ticks(void) { return eat_time * 20.0f; }
 
 static void update_eating(u32 held, f32 seconds)
 {
-	static int eat_locked, eat_slot;
+	static int eat_slot, eat_item;
 	ItemStack *stack = &inventory[hotbar_selection];
 	const ItemDef *def = item_def(hand_item());
 	int potion = hand_item() == ITEM_POTION;
 	int milk = hand_item() == ITEM_MILK_BUCKET || potion; /* a drink: no food, no crumbs, no burp */
 	f32 before = eat_time;
-	if (!(held & IN_PLACE)) eat_locked = 0;
-	if (!survival_active || inventory_open || eat_locked || (!def->food && !milk) || !(held & IN_PLACE) || (!milk && food >= FOOD_MAX && !(def->flags & IF_ALWAYS_EAT))) {
+	/* food is not for creative players, but they can drink */
+	if (spectator_mode || inventory_open || (!def->food && !milk) || !(held & IN_PLACE) || (!milk && (!survival_active || (food >= FOOD_MAX && !(def->flags & IF_ALWAYS_EAT))))) {
 		eat_time = 0.0f;
 		return;
 	}
-	/* EntityPlayer.onUpdate stops a meal when the held stack is no longer the one being eaten */
-	if (eat_time > 0.0f && eat_slot != hotbar_selection) {
-		eat_time = 0.0f;
-		eat_locked = 1; /* a new press starts the next meal */
-		return;
+	/* EntityPlayer.onUpdate stops a meal when the held stack is no longer the one being eaten; with the button still down the next one starts */
+	if (eat_time > 0.0f && (eat_slot != hotbar_selection || eat_item != stack->item)) eat_time = before = 0.0f;
+	if (eat_time == 0.0f) {
+		/* a block that answers a press takes it instead of the mouth */
+		if (target_valid && !(sneaking && stack->count) && is_usable(target_x, target_y, target_z)) return;
+		eat_slot = hotbar_selection;
+		eat_item = stack->item;
 	}
-	if (eat_time == 0.0f) eat_slot = hotbar_selection;
 	eat_time += seconds;
 	/* a bite every 4 ticks while 25 or fewer of the 32 are left: at 8, 12, 16, 20, 24 and 28 ticks, six in all */
 	if (eat_time > 0.35f && eat_time < 1.6f && (int)(eat_time * 5.0f) != (int)(before * 5.0f)) {
@@ -183,8 +187,7 @@ static void update_eating(u32 held, f32 seconds)
 		}
 	}
 	if (eat_time < 1.6f) return;
-	eat_time = 0.0f;
-	eat_locked = 1;
+	eat_time = 0.0f; /* Minecraft.runTick: a button held down goes on to the next one */
 	food += (f32)def->food;
 	if (food > FOOD_MAX) food = FOOD_MAX;
 	saturation += (f32)def->food * ((f32)def->saturation / 10.0f) * 2.0f;
@@ -194,14 +197,11 @@ static void update_eating(u32 held, f32 seconds)
 	if (potion) {
 		int fx, ticks, amp;
 		if (potion_effect(stack->wear, &fx, &ticks, &amp)) effect_add(fx, ticks, amp);
-		memset(stack, 0, sizeof *stack);
-		stack->item = ITEM_GLASS_BOTTLE; /* the empty bottle stays in the hand */
-		stack->count = 1;
-		selected_block = hand_block();
+		hand_item_becomes(ITEM_GLASS_BOTTLE); /* the empty bottle stays in the hand */
 	} else if (stack->item == ITEM_MUSHROOM_STEW) {
 		stack->item = ITEM_BOWL; /* the stew leaves its bowl */
 	} else if (stack->item == ITEM_MILK_BUCKET) {
-		stack->item = ITEM_BUCKET;
+		hand_item_becomes(ITEM_BUCKET);
 	} else {
 		consume_hand_item();
 	}
@@ -240,14 +240,24 @@ static int note_instrument(int below)
 	const BlockDef *def = block_def(below);
 	switch (below) {
 	case BLOCK_SAND: case BLOCK_RED_SAND: case BLOCK_GRAVEL: case BLOCK_SOUL_SAND: return 2;
-	case BLOCK_GLOWSTONE: case BLOCK_REDSTONE_LAMP_OFF: case BLOCK_REDSTONE_LAMP_ON: return 3;
-	/* metal blocks are Material.iron, not rock */
-	case BLOCK_IRON_BLOCK: case BLOCK_GOLD_BLOCK: case BLOCK_DIAMOND_BLOCK: case BLOCK_EMERALD_BLOCK: case BLOCK_LAPIS_BLOCK: case BLOCK_REDSTONE_BLOCK: case BLOCK_MOB_SPAWNER: return 0;
+	case BLOCK_GLASS: case BLOCK_GLASS_PANE: case BLOCK_GLOWSTONE: case BLOCK_BEACON: return 3;
+	case BLOCK_BEDROCK: case BLOCK_END_PORTAL_FRAME: return 1;
+	/* Material.iron, anvil, web and snow, which want a tool but are not rock */
+	case BLOCK_IRON_BLOCK: case BLOCK_GOLD_BLOCK: case BLOCK_DIAMOND_BLOCK: case BLOCK_EMERALD_BLOCK: case BLOCK_LAPIS_BLOCK: case BLOCK_REDSTONE_BLOCK:
+	case BLOCK_IRON_DOOR: case BLOCK_IRON_BARS: case BLOCK_BREWING_STAND: case BLOCK_CAULDRON: case BLOCK_GOLD_PLATE: case BLOCK_IRON_PLATE: case BLOCK_HOPPER:
+	case BLOCK_ANVIL: case BLOCK_ANVIL_X: case BLOCK_COBWEB: case BLOCK_SNOW: case BLOCK_SNOW_LAYER:
+	/* these sound of wood and are made of something else */
+	case BLOCK_PUMPKIN: case BLOCK_JACK_O_LANTERN: case BLOCK_MELON: case BLOCK_PUMPKIN_STEM: case BLOCK_MELON_STEM: case BLOCK_COCOA: case BLOCK_FIRE:
+	case BLOCK_REDSTONE_TORCH_ON: case BLOCK_REDSTONE_TORCH_OFF: case BLOCK_LEVER: case BLOCK_WOOD_BUTTON: case BLOCK_STONE_BUTTON:
+	case BLOCK_REPEATER_ON: case BLOCK_REPEATER_OFF: case BLOCK_COMPARATOR_ON: case BLOCK_COMPARATOR_OFF:
+	case BLOCK_RAIL: case BLOCK_POWERED_RAIL: case BLOCK_DETECTOR_RAIL: case BLOCK_ACTIVATOR_RAIL: return 0;
+	case BLOCK_NOTEBLOCK: case BLOCK_JUKEBOX: return 4;
 	default: break;
 	}
+	if (is_torch(below)) return 0;
+	if (below >= BLOCK_WHITE_STAINED_GLASS && below <= BLOCK_BLACK_STAINED_PANE) return 3;
 	if (material_is_wood(below)) return 4;
-	if ((def->flags & BF_SOLID) && (def->flags & BF_TOOL)) return 1;
-	return 0;
+	return (def->flags & BF_TOOL) ? 1 : 0;
 }
 
 /* TileEntityNote.triggerNote: sounds only with air above, and the note is kept per block. */
@@ -255,9 +265,21 @@ void play_note(int x, int y, int z)
 {
 	if (block_at(x, y + 1, z) != BLOCK_AIR) return;
 	sound_play_note(note_instrument(block_at(x, y - 1, z)), bdata_get(x, y, z), (f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+	spawn_note((f32)x + 0.5f, (f32)y + 1.2f, (f32)z + 0.5f, (f32)bdata_get(x, y, z) / 24.0f);
 }
 
 static int jukebox_x, jukebox_y, jukebox_z, jukebox_on;
+
+/* A record is heard for 64 blocks around its jukebox, fading evenly with the distance. */
+void jukebox_update(void)
+{
+	f32 dx, dy, dz;
+	if (!jukebox_on) return;
+	dx = (f32)jukebox_x - player_x;
+	dy = (f32)jukebox_y - player_y;
+	dz = (f32)jukebox_z - player_z;
+	music_record_gain(1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / 64.0f);
+}
 
 /* The record of a jukebox leaves it: the disc pops out and its music stops if it was the one playing. Called when the block goes or the disc is taken out. */
 void jukebox_removed(int x, int y, int z, int data)
@@ -340,6 +362,7 @@ static void wake_up(int immediately, int set_spawn)
 	if (set_spawn) {
 		bed_set = 1;
 		bed_x = sleep_x; bed_y = sleep_y; bed_z = sleep_z;
+		show_status("Respawn point set"); /* the game says nothing before 1.15 */
 	}
 }
 
@@ -360,6 +383,13 @@ static void use_bed(int x, int y, int z)
 		x += dx;
 		z += dz;
 		if (block_at(x, y, z) != BLOCK_BED) return;
+	}
+	if (!has_sky()) {
+		/* BlockBed.onBlockActivated where nobody can sleep */
+		set_block(x, y, z, BLOCK_AIR);
+		if (block_at(x - dx, y, z - dz) == BLOCK_BED) set_block(x - dx, y, z - dz, BLOCK_AIR);
+		explosion_flaming(x + 0.5f, y + 0.5f, z + 0.5f, 5.0f);
+		return;
 	}
 	if ((sky_subtracted() < 4)) {
 		show_status("You can only sleep at night");
@@ -435,74 +465,91 @@ static int place_bed(void)
 	sx = dir == 5 ? 1 : dir == 4 ? -1 : 0;
 	sz = dir == 2 ? 1 : dir == 3 ? -1 : 0;
 	hx = place_x + sx; hz = place_z + sz;
-	if (!replaceable_block(block_at(place_x, place_y, place_z)) || !replaceable_block(block_at(hx, place_y, hz))) return 0;
+	if (block_at(place_x, place_y, place_z) != BLOCK_AIR || block_at(hx, place_y, hz) != BLOCK_AIR) return 0;
 	if (!is_solid(block_at(place_x, place_y - 1, place_z)) || !is_solid(block_at(hx, place_y - 1, hz))) return 0;
-	if (block_overlaps_player(place_x, place_y, place_z) || block_overlaps_player(hx, place_y, hz)) return 0;
 	set_block(place_x, place_y, place_z, BLOCK_BED);
 	set_block(hx, place_y, hz, BLOCK_BED);
 	bdata_set(place_x, place_y, place_z, (u8)dir);
 	bdata_set(hx, place_y, hz, (u8)(dir | 8));
 	mark_neighbourhood_dirty(place_x, place_z);
 	mark_neighbourhood_dirty(hx, hz);
-	sound_play_place(BLOCK_BED);
 	if (survival_active) consume_hand_item();
 	hand_swing();
 	return 1;
 }
 
-/* ItemBucket: the first fluid cell or solid block along the look ray. An empty bucket takes a source block, a full one pours into the cell in front of a solid block or over a flowing fluid. */
-static void use_bucket(void)
+/* Item.getMovingObjectPositionFromPlayer with fluids: the first still source, 1, or block, 0, within five blocks along the look. Flowing water does not stop it. */
+static int look_at_fluid(int *x, int *y, int *z)
 {
-	f32 dx = sinf(yaw) * cosf(pitch), dy = sinf(pitch), dz = cosf(yaw) * cosf(pitch);
-	f32 t;
-	int px = floor_to_int(player_x), py = floor_to_int(player_y), pz = floor_to_int(player_z);
-	int item = hand_item();
+	f32 dx = sinf(yaw) * cosf(pitch), dy = sinf(pitch), dz = cosf(yaw) * cosf(pitch), t;
 	for (t = 0.0f; t < 5.0f; t += 0.05f) {
-		int x = floor_to_int(player_x + dx * t), y = floor_to_int(player_y + dy * t), z = floor_to_int(player_z + dz * t);
-		int b = block_at(x, y, z);
-		if (x == px && y == py && z == pz && !is_fluid(b)) continue;
+		int b;
+		*x = floor_to_int(player_x + dx * t);
+		*y = floor_to_int(player_y + dy * t);
+		*z = floor_to_int(player_z + dz * t);
+		b = block_at(*x, *y, *z);
+		if (b == BLOCK_WATER_SOURCE || b == BLOCK_LAVA_SOURCE) return 1;
+		if (target_valid && *x == target_x && *y == target_y && *z == target_z) return 0;
+	}
+	return 0;
+}
+
+/* ItemBucket.tryPlaceContainedLiquid: into any cell that is not solid. What stands there breaks and drops. */
+static int pour_bucket(int x, int y, int z, int fluid)
+{
+	int b;
+	if (y < 0 || y >= CHUNK_HEIGHT) return 0;
+	b = block_at(x, y, z);
+	if (is_collidable(b)) return 0;
+	if (b == fluid) return 1; /* the bucket is emptied all the same */
+	if (b != BLOCK_AIR && !is_fluid(b) && b != BLOCK_FIRE) {
+		int count, drop = block_natural_drop(b, &count);
+		if (survival_active && drop != BLOCK_AIR && count > 0) spawn_entity_item(x + 0.5f, y + 0.5f, z + 0.5f, drop, count);
+	}
+	if (fluid == BLOCK_WATER_SOURCE && in_nether()) water_steams(x, y, z);
+	else set_block(x, y, z, (BlockId)fluid);
+	return 1;
+}
+
+/* ItemBucket and ItemGlassBottle, all without a sound. An empty bucket takes a source, a bottle fills from one and leaves it, a full bucket looks through fluids and pours in front of the block it meets. Returns 1 when something was filled or poured. */
+static int use_bucket(void)
+{
+	int item = hand_item(), x, y, z;
+	if (item == ITEM_WATER_BUCKET || item == ITEM_LAVA_BUCKET) {
+		if (!target_valid || !pour_bucket(place_x, place_y, place_z, item == ITEM_WATER_BUCKET ? BLOCK_WATER_SOURCE : BLOCK_LAVA_SOURCE)) return 0;
+		hand_item_becomes(ITEM_BUCKET);
+	} else {
+		int water;
+		if (!look_at_fluid(&x, &y, &z)) return 0;
+		water = block_at(x, y, z) == BLOCK_WATER_SOURCE;
 		if (item == ITEM_GLASS_BOTTLE) {
-			/* ItemGlassBottle: fills from water, which stays where it is */
-			if (is_fluid(b) && fluid_kind(b) == FLUID_WATER) {
-				if (survival_active) {
-					consume_hand_item();
-					if (inventory_give(ITEM_POTION, 1)) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, ITEM_POTION, 1);
-				} else inventory_give(ITEM_POTION, 1);
-				selected_block = hand_block();
-				sound_play_bucket(0);
-				hand_swing();
-				return;
-			}
-			if (is_solid(b) || is_model(b)) return;
-		} else if (item == ITEM_BUCKET) {
-			if (is_fluid(b)) {
-				if (b != BLOCK_WATER_SOURCE && b != BLOCK_LAVA_SOURCE) return;
-				set_block(x, y, z, BLOCK_AIR);
-				if (survival_active) {
-					consume_hand_item();
-					if (inventory_give(fluid_kind(b) == FLUID_WATER ? ITEM_WATER_BUCKET : ITEM_LAVA_BUCKET, 1)) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, fluid_kind(b) == FLUID_WATER ? ITEM_WATER_BUCKET : ITEM_LAVA_BUCKET, 1);
-				}
-				sound_play_bucket(fluid_kind(b) == FLUID_LAVA);
-				hand_swing();
-				return;
-			}
-			if (is_solid(b) || is_model(b)) return;
+			if (!water) return 0;
+			if (survival_active) hand_item_becomes(ITEM_POTION);
+			else inventory_give(ITEM_POTION, 1); /* ItemGlassBottle hands the full one over in creative too */
 		} else {
-			if (is_fluid(b) || is_solid(b) || is_model(b)) {
-				/* the cell before the hit, found by stepping back along the ray */
-				int bx = floor_to_int(player_x + dx * (t - 0.05f)), by = floor_to_int(player_y + dy * (t - 0.05f)), bz = floor_to_int(player_z + dz * (t - 0.05f));
-				int cell_x = is_fluid(b) ? x : bx, cell_y = is_fluid(b) ? y : by, cell_z = is_fluid(b) ? z : bz;
-				if (b == BLOCK_WATER_SOURCE || b == BLOCK_LAVA_SOURCE) return;
-				if (is_solid(block_at(cell_x, cell_y, cell_z)) || block_overlaps_player(cell_x, cell_y, cell_z)) return;
-				set_block(cell_x, cell_y, cell_z, item == ITEM_WATER_BUCKET ? BLOCK_WATER_SOURCE : BLOCK_LAVA_SOURCE);
-				sound_play_bucket(item == ITEM_LAVA_BUCKET);
-				if (survival_active) inventory[hotbar_selection].item = ITEM_BUCKET;
-				selected_block = hand_block();
-				hand_swing();
-				return;
-			}
+			set_block(x, y, z, BLOCK_AIR);
+			hand_item_becomes(water ? ITEM_WATER_BUCKET : ITEM_LAVA_BUCKET);
 		}
 	}
+	hand_swing();
+	return 1;
+}
+
+/* ItemLilyPad: laid on the still water in view, under open air. */
+static void place_lily_pad(void)
+{
+	int x, y, z;
+	if (!look_at_fluid(&x, &y, &z) || block_at(x, y, z) != BLOCK_WATER_SOURCE || y + 1 >= CHUNK_HEIGHT || block_at(x, y + 1, z) != BLOCK_AIR) return;
+	set_block(x, y + 1, z, BLOCK_LILY_PAD);
+	if (survival_active) consume_hand_item();
+	hand_swing();
+}
+
+static void hatch_egg(int kind, f32 x, f32 y, f32 z)
+{
+	if (!mobs_use_egg(kind, inventory[hotbar_selection].name, x, y, z)) return;
+	hand_swing();
+	if (survival_active) consume_hand_item();
 }
 
 /* Uses of the held item on the targeted block: hoe, seeds, bone meal. Returns 1 when the press was taken. */
@@ -515,12 +562,16 @@ static int use_item_on_target(void)
 		return 1;
 	}
 	if (def->tool == TOOL_HOE) {
-		if (farm_use_hoe(target_x, target_y, target_z)) hand_swing();
+		if (place_y >= target_y && farm_use_hoe(target_x, target_y, target_z)) hand_swing(); /* any side but the bottom */
 		return 1;
 	}
 	if (item == ITEM_DYE_WHITE) {
-		if (farm_bonemeal(target_x, target_y, target_z)) hand_swing();
-		return 1;
+		if (farm_bonemeal(target_x, target_y, target_z)) {
+			spawn_bonemeal(target_x, target_y, target_z);
+			hand_swing();
+			return 1;
+		}
+		return 0;
 	}
 	if (item == ITEM_WHEAT_SEEDS || item == ITEM_PUMPKIN_SEEDS || item == ITEM_MELON_SEEDS || item == ITEM_CARROT || item == ITEM_POTATO || item == ITEM_NETHER_WART) {
 		if (place_x == target_x && place_z == target_z && place_y == target_y + 1 && farm_plant(item, place_x, place_y, place_z)) hand_swing();
@@ -530,10 +581,12 @@ static int use_item_on_target(void)
 }
 
 /* Blocks that take the use press themselves, so what is held is not used on them. */
-static int is_usable(int block)
+static int is_usable(int x, int y, int z)
 {
-	return device_usable(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || block == BLOCK_JUKEBOX || block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST ||
-		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X || block == BLOCK_DRAGON_EGG || decor_usable(block) || redstone_usable(block);
+	const int block = block_at(x, y, z);
+	return device_usable(block) || block == BLOCK_BED || block == BLOCK_NOTEBLOCK || (block == BLOCK_JUKEBOX && (bdata_get(x, y, z) || (hand_item() >= ITEM_RECORD_11 && hand_item() <= ITEM_RECORD_WARD))) ||
+		block == BLOCK_CRAFTING_TABLE || block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST ||
+		block == BLOCK_ENCHANTING_TABLE || block == BLOCK_BREWING_STAND || block == BLOCK_ANVIL || block == BLOCK_ANVIL_X || block == BLOCK_DRAGON_EGG || block == BLOCK_BEACON || decor_takes(block, x, y, z) || redstone_usable(block);
 }
 
 /* ItemSword: holding place with a sword raises it. A block that answers a press takes the press first. */
@@ -549,14 +602,78 @@ void update_blocking(u32 held)
 {
 	const ItemStack *stack = &inventory[hotbar_selection];
 	int sword = stack->count && !is_block_item(stack->item) && item_def(stack->item)->tool == TOOL_SWORD;
-	int usable = target_valid && is_usable(block_at(target_x, target_y, target_z));
+	int usable = target_valid && is_usable(target_x, target_y, target_z);
 	if (!sword || !(held & IN_PLACE) || inventory_open || spectator_mode) blocking = 0;
 	else if (!usable) blocking = 1;
+}
+
+/* What the hand holds goes into the cell the target points at. */
+static void place_held(u32 pressed)
+{
+	if (inventory[hotbar_selection].count && (pressed & IN_PLACE) && rail_place(hand_item())) { place_delay = PLACE_REPEAT_DELAY; return; }
+	if (inventory[hotbar_selection].count && (pressed & IN_PLACE) && redstone_place(hand_item())) { place_delay = PLACE_REPEAT_DELAY; return; }
+	if (inventory[hotbar_selection].count && decor_place(hand_item(), pressed)) { place_delay = PLACE_REPEAT_DELAY; return; }
+	{
+		int block = selected_block;
+		int below = block_at(place_x, place_y - 1, place_z);
+		if (hand_item() == ITEM_SIGN) block = BLOCK_SIGN_STANDING;
+		if (block == BLOCK_STONE_BUTTON || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_SIGN_STANDING || is_door(block)) {
+			if (device_place(block)) place_delay = PLACE_REPEAT_DELAY;
+			return;
+		}
+		/* a vine set down right under a block hangs from it, not from a wall */
+		const int hangs = block == BLOCK_VINE && place_y > target_y && place_y + 1 < CHUNK_HEIGHT && solid_at(place_x, place_y + 1, place_z);
+		if (hangs) block = BLOCK_VINE_NORTH;
+		else if (is_wall_item(block) || is_shape_item(block)) block = block_for_placement(block);
+		if (block == BLOCK_ANVIL && fabsf(cosf(yaw)) > fabsf(sinf(yaw))) block = BLOCK_ANVIL_X; /* the horn points to the player's side, as in vanilla */
+		if (block == BLOCK_AIR || (is_plant(block) && !plant_can_stand(block, place_x, place_y, place_z))) return;
+		/* BlockMushroom.canBlockStay: only in shade, except on mycelium and podzol */
+		if ((block == BLOCK_RED_MUSHROOM || block == BLOCK_BROWN_MUSHROOM) && below != BLOCK_MYCELIUM && below != BLOCK_PODZOL &&
+			(light_level_at(LIGHT_SKY, place_x, place_y, place_z) >= 13 || light_level_at(LIGHT_BLOCK, place_x, place_y, place_z) >= 13)) return;
+		if (is_flat(block) && !(is_fluid(below) && fluid_kind(below) == FLUID_WATER)) return;
+		if (place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
+			!block_overlaps_player(place_x, place_y, place_z)) {
+			if (block == BLOCK_FIRE) fire_light(place_x, place_y, place_z);
+			else set_block(place_x, place_y, place_z, (BlockId)block);
+			if (is_vine(block)) vine_set(place_x, place_y, place_z, hangs ? 0 : 1 << wall_side(block));
+			/* a used anvil item carries its damage back into the world */
+			if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) { bdata_set(place_x, place_y, place_z, inventory[hotbar_selection].wear); mark_neighbourhood_dirty(place_x, place_z); }
+			if (block == BLOCK_FURNACE || block == BLOCK_CHEST || block == BLOCK_PUMPKIN) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
+			if (block == BLOCK_END_PORTAL_FRAME) {
+				/* it faces whoever set it down */
+				int face = facing_to_player();
+				bdata_set(place_x, place_y, place_z, (u8)(face == 2 ? 3 : face == 3 ? 2 : face == 4 ? 0 : 1));
+			}
+			if (block_def(block)->flags & BF_AXIS) {
+				/* BlockRotatedPillar: it lies along the side that was clicked */
+				bdata_set(place_x, place_y, place_z, place_x != target_x ? 1 : place_z != target_z ? 2 : 0);
+				mark_neighbourhood_dirty(place_x, place_z);
+			}
+			if (farm_is_grower(block)) { bdata_set(place_x, place_y, place_z, 0); farm_register(place_x, place_y, place_z); }
+			if (is_leaf_block(block)) bdata_set(place_x, place_y, place_z, 1); /* leaves set down by hand never decay */
+			sound_play_place(block);
+			if (block == BLOCK_PUMPKIN) mobs_try_build_golem(place_x, place_y, place_z);
+			if (block == BLOCK_BEACON) beacon_placed(place_x, place_y, place_z);
+			hand_swing();
+			if (survival_active) consume_hand_item();
+			place_delay = PLACE_REPEAT_DELAY;
+		}
+	}
+}
+
+/* World.canPlaceEntityOnSide: what is used on grass, a fern, a dead bush or a vine takes the place of the plant itself. Doors, signs, beds, heads and redstone still go beside it. */
+static int target_gives_way(void)
+{
+	const int block = block_at(target_x, target_y, target_z), item = hand_item();
+	if (block != BLOCK_TALL_GRASS && block != BLOCK_FERN && block != BLOCK_DEAD_BUSH && !is_vine(block)) return 0;
+	return item != ITEM_REDSTONE && item != ITEM_SIGN && item != ITEM_WOODEN_DOOR && item != ITEM_IRON_DOOR && item != ITEM_BED && !(item >= ITEM_SKULL_CREEPER && item <= ITEM_SKULL_ZOMBIE);
 }
 
 /* Survival mines over time and places the hotbar item. Creative breaks repeat while held. Placing repeats while held. A door is opened or closed by a press instead of placing. */
 void interact_with_target(u32 pressed, u32 held, f32 seconds)
 {
+	/* a press, or a button held down long enough to count as the next one, for what is laid, sown or thrown one after another */
+	const u32 use = pressed & (IN_PLACE | IN_USE_AGAIN) ? IN_PLACE : 0;
 	if ((pressed | held) & IN_DESTROY) hand_swing();
 	selected_block = hand_block();
 	/* sneaking with something in hand uses it on a block instead of opening or working the block */
@@ -566,12 +683,20 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 	update_eating(held, seconds);
 	if (pressed & IN_PLACE) {
 		int item = hand_item();
-		if (item_def(item)->armor_slot && equip_armor()) return;
-		if (item == ITEM_BUCKET || item == ITEM_WATER_BUCKET || item == ITEM_LAVA_BUCKET) {
-			use_bucket();
-			return;
-		}
-		if (!(use_blocks && target_valid && is_usable(block_at(target_x, target_y, target_z)))) {
+		if (!(use_blocks && target_valid && is_usable(target_x, target_y, target_z))) {
+			if (item_def(item)->armor_slot && equip_armor()) return;
+			if (item == ITEM_BUCKET || item == ITEM_WATER_BUCKET || item == ITEM_LAVA_BUCKET || item == ITEM_GLASS_BOTTLE) {
+				if (use_bucket() || item != ITEM_GLASS_BOTTLE) return;
+			}
+			if (hand_spawn_egg() >= 0 && !target_valid) {
+				int x, y, z;
+				if (look_at_fluid(&x, &y, &z)) hatch_egg(hand_spawn_egg(), x + 0.5f, (f32)y, z + 0.5f); /* and onto open water or lava */
+				return;
+			}
+			if (item == BLOCK_LILY_PAD) {
+				place_lily_pad();
+				return;
+			}
 			if (item == ITEM_CARROT_ON_A_STICK && mobs_riding()) {
 				mobs_carrot_boost();
 				return;
@@ -597,6 +722,8 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			}
 		}
 	}
+	if ((pressed & IN_USE_AGAIN) && !(use_blocks && target_valid && is_usable(target_x, target_y, target_z)) &&
+		(hand_item() == ITEM_SNOWBALL || hand_item() == ITEM_EGG || hand_item() == ITEM_EXPERIENCE_BOTTLE) && projectile_use(hand_item())) return;
 	if (!target_valid) {
 		break_progress = 0.0f;
 		return;
@@ -608,6 +735,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 		sound_play_extinguish();
 		fire_punch = 1;
 	}
+	if (((pressed & IN_DESTROY) && survival_active) || (use_blocks && (pressed & IN_PLACE))) redstone_ore_touched(target_x, target_y, target_z);
 	if (fire_punch) {
 		break_progress = 0.0f;
 	} else if (survival_active) {
@@ -637,7 +765,7 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			if (pressed & IN_PLACE) redstone_use(target_x, target_y, target_z);
 			return;
 		}
-		if (decor_usable(tb)) {
+		if (decor_takes(tb, target_x, target_y, target_z)) {
 			if (pressed & IN_PLACE) decor_use(target_x, target_y, target_z);
 			return;
 		}
@@ -657,6 +785,13 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 		if (tb == BLOCK_JUKEBOX && (pressed & IN_PLACE) && use_jukebox(target_x, target_y, target_z)) return;
 		if (tb == BLOCK_ENCHANTING_TABLE || tb == BLOCK_ANVIL || tb == BLOCK_ANVIL_X) {
 			if (pressed & IN_PLACE) container_open_at(tb == BLOCK_ENCHANTING_TABLE ? UI_ENCHANT : UI_ANVIL, target_x, target_y, target_z);
+			return;
+		}
+		if (tb == BLOCK_BEACON) {
+			if (pressed & IN_PLACE) {
+				TileEntity *te = tile_open(target_x, target_y, target_z, TILE_BEACON);
+				if (te) container_open(UI_BEACON, te);
+			}
 			return;
 		}
 		if (tb == BLOCK_BREWING_STAND) {
@@ -684,8 +819,8 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 			return;
 		}
 	}
-	if ((pressed & IN_PLACE) && place_delay <= 0.0f && use_item_on_target()) return;
-	if (place_delay <= 0.0f && decor_use_item(pressed)) { place_delay = PLACE_REPEAT_DELAY; return; }
+	if (use && place_delay <= 0.0f && ((pressed & IN_PLACE) || hand_item() != ITEM_BED) && use_item_on_target()) return;
+	if (place_delay <= 0.0f && decor_use_item((int)use)) { place_delay = PLACE_REPEAT_DELAY; return; }
 	if (!target_valid || !((pressed | held) & IN_PLACE) || place_delay > 0.0f) return;
 	if (inventory[hotbar_selection].count && (inventory[hotbar_selection].item == ITEM_FLINT_AND_STEEL || inventory[hotbar_selection].item == ITEM_FIRE_CHARGE)) {
 		if (pressed & IN_PLACE) use_flint_and_steel();
@@ -694,50 +829,21 @@ void interact_with_target(u32 pressed, u32 held, f32 seconds)
 	{
 		int egg = hand_spawn_egg();
 		if (egg >= 0) {
-			if ((pressed & IN_PLACE) && place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
-				!block_overlaps_player(place_x, place_y, place_z)) {
-				mobs_spawn_egg(egg, place_x + 0.5f, (f32)place_y, place_z + 0.5f);
-				hand_swing();
-				if (survival_active) consume_hand_item();
-			}
+			if ((pressed & IN_PLACE) && place_y >= 0 && place_y < CHUNK_HEIGHT) hatch_egg(egg, place_x + 0.5f, place_y + (place_y > target_y && is_fence(block_at(target_x, target_y, target_z)) ? 0.5f : 0.0f), place_z + 0.5f);
 			return;
 		}
 	}
-	if (inventory[hotbar_selection].count && (pressed & IN_PLACE) && rail_place(hand_item())) { place_delay = PLACE_REPEAT_DELAY; return; }
-	if (inventory[hotbar_selection].count && (pressed & IN_PLACE) && redstone_place(hand_item())) { place_delay = PLACE_REPEAT_DELAY; return; }
-	if (inventory[hotbar_selection].count && decor_place(hand_item(), pressed)) { place_delay = PLACE_REPEAT_DELAY; return; }
-	{
-		int block = selected_block;
-		int below = block_at(place_x, place_y - 1, place_z);
-		if (hand_item() == ITEM_SIGN) block = BLOCK_SIGN_STANDING;
-		if (block == BLOCK_STONE_BUTTON || block == BLOCK_TRAPDOOR || block == BLOCK_FENCE_GATE || block == BLOCK_SIGN_STANDING || is_door(block)) {
-			if (device_place(block)) place_delay = PLACE_REPEAT_DELAY;
-			return;
-		}
-		if (is_wall_item(block) || is_shape_item(block)) block = block_for_placement(block);
-		if (block == BLOCK_ANVIL && fabsf(cosf(yaw)) > fabsf(sinf(yaw))) block = BLOCK_ANVIL_X; /* the horn points to the player's side, as in vanilla */
-		if (block == BLOCK_AIR || (is_plant(block) && !plant_can_stand(block, place_x, place_y, place_z))) return;
-		if (is_flat(block) && !(is_fluid(below) && fluid_kind(below) == FLUID_WATER)) return;
-		if (place_y >= 0 && place_y < CHUNK_HEIGHT && replaceable_block(block_at(place_x, place_y, place_z)) &&
-			!block_overlaps_player(place_x, place_y, place_z)) {
-			set_block(place_x, place_y, place_z, (BlockId)block);
-			/* a used anvil item carries its damage back into the world */
-			if (block == BLOCK_ANVIL || block == BLOCK_ANVIL_X) { bdata_set(place_x, place_y, place_z, inventory[hotbar_selection].wear); mark_neighbourhood_dirty(place_x, place_z); }
-			if (block == BLOCK_FURNACE || block == BLOCK_CHEST) { bdata_set(place_x, place_y, place_z, (u8)facing_to_player()); mark_neighbourhood_dirty(place_x, place_z); }
-			if (block == BLOCK_END_PORTAL_FRAME) {
-				/* it faces whoever set it down */
-				int face = facing_to_player();
-				bdata_set(place_x, place_y, place_z, (u8)(face == 2 ? 3 : face == 3 ? 2 : face == 4 ? 0 : 1));
-			}
-			if (farm_is_grower(block)) { bdata_set(place_x, place_y, place_z, 0); farm_register(place_x, place_y, place_z); }
-			if (is_leaf_block(block)) bdata_set(place_x, place_y, place_z, 1); /* leaves set down by hand never decay */
-			sound_play_place(block);
-			if (block == BLOCK_PUMPKIN) mobs_try_build_golem(place_x, place_y, place_z);
-			hand_swing();
-			if (survival_active) consume_hand_item();
-			place_delay = PLACE_REPEAT_DELAY;
-		}
+	if (target_gives_way() && (place_x != target_x || place_y != target_y || place_z != target_z)) {
+		/* the same click, aimed from the plant's own cell at what lies behind it */
+		const int was[6] = { target_x, target_y, target_z, place_x, place_y, place_z };
+		target_x = was[0] * 2 - was[3]; target_y = was[1] * 2 - was[4]; target_z = was[2] * 2 - was[5];
+		place_x = was[0]; place_y = was[1]; place_z = was[2];
+		place_held(use);
+		target_x = was[0]; target_y = was[1]; target_z = was[2];
+		place_x = was[3]; place_y = was[4]; place_z = was[5];
+		return;
 	}
+	place_held(use);
 }
 
 const char *placeable_block_name(int block);
@@ -801,7 +907,7 @@ static int collides_at(f32 x, f32 feet, f32 z)
 		for (block_y = y0; block_y <= y1; ++block_y)
 			for (block_z = z0; block_z <= z1; ++block_z)
 				if (solid_at(block_x, block_y, block_z) || model_collides(block_x, block_y, block_z, x, feet, z)) return 1;
-	return 0;
+	return boats_block(x, feet, z);
 }
 
 /* Highest top under the feet, or -1. Solids, snow layers and lily pads all count. Cells whose origin is above the feet are skipped. */
@@ -873,12 +979,16 @@ const char *placeable_block_name(int block)
 	return name ? name : "?";
 }
 
-/* A ladder or vine counts for climbing only while the wall it hangs on is solid. */
+/* A ladder or a vine with a solid block behind it, which is what the body climbs up along. */
 static int against_wall(int x, int y, int z)
 {
-	int block = block_at(x, y, z), side = wall_side(block);
+	const int block = block_at(x, y, z);
+	int side, walls;
 	if (!is_climbable(block)) return 0;
-	return is_solid(block_at(x + wall_dx[side], y, z + wall_dz[side]));
+	walls = is_vine(block) ? vine_walls(block, x, y, z) : 1 << wall_side(block);
+	for (side = 0; side < 4; ++side)
+		if ((walls & (1 << side)) && is_solid(block_at(x + wall_dx[side], y, z + wall_dz[side]))) return 1;
+	return 0;
 }
 
 /* Moves the player to the spawn column once its chunks are loaded. */
@@ -1058,18 +1168,32 @@ void player_push(f32 vx, f32 vy, f32 vz)
 }
 
 /* A player put down somewhere new carries nothing over: no motion, no fire, no fall. */
-void player_reset_motion(void)
+void player_arrive(void)
 {
-	boats_leave();
-	carts_leave();
-	mobs_leave();
 	h_vel_x = h_vel_z = 0.0f;
 	kick_x = kick_z = 0.0f;
 	velocity_y = 0.0f;
 	on_ground = 1;
 	fall_peak = player_y;
 	sprinting = 0;
+	break_progress = 0.0f;
+	break_total = 0.0f;
+}
+
+void player_reset_motion(void)
+{
+	boats_leave();
+	carts_leave();
+	mobs_leave();
+	player_arrive();
 	player_burn_ticks = 0.0f;
+}
+
+int player_can_crit(void)
+{
+	const f32 feet = player_y - PLAYER_EYE_HEIGHT;
+	const int x = floor_to_int(player_x), z = floor_to_int(player_z);
+	return !on_ground && !is_climbable(block_at(x, floor_to_int(feet + 0.9f), z)) && !is_fluid(block_at(x, floor_to_int(feet + 0.4f), z));
 }
 
 int player_sprinting(void)
@@ -1085,13 +1209,14 @@ void player_stop_sprint(void)
 	h_vel_z *= 0.6f;
 }
 
-/* Damage of a mob hit by difficulty, as EntityMob: easy takes half plus one, hard half again. */
+/* EntityPlayer.attackEntityFrom: what a mob, its shot or a blast does by difficulty: nothing on peaceful, half and one more on easy, half again on hard. */
 /* Ticks the player stays alight: 160 when fire or lava sets it, counted down, and put out by water. */
 f32 player_burn_ticks;
 
 f32 difficulty_scaled_damage(f32 amount)
 {
-	if (world_settings.difficulty == DIFFICULTY_EASY) return fminf(amount * 0.5f + 1.0f, amount);
+	if (world_settings.difficulty == DIFFICULTY_PEACEFUL) return 0.0f;
+	if (world_settings.difficulty == DIFFICULTY_EASY) return amount * 0.5f + 1.0f;
 	if (world_settings.difficulty == DIFFICULTY_HARD) return amount * 1.5f;
 	return amount;
 }
@@ -1242,10 +1367,10 @@ void update_player(const InputState *in)
 {
 	f32 forward = in->forward, strafe = in->strafe, dx, dz, feet, next_y, climb = 0.0f, speed_scale = 1.0f;
 	f32 old_x = player_x, old_z = player_z, moved, support, next_top;
-	int grounded, climbing, swimming, fluid, was_ground = on_ground, flight_toggled = 0, ground_walk;
+	int grounded, climbing, climb_wall, swimming, fluid, was_ground = on_ground, flight_toggled = 0, ground_walk;
 	if (sleeping) return; /* the bed holds the body still */
-	yaw += in->yaw_rate * 0.045f;
-	pitch += in->pitch_rate * 0.025f;
+	yaw += in->yaw_rate * LOOK_RADIANS_PER_TICK * (f32)look_speed[0] * 0.01f * simulation_ticks_per_frame;
+	pitch += in->pitch_rate * LOOK_RADIANS_PER_TICK * (f32)look_speed[1] * 0.01f * simulation_ticks_per_frame;
 	yaw = fmodf(yaw, 2.0f * PI);
 	if (pitch > PITCH_LIMIT) pitch = PITCH_LIMIT;
 	if (pitch < -PITCH_LIMIT) pitch = -PITCH_LIMIT;
@@ -1256,9 +1381,11 @@ void update_player(const InputState *in)
 	if (world_settings.game_mode != GAME_MODE_CREATIVE) player_flying = 0;
 	if (spectator_mode) player_flying = 1;
 	/* Climbing uses the body cell, not the feet cell, so the player can stand on the floor beside a ladder. */
-	climbing = !player_flying && against_wall(floor_to_int(player_x), floor_to_int(feet + 0.9f), floor_to_int(player_z));
+	climb_wall = against_wall(floor_to_int(player_x), floor_to_int(feet + 0.9f), floor_to_int(player_z));
+	/* a vine that hangs free holds the body too, but there is nothing to climb up along (EntityLivingBase.isOnLadder) */
+	climbing = !player_flying && (climb_wall || (!grounded && is_climbable(block_at(floor_to_int(player_x), floor_to_int(feet + 0.9f), floor_to_int(player_z)))));
 	if (climbing) {
-		if ((in->held & IN_JUMP) || forward > 0.3f) climb = CLIMB_SPEED;
+		if (climb_wall && ((in->held & IN_JUMP) || forward > 0.3f)) climb = CLIMB_SPEED;
 		else if (forward < -0.3f) climb = -CLIMB_IDLE_SPEED; /* 1.7.10 slides down a ladder at 0.15 */
 		else climb = sneak_wanted(in) ? 0.0f : -CLIMB_IDLE_SPEED; /* sneaking hangs on */
 	}
@@ -1305,12 +1432,22 @@ void update_player(const InputState *in)
 			fire_hurt_timer = 0.0f;
 		}
 		if (swimming && fluid == FLUID_LAVA) player_burn_ticks = burn_time(300.0f); /* setFire(15) */
-		else if ((swimming && fluid == FLUID_WATER) || (player_burn_ticks > 0.0f && weather_rains_on(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z)))) player_burn_ticks = 0.0f;
+		else if ((swimming && fluid == FLUID_WATER) || (player_burn_ticks > 0.0f && weather_rains_on(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z)))) {
+			if (player_burn_ticks > 0.0f) sound_play_doused_at(player_x, player_y, player_z);
+			player_burn_ticks = 0.0f;
+		}
 		if (player_burn_ticks > 0.0f) {
 			player_burn_ticks -= simulation_ticks_per_frame;
 			if (player_burn_ticks < 0.0f) player_burn_ticks = 0.0f;
 			if (floorf(before / 20.0f) != floorf(player_burn_ticks / 20.0f) && before < 160.0f && effect_amp(FX_FIRE_RES) < 0) { damage_kind = DMG_FIRE; hurt_player_raw(1.0f); }
 		}
+	}
+	/* blocks that do not exist yet read as air: hold still instead of falling through them */
+	if (!player_flying && !ground_ready(player_x, player_z, 0.0f)) {
+		velocity_y = 0.0f;
+		h_vel_x = h_vel_z = kick_x = kick_z = 0.0f;
+		fall_peak = player_y;
+		return;
 	}
 	/* On a boat, a pig or a horse the body does not move itself: the mount carries it. Sneaking steps off. */
 	if (boats_riding() || mobs_riding() || carts_riding()) {
@@ -1399,6 +1536,14 @@ void update_player(const InputState *in)
 		f32 accel = (swimming ? SWIM_ACCEL : AIR_ACCEL) * simulation_ticks_per_frame;
 		f32 drag = powf(swimming ? swim_h_drag_for(fluid) : AIR_DRAG, simulation_ticks_per_frame);
 		if (input_len > 1.0f) accel /= input_len;
+		if (swimming && fluid == FLUID_WATER) {
+			f32 run[3];
+			if (water_current(floor_to_int(player_x), floor_to_int(feet + 0.4f), floor_to_int(player_z), run)) {
+				h_vel_x += run[0] * WATER_PUSH * simulation_ticks_per_frame;
+				h_vel_z += run[2] * WATER_PUSH * simulation_ticks_per_frame;
+				velocity_y += run[1] * WATER_PUSH * simulation_ticks_per_frame;
+			}
+		}
 		h_vel_x = (h_vel_x + (sinf(yaw) * forward + cosf(yaw) * strafe) * accel) * drag;
 		h_vel_z = (h_vel_z + (cosf(yaw) * forward - sinf(yaw) * strafe) * accel) * drag;
 		dx = h_vel_x * simulation_ticks_per_frame;
@@ -1486,6 +1631,7 @@ void update_player(const InputState *in)
 		if (step_distance >= STEP_DISTANCE) {
 			step_distance = 0.0f;
 			sound_play_step(block_underfoot());
+			redstone_ore_touched(floor_to_int(player_x), floor_to_int(player_y - PLAYER_EYE_HEIGHT - 0.2f), floor_to_int(player_z));
 		}
 	} else if (climbing && velocity_y != 0.0f) {
 		step_distance += fabsf(velocity_y) * simulation_ticks_per_frame;
@@ -1528,14 +1674,21 @@ void update_player(const InputState *in)
 			hurt_player_raw(fall_cost);
 		}
 	}
-	if (on_ground && !was_ground) spawn_landing_particles(fall_peak - player_y);
+	if (on_ground && !was_ground) spawn_landing_particles(floor_to_int(player_x), floor_to_int(player_y - PLAYER_EYE_HEIGHT - 0.2f), floor_to_int(player_z), fall_peak - player_y);
+	if (sprinting && !swimming && simulation_ticks_per_frame > 0.0f) {
+		/* Entity.onEntityUpdate: a chip of the ground a tick, thrown back from a runner's feet */
+		static f32 chips;
+		chips = fminf(chips + simulation_ticks_per_frame, 2.0f);
+		for (; chips >= 1.0f; chips -= 1.0f)
+			spawn_foot_particle(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, PLAYER_RADIUS * 2.0f, dx / simulation_ticks_per_frame * -4.0f, 1.5f, dz / simulation_ticks_per_frame * -4.0f);
+	}
 	if (survival_active) {
 		/* a cactus pricks through armour's share; a head inside a block chokes a point every ten ticks */
 		if (hurt_invuln <= 10.0f && touches_cactus(player_y - PLAYER_EYE_HEIGHT)) hurt_player(1.0f);
 		if (player_in_block()) hurt_player_raw(1.0f);
 	}
 	/* Falling out of the world kills; a creative player is just put back. */
-	if (player_y < -8.0f) {
+	if (player_y < (in_end() ? -64.0f : -8.0f)) {
 		if (survival_active) health = 0.0f;
 		else respawn_player();
 	}

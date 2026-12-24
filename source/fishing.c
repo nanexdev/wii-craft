@@ -90,9 +90,8 @@ static const Loot fish_loot[] = {
 };
 static const Loot junk_loot[] = {
 	{ ITEM_LEATHER_BOOTS, 1, 10, 90 }, { ITEM_LEATHER, 1, 10, 0 }, { ITEM_BONE, 1, 10, 0 }, { ITEM_POTION, 1, 10, 0 }, { ITEM_STRING, 1, 5, 0 },
-	{ ITEM_FISHING_ROD, 1, 2, 90 }, { ITEM_BOWL, 1, 10, 0 }, { ITEM_STICK, 1, 5, 0 }, { ITEM_DYE_BLACK, 10, 1, 0 }, { ITEM_ROTTEN_FLESH, 1, 10, 0 }
+	{ ITEM_FISHING_ROD, 1, 2, 90 }, { ITEM_BOWL, 1, 10, 0 }, { ITEM_STICK, 1, 5, 0 }, { ITEM_DYE_BLACK, 10, 1, 0 }, { BLOCK_TRIPWIRE_HOOK, 1, 10, 0 }, { ITEM_ROTTEN_FLESH, 1, 10, 0 }
 };
-/* the bow and rod come enchanted in vanilla; there is no enchanting here */
 static const Loot treasure_loot[] = {
 	{ BLOCK_LILY_PAD, 1, 1, 0 }, { ITEM_NAME_TAG, 1, 1, 0 }, { ITEM_SADDLE, 1, 1, 0 }, { ITEM_BOW, 1, 1, 25 }, { ITEM_FISHING_ROD, 1, 1, 25 }, { ITEM_ENCHANTED_BOOK, 1, 1, 0 }
 };
@@ -106,7 +105,7 @@ static ItemStack pick_loot(void)
 	{
 		/* EntityFishHook.func_146033_f: Luck of the Sea and Lure move the odds, in thousandths here */
 		int luck = held_ench(EN_LUCK_OF_THE_SEA), lure = held_ench(EN_LURE);
-		int junk = 100 - luck * 25 - lure * 5, treasure = 50 + luck * 10 - lure * 10, r = kind * 10 + rnd(10);
+		int junk = 100 - luck * 25 - lure * 10, treasure = 50 + luck * 10 - lure * 10, r = kind * 10 + rnd(10);
 		if (junk < 0) junk = 0;
 		if (treasure < 0) treasure = 0;
 		if (r < junk) { table = junk_loot; count = (int)(sizeof junk_loot / sizeof junk_loot[0]); }
@@ -120,7 +119,10 @@ static ItemStack pick_loot(void)
 	out.count = table[i].count;
 	out.wear = 0;
 	if (table[i].wear_percent) {
-		int max = stack_durability(out.item), used = rnd(max * table[i].wear_percent / 100 + 1);
+		/* WeightedRandomFishable: a roll of a roll taken from the whole life, so most of what comes up is nearly worn out */
+		int max = stack_durability(out.item), most = max * table[i].wear_percent / 100, used = max - rnd(rnd(most) + 1);
+		if (used > most) used = most;
+		if (used < 1) used = 1;
 		out.wear = (u8)(max <= 255 ? used : used * 255 / max);
 	}
 	/* the treasure bow, rod and book come enchanted, at a table level of 30 */
@@ -156,40 +158,66 @@ void fishing_use(void)
 	hand_swing();
 }
 
+static f32 rnd_gauss(void)
+{
+	return (rndf() + rndf() + rndf() + rndf() + rndf() + rndf() - 3.0f) * 1.41f;
+}
+
 /* The wait for a fish, its approach and the bite, one tick of it. */
 static void fish_tick(void)
 {
-	int i;
+	const int bx = floor_to_int(hook.x), by = floor_to_int(hook.y) + 1, bz = floor_to_int(hook.z);
+	int i, pace = 1;
 	if (hook.bite > 0) {
-		--hook.bite;
+		f32 r = rndf() * rndf() * rndf();
+		if (--hook.bite > 0) hook.vy -= r * 0.2f; /* it tugs */
 		return;
 	}
+	/* fish come sooner in the rain, and at half the pace without open sky over the water */
+	if (rnd(4) == 0 && weather_rains_on(bx, by, bz)) ++pace;
+	if (rnd(2) && light_level_at(LIGHT_SKY, bx, by, bz) < 15) --pace;
 	if (hook.approach > 0) {
-		if (--hook.approach > 0) {
+		if ((hook.approach -= pace) > 0) {
 			/* the wake closing in on the bobber */
-			f32 a, px, pz;
-			hook.angle += (rndf() - 0.5f) * 16.0f;
+			f32 a, px, py = floorf(hook.y) + 1.0f, pz, s, c;
+			hook.angle += rnd_gauss() * 4.0f;
 			a = hook.angle * 0.0174533f;
-			px = hook.x + sinf(a) * (f32)hook.approach * 0.1f;
-			pz = hook.z + cosf(a) * (f32)hook.approach * 0.1f;
-			if (water_at(px, hook.y - 0.2f, pz)) spawn_splash(px, floorf(hook.y) + 1.0f, pz, 0.0f, 0.01f, 0.0f);
+			s = sinf(a);
+			c = cosf(a);
+			px = hook.x + s * (f32)hook.approach * 0.1f;
+			pz = hook.z + c * (f32)hook.approach * 0.1f;
+			if (rndf() < 0.15f) spawn_bubble(px + rnd_gauss() * s, py - 0.1f + rnd_gauss() * 0.1f, pz + rnd_gauss() * c, 0.0f, 0.0f, 0.0f);
+			spawn_wake(px, py, pz, c * 0.04f, 0.01f, -s * 0.04f);
+			spawn_wake(px, py, pz, -c * 0.04f, 0.01f, s * 0.04f);
 			return;
 		}
+		hook.approach = 0;
 		hook.vy -= 0.2f;
 		hook.bite = 10 + rnd(21);
-		sound_play_splash();
+		sound_play_bite_at(hook.x, hook.y, hook.z);
 		for (i = 0; i < 6; ++i) {
-			spawn_bubble(hook.x + rndf() - 0.5f, hook.y, hook.z + rndf() - 0.5f, 0.0f, 0.05f, 0.0f);
-			spawn_splash(hook.x + rndf() * 0.6f - 0.3f, hook.y + 0.3f, hook.z + rndf() * 0.6f - 0.3f, 0.0f, 0.1f, 0.0f);
+			f32 py = floorf(hook.y) + 1.0f;
+			spawn_bubble(hook.x + rnd_gauss() * 0.25f, py, hook.z + rnd_gauss() * 0.25f, rnd_gauss() * 0.2f, rnd_gauss() * 0.2f, rnd_gauss() * 0.2f);
+			spawn_wake(hook.x + rnd_gauss() * 0.25f, py, hook.z + rnd_gauss() * 0.25f, rnd_gauss() * 0.2f, rnd_gauss() * 0.2f, rnd_gauss() * 0.2f);
 		}
 		return;
 	}
 	if (hook.wait > 0) {
-		/* without open sky over the water a fish is half as quick */
-		if (light_level_at(LIGHT_SKY, floor_to_int(hook.x), floor_to_int(hook.y) + 1, floor_to_int(hook.z)) < 15 && rnd(2)) return;
-		/* fish come sooner in the rain */
-		if (hook.wait > 1 && rnd(4) == 0 && weather_rains_on(floor_to_int(hook.x), floor_to_int(hook.y) + 1, floor_to_int(hook.z))) --hook.wait;
-		if (--hook.wait == 0) {
+		hook.wait -= pace;
+		{
+			/* a ring on the water now and then, oftener as the fish draws near */
+			f32 odds = 0.15f;
+			if (hook.wait < 20) odds += (f32)(20 - hook.wait) * 0.05f;
+			else if (hook.wait < 40) odds += (f32)(40 - hook.wait) * 0.02f;
+			else if (hook.wait < 60) odds += (f32)(60 - hook.wait) * 0.01f;
+			if (rndf() < odds) {
+				f32 a = rndf() * 6.2831853f, far = 2.5f + rndf() * 3.5f;
+				for (i = 2 + rnd(2); i > 0; --i)
+					spawn_splash(hook.x + sinf(a) * far + rnd_gauss() * 0.1f, floorf(hook.y) + 1.0f, hook.z + cosf(a) * far + rnd_gauss() * 0.1f, 0.0f, 0.0f, 0.0f);
+			}
+		}
+		if (hook.wait <= 0) {
+			hook.wait = 0;
 			hook.angle = rndf() * 360.0f;
 			hook.approach = 20 + rnd(61);
 		}
@@ -220,6 +248,9 @@ static void tick_hook(void)
 		int mob = mobs_segment_hit(a, b, 0.3f, -1, &t);
 		if (mob >= 0) {
 			hook.hooked = (s16)mob;
+			/* a blow of no weight, so it turns on whoever cast */
+			if (mobs[mob].kind == MOB_ENDERMAN) mobs_arrow_damage(mob, 0.0f, 0.0f, 0.0f);
+			else mobs_hurt_from(mob, 0.0f, player_x, player_z, 1);
 			return;
 		}
 	}
@@ -278,7 +309,7 @@ void fishing_update(f32 ticks)
 
 static void line_vertex(f32 x, f32 y, f32 z, GXColor c)
 {
-	GX_Position3f32(x, y, z);
+	world_vertex(x, y, z);
 	GX_Color4u8(c.r, c.g, c.b, c.a);
 }
 

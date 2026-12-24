@@ -63,7 +63,7 @@ static void boss_box(const ModelXf *xf, const MobPart *p, f32 tex_w, f32 tex_h, 
 		part_face_uv(p, face, tex_w, tex_h, uv);
 		for (i = 0; i < 4; ++i) {
 			int corner = model_box_corners[face][i];
-			GX_Position3f32(world[corner][0], world[corner][1], world[corner][2]);
+			world_vertex(world[corner][0], world[corner][1], world[corner][2]);
 			GX_Color4u8(colours[face].r, colours[face].g, colours[face].b, colours[face].a);
 			GX_TexCoord2f32(uv[i][0], uv[i][1]);
 		}
@@ -223,7 +223,7 @@ static void crystal_beam(const Mob *m, const Mob *crystal)
 			in[1] = k ? c : c * 0.2f;
 			in[2] = k ? len : 0.0f;
 			for (j = 0; j < 3; ++j) out[j] = xf.r[j][0] * in[0] + xf.r[j][1] * in[1] + xf.r[j][2] * in[2] + xf.t[j];
-			GX_Position3f32(out[0], out[1], out[2]);
+			world_vertex(out[0], out[1], out[2]);
 			if (k) GX_Color4u8(255, 255, 255, 255);
 			else GX_Color4u8(0, 0, 0, 255);
 			GX_TexCoord2f32(u, k ? v0 : v1);
@@ -247,26 +247,44 @@ static void boss_colours(const Mob *m, f32 height, int hurt, GXColor colours[6])
 	}
 }
 
+/* The dragon's sheets: skin, eyes and the pattern it dissolves by. All are read at once, when a dragon first comes into view, and not in the middle of its death. */
+static GXTexObj *dragon_texture(int which)
+{
+	static LateTexture late[3] = { { .name = "mob_ender_dragon.tpl" }, { .name = "mob_dragon_eyes.tpl" }, { .name = "mob_dragon_exploding.tpl" } };
+	int i;
+	for (i = 0; i < 3; ++i) {
+		if (!sd_late_texture(&late[i], GX_NEAR)) return NULL;
+	}
+	return &late[which].tex;
+}
+
+/* Behind the loading screen, so that the End does not stall on them: they are the largest sheets there are. */
+void mobs_dragon_load(void)
+{
+	dragon_texture(0);
+}
+
 static void draw_dragon(const Mob *m)
 {
 	const MobBoss *b = mobs_boss_state(m);
 	GXColor colours[6], white[6];
 	int f;
+	if (!dragon_texture(0)) return;
 	boss_colours(m, 1.0f, b->hurt_time > 0.0f || m->hurt_time > 0.0f, colours);
 	for (f = 0; f < 6; ++f) white[f] = (GXColor){ 255, 255, 255, 255 };
 	if (m->dying) {
 		/* RenderDragon.renderModel: it dissolves as dragon_exploding's alpha is passed by, the skin drawn only where that left a mark */
 		int gone = (int)(b->death * 255.0f / 200.0f);
-		GX_LoadTexObj(&mob_tex[MOBTEX_DRAGON_EXPLODING], GX_TEXMAP0);
+		GX_LoadTexObj(dragon_texture(2), GX_TEXMAP0);
 		GX_SetAlphaCompare(GX_GREATER, (u8)(gone > 255 ? 255 : gone), GX_AOP_AND, GX_ALWAYS, 0);
 		dragon_model(m, colours, 0);
 		GX_SetAlphaCompare(GX_GREATER, 127, GX_AOP_AND, GX_ALWAYS, 0);
 		GX_SetZMode(GX_TRUE, GX_EQUAL, GX_FALSE);
 	}
-	GX_LoadTexObj(&mob_tex[MOBTEX_DRAGON], GX_TEXMAP0);
+	GX_LoadTexObj(dragon_texture(0), GX_TEXMAP0);
 	dragon_model(m, colours, 0);
 	/* the eyes, added on top at full brightness */
-	GX_LoadTexObj(&mob_tex[MOBTEX_DRAGON_EYES], GX_TEXMAP0);
+	GX_LoadTexObj(dragon_texture(1), GX_TEXMAP0);
 	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_ALWAYS, 0);
 	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
 	GX_SetZMode(GX_TRUE, GX_EQUAL, GX_FALSE);

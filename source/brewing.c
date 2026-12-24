@@ -1,4 +1,7 @@
 #include "brewing.h"
+#include "blockdata.h"
+#include "lighting.h"
+#include "world.h"
 #include "effects.h"
 #include "items.h"
 #include <stdio.h>
@@ -32,6 +35,17 @@ static const PotionDef potions[POT_COUNT] = {
 	{ "Potion of Weakness", 0x484D48, FX_WEAKNESS, 1800, 1, 0 },
 };
 
+int potion_listed(int n)
+{
+	int kind;
+	for (kind = POT_REGEN; kind < POT_COUNT; ++kind) {
+		if (n-- == 0) return kind;
+		if (potions[kind].can_long && n-- == 0) return kind | POT_LONG;
+		if (potions[kind].can_strong && n-- == 0) return kind | POT_STRONG;
+	}
+	return -1;
+}
+
 u32 potion_color(int wear)
 {
 	return potions[POT_KIND(wear)].color;
@@ -43,25 +57,16 @@ int potion_effect(int wear, int *fx, int *ticks, int *amp)
 	int t = p->ticks;
 	if (p->fx == FX_NONE) return 0;
 	if (wear & POT_LONG) t = t * 8 / 3;
-	if (wear & POT_STRONG) t /= 2;
+	if ((wear & POT_STRONG) && p->can_strong) t /= 2;
 	*fx = p->fx;
 	*ticks = t;
-	*amp = wear & POT_STRONG ? 1 : 0;
+	*amp = (wear & POT_STRONG) && p->can_strong ? 1 : 0;
 	return 1;
 }
 
 void potion_name(const ItemStack *stack, char *out, int size)
 {
-	const PotionDef *p = &potions[POT_KIND(stack->wear)];
-	int splash = stack->item == ITEM_SPLASH_POTION, fx, ticks, amp;
-	const char *name = p->name, *front = splash ? "Splash " : "";
-	if (splash && POT_KIND(stack->wear) == POT_WATER) name = "Water Bottle";
-	if (potion_effect(stack->wear, &fx, &ticks, &amp) && ticks) {
-		if (splash) ticks = ticks * 3 / 4;
-		snprintf(out, size, "%s%s%s (%d:%02d)", front, name, amp ? " II" : "", ticks / 1200, ticks / 20 % 60);
-	} else {
-		snprintf(out, size, "%s%s%s", front, name, stack->wear & POT_STRONG ? " II" : "");
-	}
+	snprintf(out, (size_t)size, "%s%s", stack->item == ITEM_SPLASH_POTION ? "Splash " : "", potions[POT_KIND(stack->wear)].name);
 }
 
 int brew_ingredient(int item)
@@ -84,7 +89,8 @@ static int brew_result(const ItemStack *bottle, int ingredient, ItemStack *out)
 	*out = *bottle;
 	switch (ingredient) {
 	case ITEM_GUNPOWDER:
-		if (bottle->item == ITEM_SPLASH_POTION) return 0;
+		/* water, awkward, thick and the longer mundane potion do not take it */
+		if (bottle->item == ITEM_SPLASH_POTION || (kind < POT_REGEN && wear != POT_MUNDANE)) return 0;
 		out->item = ITEM_SPLASH_POTION;
 		return 1;
 	case ITEM_NETHER_WART:
@@ -93,16 +99,18 @@ static int brew_result(const ItemStack *bottle, int ingredient, ItemStack *out)
 	case ITEM_GLOWSTONE_DUST:
 		if (wear == POT_WATER) made = POT_THICK;
 		else if (potions[kind].can_strong && !(mods & POT_STRONG)) made = kind | POT_STRONG;
+		else if (kind >= POT_REGEN && (mods & POT_LONG)) made = kind == POT_BREATH ? kind | POT_STRONG : kind; /* one that has no second level only loses its length. Water breathing remembers it: a fermented eye then makes Harming II. */
 		break;
 	case ITEM_REDSTONE:
-		if (wear == POT_WATER) made = POT_MUNDANE;
+		if (wear == POT_WATER) made = POT_MUNDANE | POT_LONG;
 		else if (potions[kind].can_long && !(mods & POT_LONG)) made = kind | POT_LONG;
+		else if (kind >= POT_REGEN && (mods & POT_STRONG)) made = kind; /* healing and harming only lose their level */
 		break;
 	case ITEM_FERMENTED_SPIDER_EYE:
-		if (wear == POT_WATER) made = POT_WEAK;
+		if (kind < POT_REGEN) made = POT_WEAK | (mods & POT_LONG);
 		else if (kind == POT_NIGHT) made = POT_INVIS | mods;
 		else if (kind == POT_SWIFT || kind == POT_FIRE_RES) made = POT_SLOW | (mods & POT_LONG);
-		else if (kind == POT_HEAL || kind == POT_POISON) made = POT_HARM | (mods & POT_STRONG);
+		else if (kind == POT_HEAL || kind == POT_POISON || kind == POT_BREATH) made = POT_HARM | (mods & POT_STRONG);
 		else if (kind == POT_STRENGTH || kind == POT_REGEN) made = POT_WEAK | (mods & POT_LONG);
 		break;
 	default: {
@@ -139,7 +147,14 @@ static int can_brew(const TileEntity *t)
 void brewing_tick(TileEntity *t)
 {
 	ItemStack *in = &t->slots[BREW_INGREDIENT];
-	int i;
+	int i, bottles = 0;
+	/* the block shows which arms hold a bottle */
+	for (i = 0; i < BREW_BOTTLES; ++i)
+		if (t->slots[i].count) bottles |= 1 << i;
+	if (bdata_get(t->x, t->y, t->z) != bottles) {
+		bdata_set(t->x, t->y, t->z, (u8)bottles);
+		mark_neighbourhood_dirty(t->x, t->z);
+	}
 	if (t->cook > 0) {
 		if (!can_brew(t) || t->burn != in->item) {
 			t->cook = 0;

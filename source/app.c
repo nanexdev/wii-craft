@@ -1,3 +1,6 @@
+#include "portal.h"
+#include "beacon.h"
+#include "enchant_table.h"
 #include "structures.h"
 #include "village.h"
 #include "progress.h"
@@ -24,6 +27,7 @@
 #include "projectiles.h"
 #include "ambience.h"
 #include "chunks.h"
+#include "farland.h"
 #include "gameplay.h"
 #include "gui.h"
 #include "hand.h"
@@ -56,6 +60,10 @@ static void init_video(void)
 	}
 	framebuffers[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(video_mode));
 	framebuffers[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(video_mode));
+	/* fresh memory is noise: black until the loading screen is copied into the other buffer and shown */
+	VIDEO_ClearFrameBuffer(video_mode, framebuffers[0], COLOR_BLACK);
+	VIDEO_ClearFrameBuffer(video_mode, framebuffers[1], COLOR_BLACK);
+	framebuffer_index = 1;
 	VIDEO_Configure(video_mode);
 	VIDEO_SetNextFramebuffer(framebuffers[0]);
 	VIDEO_SetBlack(FALSE);
@@ -76,10 +84,15 @@ static void init_video(void)
 	GX_SetFieldMode(video_mode->field_rendering, (video_mode->viHeight == 2 * video_mode->xfbHeight) ? GX_ENABLE : GX_DISABLE);
 	GX_SetCopyFilter(video_mode->aa, video_mode->sample_pattern, GX_TRUE, video_mode->vfilter);
 	GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
-	GX_SetCopyClear(SKY_COLOR, 0x00ffffff);
 	GX_SetColorUpdate(GX_TRUE);
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 	GX_SetCullMode(GX_CULL_NONE);
+	/* the GPU's own picture is noise too, and only a copy clears it: one into the buffer that is not on screen, which is then blackened again */
+	GX_SetCopyClear((GXColor){ 0, 0, 0, 255 }, 0x00ffffff);
+	GX_CopyDisp(framebuffers[1], GX_TRUE);
+	GX_DrawDone();
+	VIDEO_ClearFrameBuffer(video_mode, framebuffers[1], COLOR_BLACK);
+	GX_SetCopyClear(SKY_COLOR, 0x00ffffff);
 }
 
 /* Eye-space walk bob from 1.7.10: sway and dip move the camera, tilt and roll turn it. */
@@ -92,6 +105,7 @@ static void update_view_matrix(void)
 	f32 fx = sy * cp, fy = sp, fz = cy * cp;
 	f32 rx = -fz, rz = fx, rlen = sqrtf(rx * rx + rz * rz);
 	f32 ux, uy, uz;
+	int i;
 	guVector dir, cam_right, cam_up, camera, target;
 	rx /= rlen;
 	rz /= rlen;
@@ -110,10 +124,31 @@ static void update_view_matrix(void)
 	camera.x = player_x - view_bob_side * cam_right.x - view_bob_dip * cam_up.x;
 	camera.y = player_y - view_sneak_dip - view_bob_side * cam_right.y - view_bob_dip * cam_up.y;
 	camera.z = player_z - view_bob_side * cam_right.z - view_bob_dip * cam_up.z;
+	draw_origin[0] = floorf(camera.x);
+	draw_origin[1] = floorf(camera.y);
+	draw_origin[2] = floorf(camera.z);
+	camera.x -= draw_origin[0];
+	camera.y -= draw_origin[1];
+	camera.z -= draw_origin[2];
 	target.x = camera.x + dir.x;
 	target.y = camera.y + dir.y;
 	target.z = camera.z + dir.z;
-	guLookAt(view_matrix, &camera, &cam_up, &target);
+	guLookAt(world_matrix, &camera, &cam_up, &target);
+	{
+		f32 axis[3], stretch;
+		if (portal_warp(axis, &stretch)) {
+			int j;
+			for (i = 0; i < 4; ++i) {
+				const f32 push = (stretch - 1.0f) * (axis[0] * world_matrix[0][i] + axis[1] * world_matrix[1][i] + axis[2] * world_matrix[2][i]);
+				for (j = 0; j < 3; ++j) world_matrix[j][i] += push * axis[j];
+			}
+		}
+	}
+	for (i = 0; i < 3; ++i) {
+		int j;
+		for (j = 0; j < 4; ++j) view_matrix[i][j] = world_matrix[i][j];
+		view_matrix[i][3] -= world_matrix[i][0] * draw_origin[0] + world_matrix[i][1] * draw_origin[1] + world_matrix[i][2] * draw_origin[2];
+	}
 }
 
 /* GuiGameOver does not pause: the world runs on behind it, the player's body still falling, with no input. */
@@ -124,6 +159,7 @@ static void update_behind_death_screen(void)
 	sneak_latched = 0; /* a switched-on sneak does not outlive the player */
 	update_player(&none);
 	spawn_settle();
+	portal_update(simulation_ticks_per_frame);
 	boats_update(0.0f, 0.0f, simulation_ticks_per_frame);
 	carts_update(0.0f, simulation_ticks_per_frame);
 	relics_update(simulation_ticks_per_frame);
@@ -135,6 +171,7 @@ static void update_behind_death_screen(void)
 	effects_update(simulation_ticks_per_frame);
 	chest_lid_update(simulation_ticks_per_frame / 20.0f);
 	tile_update(simulation_ticks_per_frame);
+	beacon_update(simulation_ticks_per_frame);
 	farm_update(simulation_ticks_per_frame);
 	blockticks_update(simulation_ticks_per_frame);
 	achievements_update(simulation_ticks_per_frame);
@@ -150,8 +187,29 @@ static void update_behind_death_screen(void)
 	blast_update(simulation_ticks_per_frame);
 	update_particles(simulation_ticks_per_frame);
 	update_ambience(simulation_ticks_per_frame);
+	jukebox_update();
+	enchant_tables_update(simulation_ticks_per_frame);
 	process_fluid_queues(FLUID_JOB_BUDGET_US);
 	update_daylight();
+}
+
+/* A held place button uses the item again and again, as Minecraft.rightClickDelayTimer does, every four ticks; the first wait is longer, so that a slow press is still one press. */
+#define USE_FIRST_WAIT 8.0f
+#define USE_NEXT_WAIT 4.0f
+
+static int use_spent; /* this press went to a mob, a boat, a cart or a frame, so holding it on places nothing behind them */
+
+static void repeat_use(InputState *input)
+{
+	static f32 wait;
+	if ((input->pressed & IN_PLACE) || !(input->held & IN_PLACE)) {
+		wait = USE_FIRST_WAIT;
+		use_spent = 0;
+	} else if ((wait -= simulation_ticks_per_frame) <= 0.0f) {
+		wait = USE_NEXT_WAIT;
+		input->pressed |= IN_USE_AGAIN;
+	}
+	if (use_spent) input->held &= ~IN_PLACE;
 }
 
 /* Nothing can be drawn without the SD textures, so the message goes straight to the framebuffer. */
@@ -167,7 +225,7 @@ void draw_world_view(void)
 {
 	camera_begin();
 	update_view_matrix();
-	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_LoadPosMtxImm(world_matrix, GX_PNMTX0);
 	GX_SetCurrentMtx(GX_PNMTX0);
 	update_eye_fluid();
 	GX_SetCopyClear(frame_in_lava ? LAVA_FOG_COLOR : frame_underwater ? frame_water_fog_color : frame_sky_color, 0x00ffffff);
@@ -182,6 +240,8 @@ void draw_world_view(void)
 	boats_draw();
 	carts_draw();
 	relics_draw();
+	beacon_draw();
+	enchant_tables_draw();
 	spawner_draw();
 	player_view_draw();
 	signs_draw();
@@ -189,16 +249,35 @@ void draw_world_view(void)
 	fishing_draw();
 	draw_particles();
 	weather_draw();
+	draw_origin[0] = draw_origin[1] = draw_origin[2] = 0.0f;
 	camera_end();
+}
+
+/*
+ * MEM2 is shared by the pool and the C heap: when MEM1 is used up, sbrk goes on at the bottom of the MEM2 arena. The pool therefore takes
+ * its part out of the arena. What stays is for the C heap, and for the libogc parts that take memory from the top of the arena.
+ */
+#define HEAP_MEM2_BYTES (12u * 1024u * 1024u)
+
+static void init_mem2(void)
+{
+	u8 *low = SYS_GetArena2Lo(), *high = SYS_GetArena2Hi();
+	size_t total = (size_t)(high - low), pool = total > 2 * HEAP_MEM2_BYTES ? total - HEAP_MEM2_BYTES : total / 2;
+	pool &= ~(size_t)31;
+	SYS_SetArena2Lo(low + pool);
+	mem2_init(low, pool);
 }
 
 int main(void)
 {
 	VIDEO_Init();
+	/* what the loader left on screen lies in memory this program is about to use */
+	VIDEO_SetBlack(TRUE);
+	VIDEO_Flush();
 	WPAD_Init();
 	PAD_Init();
 	init_video();
-	mem2_init(SYS_GetArena2Lo(), (size_t)((char *)SYS_GetArena2Hi() - (char *)SYS_GetArena2Lo()));
+	init_mem2();
 	sd_ready = fatInitDefault();
 	if (!sd_ready || !load_block_textures() || !mobs_load_textures()) report_missing_assets();
 	guPerspective(projection_matrix, PROJECTION_FOV, display_aspect, PROJECTION_NEAR, PROJECTION_FAR);
@@ -235,8 +314,8 @@ int main(void)
 			if (ui_screen != UI_GAME) present_frame();
 			continue;
 		}
-		/* in a container screen Y quick moves, as on consoles; B closes it */
-		if ((input.pressed & IN_INVENTORY) && !(inventory_open && container_kind && (input.pressed & IN_QUICK))) {
+		/* the inventory button also closes a screen, but not from under someone typing */
+		if ((input.pressed & IN_INVENTORY) && !(inventory_open && container_typing())) {
 			if (inventory_open) close_inventory();
 			else {
 				/* on a tamed horse the button opens the horse's screen, as E does */
@@ -256,6 +335,7 @@ int main(void)
 		}
 		update_player(&input);
 		spawn_settle();
+		portal_update(simulation_ticks_per_frame);
 		boats_update(input.forward, input.strafe, simulation_ticks_per_frame);
 		if (input.pressed & IN_VIEW) view_cycle();
 		carts_update(input.forward, simulation_ticks_per_frame);
@@ -271,6 +351,7 @@ int main(void)
 		effects_update(simulation_ticks_per_frame);
 		chest_lid_update(simulation_ticks_per_frame / 20.0f);
 		tile_update(simulation_ticks_per_frame);
+		beacon_update(simulation_ticks_per_frame);
 		farm_update(simulation_ticks_per_frame);
 		blockticks_update(simulation_ticks_per_frame);
 		achievements_update(simulation_ticks_per_frame);
@@ -285,6 +366,7 @@ int main(void)
 			input.pressed &= ~IN_DESTROY;
 			input.held &= ~IN_DESTROY;
 		}
+		repeat_use(&input);
 		if (!inventory_open && ((input.pressed | input.held) & IN_DESTROY) && mobs_in_view()) {
 			/* A mob in front owns the dig button, so holding it never starts on the block behind. */
 			if (input.pressed & IN_DESTROY) {
@@ -310,16 +392,20 @@ int main(void)
 			interact_with_target(input.pressed & ~IN_DESTROY, input.held & ~IN_DESTROY, simulation_ticks_per_frame / 20.0f);
 		} else if (!inventory_open && (input.pressed & IN_PLACE) && relics_use_view()) {
 			hand_swing();
+			use_spent = 1;
 			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
-		} else if (!inventory_open && (input.pressed & IN_PLACE) && mobs_use_view()) {
+		} else if (!inventory_open && ((input.pressed & IN_PLACE) || ((input.pressed & IN_USE_AGAIN) && mobs_use_repeats())) && mobs_use_view()) {
 			hand_swing();
-			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
+			use_spent = 1;
+			interact_with_target(input.pressed & ~(IN_PLACE | IN_USE_AGAIN), input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else if (!inventory_open && (input.pressed & IN_PLACE) && boats_use_view()) {
 			hand_swing();
-			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
+			use_spent = 1;
+			interact_with_target(input.pressed & ~(IN_PLACE | IN_USE_AGAIN), input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else if (!inventory_open && (input.pressed & IN_PLACE) && carts_use_view()) {
 			hand_swing();
-			interact_with_target(input.pressed & ~IN_PLACE, input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
+			use_spent = 1;
+			interact_with_target(input.pressed & ~(IN_PLACE | IN_USE_AGAIN), input.held & ~IN_PLACE, simulation_ticks_per_frame / 20.0f);
 		} else {
 			interact_with_target(input.pressed, input.held, simulation_ticks_per_frame / 20.0f);
 		}
@@ -332,12 +418,23 @@ int main(void)
 		TIME_UPDATE(UPD_AMBIENCE, update_ambience(simulation_ticks_per_frame));
 		TIME_UPDATE(UPD_FLUID, process_fluid_queues(debug_cpu_busy > 100 ? FLUID_JOB_BUDGET_US / 3 : debug_cpu_busy > 85 ? FLUID_JOB_BUDGET_US * 2 / 3 : FLUID_JOB_BUDGET_US));
 		world_start = gettime();
-		if (debug_world_budget_us) process_world_jobs(debug_world_budget_us);
+		far_land_update();
+		if (debug_world_budget_us) {
+			/* distant land has a share of its own of what is kept for the chunks further out, so that neither waits for the other, and then what those leave */
+			const u32 room = world_far_budget_us;
+			u32 spent = room < WORLD_JOB_FAR_LEAST_US ? 0 : far_land_work(room / 4u > FAR_LAND_SHARE_US ? room / 4u : FAR_LAND_SHARE_US);
+			world_far_budget_us = room > spent ? room - spent : 0;
+			process_world_jobs(debug_world_budget_us > spent + WORLD_JOB_KEEPALIVE_US ? debug_world_budget_us - spent : WORLD_JOB_KEEPALIVE_US);
+			spent = (u32)ticks_to_microsecs(diff_ticks(world_start, gettime()));
+			if (room >= WORLD_JOB_FAR_LEAST_US && spent + FAR_LAND_SHARE_US < room) far_land_work(room - spent);
+			world_far_budget_us = room;
+		}
 		/*
 		 * Render is issued now, while the GPU may still be finishing the previous frame's copy. Only the display
 		 * step below waits for that copy, so CPU and GPU work overlap.
 		 */
 		render_start = gettime();
+		view_update(simulation_ticks_per_frame);
 		update_daylight();
 		draw_world_view();
 		debug_overlay_us = 0;
@@ -346,7 +443,7 @@ int main(void)
 			draw_debug_overlay();
 			debug_overlay_us = (u32)ticks_to_microsecs(diff_ticks(overlay_start, gettime()));
 		}
-		if (!inventory_open && !spectator_mode && view_mode == VIEW_FIRST) draw_first_person_hand();
+		draw_first_person_view(!inventory_open);
 		mark_gpu_pass(GPU_PASS_POST);
 		if (spectator_mode && inventory_open) close_inventory(); /* entering spectator mode closes an open menu */
 		begin_gui();

@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <ogc/lwp_watchdog.h>
+#include "portal.h"
 #include "spawn.h"
 #include "blocks.h"
 #include "chunks.h"
@@ -144,6 +145,12 @@ void spawn_at_world(const char *loading_text)
 void respawn_player(void)
 {
 	static const char *const text = "Downloading terrain";
+	/* WorldProvider.canRespawnHere: nowhere but in the Overworld */
+	if (!portal_wake_in_overworld()) {
+		show_status("The Overworld could not be read: you wake where you fell");
+		player_reset_motion();
+		return;
+	}
 	if (bed_set) {
 		int x, z;
 		load_around(bed_x + 0.5f, bed_z + 0.5f, text);

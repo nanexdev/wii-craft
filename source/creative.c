@@ -1,110 +1,133 @@
 #include "creative.h"
 #include "blocks.h"
+#include "brewing.h"
+#include "enchant.h"
 #include "items.h"
+#include "names.h"
 #include "state.h"
+#include <ctype.h>
 
-CreativeMenu creative_menu;
+typedef struct { u16 item; u8 what; } CreativeEntry;
+#include "creative_list.h"
 
-static u16 block_listing[BLOCK_COUNT + BLOCK2_COUNT];
-static u16 item_listing[ITEM_COUNT - ITEM_FIRST];
-static int listing_count[CREATIVE_TAB_COUNT];
-static int listings_ready;
+#define TAB(n) { creative_tab_##n, sizeof creative_tab_##n / sizeof creative_tab_##n[0] }
+static const struct { const CreativeEntry *list; int count; } tabs[CREATIVE_TAB_COUNT] = {
+	TAB(0), TAB(1), TAB(2), TAB(3), TAB(4), TAB(5), TAB(6), TAB(7), TAB(8), TAB(9), TAB(10), { NULL, 0 }
+};
 
-/* Placeable blocks in id order, then every non-block item in id order. */
-static void build_listings(void)
+int creative_tab, creative_scroll;
+ItemStack creative_page[CREATIVE_PAGE];
+char creative_search[CREATIVE_SEARCH_CHARS + 1];
+static u16 found[CREATIVE_LONGEST]; /* places in the search tab's list */
+static int found_count;
+
+static void entry_stack(const CreativeEntry *e, ItemStack *out)
 {
-	int id;
+	memset(out, 0, sizeof *out);
+	out->item = e->item;
+	out->count = 1;
+	if (e->item == ITEM_ENCHANTED_BOOK) ench_add(out, e->what & 31, e->what >> 5);
+	else out->wear = e->what;
+}
 
-	if (listings_ready) return;
-	for (id = 1; id < BLOCK_COUNT; ++id) {
-		if (block_def(id)->flags & BF_PLACEABLE) {
-			block_listing[listing_count[0]] = (u16)id;
-			++listing_count[0];
+static int shown_count(void)
+{
+	return creative_tab == CT_SEARCH ? found_count : tabs[creative_tab].count;
+}
+
+static void fill_page(void)
+{
+	int i;
+	for (i = 0; i < CREATIVE_PAGE; ++i) {
+		const int at = creative_scroll * CREATIVE_COLUMNS + i;
+		if (at >= shown_count()) memset(&creative_page[i], 0, sizeof creative_page[i]);
+		else entry_stack(&tabs[creative_tab].list[creative_tab == CT_SEARCH ? found[at] : at], &creative_page[i]);
+	}
+}
+
+int creative_scroll_max(void)
+{
+	const int rows = (shown_count() + CREATIVE_COLUMNS - 1) / CREATIVE_COLUMNS - CREATIVE_ROWS;
+	return rows > 0 ? rows : 0;
+}
+
+void creative_scroll_to(int row)
+{
+	const int last = creative_scroll_max();
+	creative_scroll = row < 0 ? 0 : row > last ? last : row;
+	fill_page();
+}
+
+static int contains(const char *text, const char *wanted)
+{
+	const size_t n = strlen(wanted);
+	for (; ; ++text) {
+		size_t i;
+		for (i = 0; i < n && text[i] && tolower((u8)text[i]) == tolower((u8)wanted[i]); ++i) {}
+		if (i == n) return 1;
+		if (!*text) return 0;
+	}
+}
+
+/* GuiContainerCreative.updateCreativeSearch: the name and the enchantments are looked through, letters of either size alike. */
+void creative_filter(void)
+{
+	int i;
+	found_count = 0;
+	for (i = 0; i < tabs[CT_SEARCH].count; ++i) {
+		int fits = !creative_search[0];
+		if (!fits) {
+			char text[64];
+			ItemStack stack;
+			entry_stack(&tabs[CT_SEARCH].list[i], &stack);
+			stack_display_name(&stack, text, sizeof text);
+			fits = contains(text, creative_search);
+			if (!fits && stack.ench[0]) {
+				ench_name(&stack, 0, text, sizeof text);
+				fits = contains(text, creative_search);
+			}
 		}
+		if (fits) found[found_count++] = (u16)i;
 	}
-	for (id = BLOCK2_FIRST; id < BLOCK2_END; ++id) {
-		if (block_def(id)->flags & BF_PLACEABLE) {
-			block_listing[listing_count[0]] = (u16)id;
-			++listing_count[0];
-		}
-	}
-	for (id = ITEM_FIRST; id < ITEM_COUNT; ++id) {
-		if ((id >= ITEM_BOW_PULLING_0 && id <= ITEM_BOW_PULLING_2) || (id >= ITEM_FISHING_ROD_CAST && id <= ITEM_CLOCK_15)) continue;
-		item_listing[listing_count[1]] = (u16)id;
-		++listing_count[1];
-	}
-	listings_ready = 1;
+	creative_scroll_to(0);
 }
 
-int creative_count(int tab)
+void creative_select(int tab)
 {
-	build_listings();
-	return listing_count[tab];
+	creative_tab = tab;
+	creative_search[0] = 0;
+	if (tab == CT_SEARCH) creative_filter();
+	else creative_scroll_to(0);
 }
 
-int creative_entry(int tab, int index)
+const char *creative_tab_name(int tab)
 {
-	build_listings();
-	return tab == 0 ? block_listing[index] : item_listing[index];
+	static const char *const names[CREATIVE_TAB_COUNT] = {
+		"Building Blocks", "Decoration Blocks", "Redstone", "Transportation", "Miscellaneous", "Search Items", "Foodstuffs", "Tools", "Combat", "Brewing", "Materials", "Survival Inventory"
+	};
+	return names[tab];
 }
 
+/* CreativeTabs.getTabIconItem */
 int creative_tab_icon(int tab)
 {
-	return tab == 0 ? BLOCK_GRASS : ITEM_FIRST;
+	static const u16 icons[CREATIVE_TAB_COUNT] = {
+		BLOCK_BRICKS, BLOCK_PEONY, ITEM_REDSTONE, BLOCK_POWERED_RAIL, ITEM_LAVA_BUCKET, ITEM_COMPASS, ITEM_APPLE, ITEM_IRON_AXE, ITEM_GOLD_SWORD, ITEM_POTION, ITEM_STICK, BLOCK_CHEST
+	};
+	return icons[tab];
 }
 
-void creative_open_menu(void)
+int creative_tab_of(const ItemStack *stack)
 {
-	creative_menu.cursor = 0;
-	creative_menu.scroll = 0;
-	creative_menu.on_hotbar = 0;
-}
-
-static void follow_cursor(void)
-{
-	int row = creative_menu.cursor / CREATIVE_COLUMNS;
-
-	if (row < creative_menu.scroll) creative_menu.scroll = row;
-	if (row >= creative_menu.scroll + CREATIVE_ROWS) creative_menu.scroll = row - CREATIVE_ROWS + 1;
-}
-
-void creative_handle_input(const InputState *in)
-{
-	int count;
-
-	if (in->pressed & IN_BACK) {
-		close_inventory();
-		return;
-	}
-	/* the shoulder buttons step through the tabs; the next button does too, for the Wii Remote */
-	if (in->pressed & (IN_CYCLE | IN_TAB_NEXT | IN_TAB_PREV)) {
-		creative_menu.tab = (creative_menu.tab + ((in->pressed & IN_TAB_PREV) ? CREATIVE_TAB_COUNT - 1 : 1)) % CREATIVE_TAB_COUNT;
-		creative_open_menu();
-		return;
-	}
-	if (creative_menu.on_hotbar) {
-		if (in->pressed & IN_LEFT) hotbar_selection = (hotbar_selection + HOTBAR_SLOTS - 1) % HOTBAR_SLOTS;
-		if (in->pressed & IN_RIGHT) hotbar_selection = (hotbar_selection + 1) % HOTBAR_SLOTS;
-		if (in->pressed & IN_UP) creative_menu.on_hotbar = 0;
-		return;
-	}
-
-	count = creative_count(creative_menu.tab);
-	if ((in->pressed & IN_LEFT) && creative_menu.cursor > 0) --creative_menu.cursor;
-	if ((in->pressed & IN_RIGHT) && creative_menu.cursor + 1 < count) ++creative_menu.cursor;
-	if ((in->pressed & IN_UP) && creative_menu.cursor >= CREATIVE_COLUMNS) creative_menu.cursor -= CREATIVE_COLUMNS;
-	if (in->pressed & IN_DOWN) {
-		if (creative_menu.cursor + CREATIVE_COLUMNS < count) creative_menu.cursor += CREATIVE_COLUMNS;
-		else creative_menu.on_hotbar = 1;
-	}
-	follow_cursor();
-
-	if (in->pressed & IN_SELECT) {
-		int item = creative_entry(creative_menu.tab, creative_menu.cursor);
-
-		inventory[hotbar_selection].item = (u16)item;
-		memset(&inventory[hotbar_selection].wear, 0, sizeof inventory[hotbar_selection] - offsetof(ItemStack, wear));
-		inventory[hotbar_selection].count = (u8)item_stack_max(item);
-		selected_block = hand_block();
-	}
+	int tab, i;
+	for (tab = 0; tab < CREATIVE_TAB_COUNT; ++tab)
+		if (tab != CT_SEARCH)
+			for (i = 0; i < tabs[tab].count; ++i) {
+				ItemStack listed;
+				if (tabs[tab].list[i].item != stack->item) continue;
+				if (stack->item != ITEM_ENCHANTED_BOOK) return tab;
+				entry_stack(&tabs[tab].list[i], &listed);
+				if (listed.ench[0] == stack->ench[0]) return tab;
+			}
+	return -1;
 }

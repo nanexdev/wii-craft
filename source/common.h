@@ -27,17 +27,33 @@
 #define UNDERGROUND_TOP 72 /* cave, ore and blob ranges, unchanged from the 72-block world */
 
 #define SEA_LEVEL 48
-#define VANILLA_Y_OFFSET 15 /* vanilla heights are this much above the port's */
+#define VANILLA_Y_OFFSET 15 /* vanilla heights are this much above the port's; the Nether has vanilla's own */
+
+/* world_dimension. Kept in saves and in maps. */
+#define DIM_OVERWORLD 0
+#define DIM_NETHER 1
+#define DIM_END 2
+#define DIM_COUNT 3
+#define NETHER_SEA 32 /* lava fills what is open below this */
 
 #define HEIGHT_RING 3 /* heights kept past each chunk edge, enough for beach reach */
 
 #define RING_SIDE (CHUNK_SIZE + 2 * HEIGHT_RING)
 
-#define CHUNK_RADIUS 5
+#define CHUNK_RADIUS 5 /* chunks in play: what ticks, spawns and flows does so inside this circle */
 
-#define CHUNK_SLOT_COUNT 81 /* chunks inside a circle of CHUNK_RADIUS */
+#define VIEW_RADIUS_MAX 7 /* chunks past CHUNK_RADIUS are the same chunks, made and drawn but left out of the simulation, see chunks.c */
 
-#define CHUNK_GRID_SIDE (2 * CHUNK_RADIUS + 1) /* square of chunk coordinates around the loaded centre */
+/* Distant land, see farland.h: how many chunks away it can end, at most and in the End, whose fog the game never lets go further than that. */
+#define FAR_VIEW_MAX 24
+#define END_FAR_VIEW 12
+#define FAR_VIEW_CHOICES 5
+
+#define CHUNK_PLAY_COUNT 81 /* chunks inside a circle of CHUNK_RADIUS */
+
+#define CHUNK_SLOT_COUNT 149 /* chunks inside a circle of VIEW_RADIUS_MAX */
+
+#define CHUNK_GRID_SIDE (2 * VIEW_RADIUS_MAX + 1) /* square of chunk coordinates around the loaded centre */
 
 #define PROJECTION_FOV 65.0f /* base vertical field of view in degrees */
 
@@ -62,11 +78,17 @@
 
 #define PROJECTION_NEAR 0.1f
 
-#define PROJECTION_FAR 96.0f
+#define PROJECTION_FAR 420.0f /* past the last of the distant land */
 
-#define FOG_END ((float)((CHUNK_RADIUS - 1) * CHUNK_SIZE)) /* nearest unloaded block on the load circle */
+#define VIEW_CLEAR(radius) ((float)(((radius) - 1) * CHUNK_SIZE)) /* nearest unloaded block on a load circle of that radius */
+#define FOG_END view_fog_end /* at least VIEW_CLEAR(CHUNK_RADIUS), see view_update */
 
-#define FOG_START (FOG_END - (float)CHUNK_SIZE / 2.0f)
+#define NETHER_FOG_START 6.4f /* and the End's. EntityRenderer.setupFog: from a twentieth of the view of a hundred and twenty-eight blocks to half of it */
+#define NETHER_FOG_END FOG_END
+#define END_FOG_START 24.0f /* the game starts at a twentieth of the view and is done at half of it, 96 blocks at its usual 12 chunks. Ours ends sooner, so it starts later: at 40 blocks as much is left as there */
+#define NETHER_FOG_COLOR ((GXColor){ 51, 8, 8, 255 })
+#define END_FOG_COLOR ((GXColor){ 24, 19, 24, 255 }) /* WorldProviderEnd.getFogColor: 0xA080A0 at 0.15 */
+#define FOG_START fog_start() /* see state.h */
 
 #define SKY_COLOR ((GXColor){ 135, 190, 235, 255 })
 
@@ -84,9 +106,11 @@
 
 #define CLOUD_TILE (128.0f * CLOUD_TEXEL) /* blocks per texture repeat */
 
-#define CLOUD_CELL 8.0f /* blocks per cloud quad */
+#define CLOUD_CELL 8.0f /* blocks per cloud quad. This and the two below are for the shortest view, and grow with it */
 
-#define CLOUD_REACH 72.0f /* grid half-size, kept inside the far plane */
+#define CLOUD_REACH 72.0f /* grid half-size */
+
+#define CLOUD_STRETCH_MAX 3.0f
 
 #define CLOUD_FADE_START 56.0f
 
@@ -170,6 +194,10 @@
 
 #define WORLD_JOB_BUDGET_US 3000 /* minimum world-job time per frame */
 #define WORLD_JOB_BUDGET_MAX_US 6000
+#define WORLD_JOB_FAR_MAX_US 5000 /* most a frame gives to chunks that are only drawn */
+#define WORLD_JOB_FAR_SPARE_US 2000 /* kept free besides, for what the player may do next */
+#define FAR_LAND_SHARE_US 500 /* least of it that distant land has */
+#define WORLD_JOB_FAR_LEAST_US 1000 /* with less than this it leaves them alone */
 #define WORLD_JOB_URGENT_MAX_US 12000 /* ceiling while a chunk near the player has no mesh; the frame room caps it below this */
 #define URGENT_LOAD_DISTANCE_SQ 16 /* squared distance in chunks that counts as near */
 #define SPAWN_LOAD_DISTANCE_SQ 4 /* chunks this near are loaded before the player appears */
@@ -193,7 +221,12 @@
 
 #define DAYLIGHT_NIGHT 0.10f /* sky light multiplier at midnight */
 
+#define NETHER_MIN_BRIGHTNESS 0.10f
 #define LIGHT_MIN_BRIGHTNESS 0.05f /* brightness of light level 0, so unlit caves are dim rather than black */
+
+#define LOOK_SPEED_MIN 20
+#define LOOK_SPEED_MAX 250
+#define LOOK_SPEED_STEP 10
 
 #define BRIGHTNESS_LEVELS 11
 
@@ -212,7 +245,7 @@
 #define ITEM_ROWS 32
 /* Each cell of the block atlas holds its tile TILE_REPEAT by TILE_REPEAT times, which keeps a neighbouring tile off its edges. */
 #define TILE_REPEAT 2
-#define TINT_REPEAT 4 /* the tint atlas, see tools/prepare_tint_textures.py */
+#define TINT_REPEAT 2 /* the tint atlas, see tools/prepare_tint_textures.py */
 
 #define DIRT_TILE 0
 
@@ -438,8 +471,16 @@
 #define ENDFRAME_SIDE_TILE 403
 #define ENDFRAME_EYE_TILE 404
 #define END_PORTAL_TILE 405
+#define BEACON_TILE 406 /* the core inside a beacon */
+#define PUMPKIN_FACE_TILE 407
+#define PUMPKIN_STEM_BENT_TILE 408 /* a grown stem leaning to its fruit */
+#define MELON_STEM_BENT_TILE 409
+#define QUARTZ_CHISELED_TILE 410
+#define QUARTZ_CHISELED_TOP_TILE 411
+#define QUARTZ_LINES_TILE 412
+#define QUARTZ_LINES_TOP_TILE 413
 #define FIRE_TILE 159 /* the first frame of the fire, for the inventory icon; the block itself draws from fire_strip.tpl */
-#define FIRE_MAX 192 /* fire blocks drawn at once */
+#define FIRE_MAX 1024 /* fire blocks known at once: the Nether has some ten to a chunk */
 
 /* 1.7.10 solid blocks, in the order of TILE_SOURCES after LADDER_TILE */
 #define SPONGE_TILE 59
@@ -537,7 +578,14 @@
 #define ANVIL_BASE_TILE 149
 #define ANVIL_TOP_TILE 150
 #define ANVIL_DAMAGED_TILE 233 /* and 234, the two damaged tops */
-#define POTION_OVERLAY_ICON 255 /* last tile of the item atlas: the liquid of a potion, to be tinted */
+/* The last tiles of the item atlas, under and over some icons: the liquid of a potion and the burst of a firework star, to be tinted, and the four leather overlays. */
+#define POTION_OVERLAY_ICON (ITEM_COLUMNS * ITEM_ROWS - 1)
+#define CHARGE_OVERLAY_ICON (ITEM_COLUMNS * ITEM_ROWS - 2)
+#define LEATHER_OVERLAY_ICON (ITEM_COLUMNS * ITEM_ROWS - 6)
+/* blocks whose item has a picture of its own */
+#define REEDS_ICON (ITEM_COLUMNS * ITEM_ROWS - 9)
+#define HOPPER_ICON (ITEM_COLUMNS * ITEM_ROWS - 8)
+#define BREWING_STAND_ICON (ITEM_COLUMNS * ITEM_ROWS - 7)
 #define STONE_SLAB_TOP_TILE 151
 #define STONE_SLAB_SIDE_TILE 152
 #define DOOR_WOOD_LOWER_TILE 153
@@ -548,8 +596,10 @@
 #define MUSHROOM_BLOCK_STEM_TILE 158
 
 /* Grass tint atlas order must match tools/prepare_tint_textures.py */
-#define TINT_TILE_COUNT 15 /* grass, grass overlay, tall grass, fern, four leaf tiles, vine, lily pad, glass, side by side */
+#define TINT_TILE_COUNT 32 /* grass, grass overlay, tall grass, fern, four leaf tiles, vine, lily pad, glass, double plants, mob spawner, sugar cane, side by side: 1024 texels, the widest GX takes */
 #define GLASS_TINT_TILE 10
+#define SPAWNER_TINT_TILE 15
+#define SUGAR_CANE_TINT_TILE 16
 #define DOUBLE_GRASS_TINT_TILE 11 /* bottom, then top */
 #define DOUBLE_FERN_TINT_TILE 13
 
@@ -571,7 +621,7 @@
 
 #define VINE_TINT_TILE 8 /* grayscale, multiplied by the foliage tint */
 
-#define LILY_PAD_TINT_TILE 9 /* grayscale, multiplied by the grass tint */
+#define LILY_PAD_TINT_TILE 9 /* in its fixed green, under a white tint */
 
 /* Biome tint is averaged over a (2 * TINT_RADIUS + 1) square of columns, so biome edges blend over 7 blocks. */
 #define TINT_RADIUS 3
@@ -601,6 +651,8 @@ enum { TINT_GRASS, TINT_FOLIAGE, TINT_WATER, TINT_PLAIN };
 
 #define WATER_FLOW_MS 250 /* 5 game ticks per flow step */
 
+#define NETHER_LAVA_FLOW_MS 500 /* 10 ticks in the Nether, where it also goes twice as far */
+#define NETHER_LAVA_DROP 1
 #define LAVA_FLOW_MS 1500 /* 30 game ticks per flow step, overworld */
 
 #define WATER_DROP 1 /* level lost per flow step */
@@ -672,7 +724,7 @@ typedef enum {
 #define BF_FLOATING (1u << 10) /* wall sprite that needs no support */
 #define BF_TOOL (1u << 11) /* needs a tool to drop anything */
 #define BF_NO_DROP (1u << 12) /* breaking it drops nothing */
-#define BF_PLACEABLE (1u << 13) /* can be picked in the hotbar */
+#define BF_PLACEABLE (1u << 13) /* listed in the creative menu, as in 1.7.10 */
 #define BF_FLAT (1u << 14) /* flat plate on the floor of its cell, drawn by emit_flat_plate. Lily pads use it. */
 #define BF_PARTIAL (1u << 15) /* partial box of the given height, drawn by emit_slice_faces. Snow layers use it. Supports the feet but does not block walking. */
 #define BF_COLLIDE (1u << 16) /* model boxes block the player. Solid cubes always block. */
@@ -684,15 +736,16 @@ typedef enum {
 #define BF_WALLBLOCK (1u << 25) /* cobblestone wall */
 #define BF_DATA (1u << 22) /* the cell keeps a data byte (facing, age, moisture) in the block data table, cleared when the block goes */
 #define BF_CLEAR (1u << 23) /* full cube that light passes through, hiding only the faces between two of its kind: glass */
+#define BF_AXIS (1u << 26) /* a log or bale: the data says which way it lies, 0 upright, 1 along x, 2 along z */
 #define BF_DOOR (1u << 20) /* door half: 16 variants follow the item, see block_list.h. Lower half needs solid ground and opens on place. */
 
-/* One box of a block model, in 1/16 block units. tile is (top, side, bottom). flip is a bitmask of faces whose s texels are mirrored. Texels follow the box, see model_face_texels. */
+/* One box of a block model, in 1/16 block units. tile is (top, side, bottom). flip is a bitmask of faces whose s texels are mirrored. Texels follow the box, see model_face_texels; bit 6 puts the whole tile on a face and bit 7 a torch's stick. */
 typedef struct {
 	u8 min[3];
 	u8 max[3];
 	u16 tile[3];
 	u8 flip;
-	u8 rot; /* 1: the top face samples its texture turned a quarter, as the anvil's X-aligned form does */
+	u8 rot; /* the top face samples its texture turned: 1 a quarter, as the anvil's X-aligned form does, 2 a half, 3 the other quarter */
 	u8 front_mask; /* faces (bit per face) that use front_tile instead of the side tile: furnace and chest fronts */
 	u16 front_tile;
 	u8 chest; /* CHEST_PART_*: the faces take the chest's own tiles, see chest_face_tile. 0 for every other box */
@@ -726,7 +779,7 @@ typedef struct {
 	f32 height; /* top of a partial block in block units (snow layer, lily pad, model), 0 for none. Solids are always 1. */
 } BlockDef;
 
-/* Overworld biome ids of Minecraft 1.7.10, generated from biome_list.h in table order. The Nether and End are not included. */
+/* Overworld biome ids of Minecraft 1.7.10, generated from biome_list.h in table order. The End is not included. The Nether's one biome comes last. */
 typedef enum {
 #define BIOME_ENTRY(id, def) BIOME_##id,
 #include "biome_list.h"
@@ -775,6 +828,7 @@ typedef struct {
 #define SLICE_MESH_PACKED 1
 
 typedef struct {
+	int slot; /* its place in chunk_slots */
 	int chunk_x;
 	int chunk_z;
 	int valid;
@@ -784,11 +838,19 @@ typedef struct {
 	int carve_ready;
 	int carve_cursor;
 	int carve_worm;
-	int carve_depth; /* worms waiting in carve_stack, the top one runs next */
+	int fortress_due; /* the Nether: caves are done and fortresses are being written */
+	u8 carve_begun, carve_lost; /* carve_wet is made; the running worm has gone too far off to come back, see path_carve */
+	int carve_leg; /* of the running worm */
+	u16 node_solid[4][4], node_open[4][4]; /* bit per 8 heights of each 4 by 4 columns that the noise filled with stone, or left without any: see fill_terrain */
+	u32 carve_wet[CHUNK_HEIGHT / 32]; /* a bit for each height with water in it (lava in the Nether), which is where a cave may have to stop */
+	int carve_depth; /* worms waiting in carve_stack, the top one runs next: only without the store of paths */
 	CarveWorm carve_stack[CARVE_STACK_MAX];
 	f32 carve_width[CARVE_WIDTH_COUNT]; /* ravine width table of the running ravine */
 	int decorate_cursor;
+	u8 rock_top; /* see highest_stone */
+	u16 structure_origin, structure_piece; /* where the running structure step goes on, see structures.c */
 	int data_ready;
+	u8 herd_checked; /* the animals this land comes with have been seen to, see mobs.c */
 	u32 tree_gate_serial;
 	int tree_gate_open;
 	int tree_gate_level; /* 2 * widest ring of chunks around this one that is generated, plus 1 when the whole loadable 7x7 is */
@@ -802,12 +864,15 @@ typedef struct {
 	u64 seam_dirty_since;
 	/* Cave search data, see caves.c. cave_conn[band][face] is the set of faces air in that band, entered through face, reaches. */
 	u8 cave_conn[CAVE_BANDS][6];
+	u32 cave_through[6][2]; /* the same by the face entered through: a byte for each face it can be left by, of which each bit is a band */
 	u8 cave_ready; /* 0 until the first search, and after unload */
 	u8 cave_dirty; /* blocks changed since the last search */
 	u8 cave_band; /* next band the running search floods; 0 when none is running */
 	u8 wall_min[4]; /* lowest wall_top of each wall, kept when a search ends */
 	u8 wall_top[4][CHUNK_SIZE]; /* solid run from y = 0 per outer wall column (+x, -x, +z, -z), see caves.c */
 	u8 sheet_top; /* top of the highest layer solid across the whole chunk, 0 if none, see caves.c */
+	u8 wall_low[4], wall_high[4]; /* of each outer wall, the highest heights over which it is solid from end to end: wall_low <= y < wall_high */
+	u8 wall_from[4]; /* where the solid run the search is in began, or WALL_BROKEN */
 	SliceMesh slice_mesh[MESH_LIST_COUNT][CHUNK_SIZE]; /* indexed by mesh_list(layer, group) */
 	void *cube_arena[MESH_LIST_COUNT]; /* all slices of a list, band by band, then an ArenaTable, see mesh.c */
 	u32 cube_arena_size[MESH_LIST_COUNT]; /* bytes of display list, without the table */
@@ -823,15 +888,30 @@ typedef struct {
 	u8 sky_open[CHUNK_SIZE][CHUNK_SIZE];
 	/* Biome per column, read by neighbours when they blend grass, foliage and water tint. */
 	u8 biome[CHUNK_SIZE][CHUNK_SIZE];
-	/* Pre-carve surface per column and ring heights, kept from the terrain stage for the decorate stage. */
-	int tops[CHUNK_SIZE][CHUNK_SIZE];
-	/* Block at each column's top, snapshotted when carving ends. Tree root ground reads it so shape never depends on decorated neighbours. */
-	BlockId root_block[CHUNK_SIZE][CHUNK_SIZE];
-	/* Terrain scratch kept between cursor steps: chunk random seed, legacy biome ids and surface noise per column. */
-	u64 rng_seed;
-	u8 legacy_biome[CHUNK_SIZE * CHUNK_SIZE];
-	f64 surface_noise[CHUNK_SIZE * CHUNK_SIZE];
-	int heights[RING_SIDE][RING_SIDE];
+	/* What the terrain stage leaves for the later ones. A chunk of either dimension has only its own half. */
+	union {
+		struct {
+			/* Pre-carve surface per column and ring heights, kept from the terrain stage for the decorate stage. */
+			int tops[CHUNK_SIZE][CHUNK_SIZE];
+			/* Block at each column's top, snapshotted when carving ends. Tree root ground reads it so shape never depends on decorated neighbours. */
+			BlockId root_block[CHUNK_SIZE][CHUNK_SIZE];
+			/* Terrain scratch kept between cursor steps: chunk random seed, legacy biome ids and surface noise per column. */
+			u64 rng_seed;
+			u8 legacy_biome[CHUNK_SIZE * CHUNK_SIZE];
+			f64 surface_noise[CHUNK_SIZE * CHUNK_SIZE];
+			int heights[RING_SIDE][RING_SIDE];
+		};
+		/* The Nether before its decorations, a bit per z: air, and netherrack. What is neither is lava below NETHER_SEA and some other solid above. See nether.c. */
+		struct {
+			u16 bare_open[CHUNK_SIZE][CHUNK_HEIGHT];
+			u16 bare_rock[CHUNK_SIZE][CHUNK_HEIGHT];
+		};
+		/* The same place while its terrain is made: soul sand, gravel and depth noise per column, and the stream of its surface. */
+		struct {
+			f64 nether_noise[3][CHUNK_SIZE * CHUNK_SIZE];
+			u64 nether_seed;
+		};
+	};
 } WorldChunk;
 
 typedef struct {
@@ -841,10 +921,11 @@ typedef struct {
 	BlockId block; /* worlds before version 14 had a single byte here, right after y */
 } BlockEdit;
 
+/* Positions are whole numbers a float can still tell apart, so 25 bits hold x and z. */
 typedef struct {
-	s32 x;
+	s32 x : 25;
+	u32 y : 7;
 	s32 z;
-	u8 y;
 	u64 due;
 } FluidUpdate;
 
@@ -857,11 +938,11 @@ typedef struct {
 typedef enum { LIGHT_SKY, LIGHT_BLOCK, LIGHT_CHANNEL_COUNT } LightChannel;
 
 typedef struct {
-	s32 x;
-	s32 z;
-	u8 y;
-	u8 level;
-	u8 channel;
+	s32 x : 25;
+	u32 y : 7;
+	s32 z : 25;
+	u32 level : 4;
+	u32 channel : 1;
 } LightNode;
 
 typedef struct {
@@ -890,7 +971,6 @@ typedef struct {
 	f32 temperature; /* 1.7.10 BiomeGenBase temperature */
 	u32 tint[TINT_KIND_COUNT]; /* TINT_GRASS, TINT_FOLIAGE, TINT_WATER as 0xRRGGBB */
 	u8 water; /* holds water below sea level */
-	u8 sand_top; /* top and filler are sand */
 	u8 snow_above; /* top becomes snow this far above sea level, 0 for never */
 	u8 top, filler, under, filler_depth, under_depth;
 	u8 tree_kind[TREE_MIX_MAX]; /* generator per mix slot */
@@ -901,7 +981,9 @@ typedef struct {
 	u8 ice_spikes; /* 1: 1.7.10 BiomeGenSnow spiky decorate, 3 ice spikes and 2 ice paths per source chunk */
 	u8 mesa_clay; /* 1: 1.7.10 BiomeGenMesa genTerrainBlocks, banded stained clay and terracotta in place of the filler */
 	u8 stone_patch; /* 1: stone replaces the surface and filler inside noise patches */
-	u8 tall_grass, fern, flower, dead_bush, mushroom, cactus, melon, pumpkin, lily_pad;
+	u8 tall_grass, flower, dead_bush, cactus, lily_pad; /* 1.7.10 grassPerChunk, flowersPerChunk, deadBushPerChunk, cactiPerChunk and waterlilyPerChunk: patches a chunk */
+	u8 fern; /* of 20 patches of grass, how many are fern */
+	u8 melon; /* a try for melons in every chunk */
 	u8 reeds; /* 1.7.10 reed calls per chunk on top of the fixed 10 */
 	u8 mushroom_patches; /* 1.7.10 mushroomsPerChunk: patch rolls per chunk */
 	u8 big_mushrooms; /* 1.7.10 bigMushroomsPerChunk: uniform random big mushroom placements per chunk */
@@ -939,7 +1021,8 @@ enum {
 	IN_SELECT = 1u << 4, IN_BACK = 1u << 5, IN_JUMP = 1u << 6, IN_DESTROY = 1u << 7,
 	IN_PLACE = 1u << 8, IN_CYCLE = 1u << 9, IN_CLIMB_DOWN = 1u << 10, IN_DEBUG = 1u << 11,
 	IN_SAVE = 1u << 12, IN_PAUSE = 1u << 13, IN_INVENTORY = 1u << 14,
-	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18, IN_CYCLE_BACK = 1u << 19, IN_VIEW = 1u << 20
+	IN_QUICK = 1u << 15, IN_DROP = 1u << 16, IN_TAB_PREV = 1u << 17, IN_TAB_NEXT = 1u << 18, IN_CYCLE_BACK = 1u << 19, IN_VIEW = 1u << 20,
+	IN_USE_AGAIN = 1u << 21 /* the place button is still down and it is time to use the item once more; only the uses that go on by themselves look at it */
 };
 
 /* Survival rules: items, hearts, hunger, mining time and dropped items. Creative and adventure skip them. */
@@ -1003,9 +1086,7 @@ enum {
 
 #define PARTICLE_BREAK_COUNT 64 /* chips per broken block: vanilla 4x4x4 grid */
 
-#define PARTICLE_LAND_MIN_FALL 2.0f /* blocks; shorter falls leave no dust */
-
-#define PARTICLE_LAND_MAX 24 /* chips per landing */
+#define PARTICLE_LAND_MAX 150 /* chips per landing, where the game goes to 375 */
 
 #define PARTICLE_GRAVITY 0.04f /* blocks per tick, per tick */
 
@@ -1028,7 +1109,7 @@ typedef struct {
 	u8 wear; /* tool and armour wear, 0 for new: up to 255 uses it counts exactly, longer lived items count one step per max/255 uses at random. */
 	u8 ench[ENCH_SLOTS]; /* enchantments, see enchant.c; 0 for an empty place */
 	u8 repair; /* levels that earlier anvil work adds to the next price, vanilla's RepairCost */
-	u8 name, spare; /* the number of a name given on an anvil (names.h), 0 for none */
+	u8 name, tag; /* the numbers of a name given on an anvil and of other data (a dye colour, a firework), both in the table of names.h; 0 for none */
 } ItemStack;
 
 /* A stack as version 12 saved it. */
@@ -1102,13 +1183,14 @@ typedef struct {
 typedef struct {
 	f32 x, y, z; /* y is the underside */
 	f32 vx, vy, vz; /* blocks per tick */
+	u8 wet; /* has gone into the water */
 	f32 age, spin; /* age in seconds */
 	u32 count; /* items in the stack: stacks merge without limit */
 	u32 xp; /* value of an experience orb: orbs merge without limit */
 	u16 item;
 	u8 kind, active, ground;
 	u8 wear; /* of a dropped tool or armour piece */
-	u8 ench[ENCH_SLOTS], repair, name; /* and its enchantments and name */
+	u8 ench[ENCH_SLOTS], repair, name, tag; /* and its enchantments, name and data */
 } Entity;
 
 /* Player state, written as the SECTION_PLAYER section. */
@@ -1128,7 +1210,7 @@ typedef struct {
 } SectionHeader;
 
 /* Section ids. A chest or other block entity adds its own id here with its own payload. */
-enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16, SECTION_PETS = 17, SECTION_LEASHED_PETS = 18, SECTION_PACKS = 19, SECTION_CARTS = 20, SECTION_HANGINGS = 21, SECTION_MAPS = 22, SECTION_TRADERS = 23, SECTION_STATS = 24, SECTION_BOOKS = 25, SECTION_GEARED_MOBS = 26, SECTION_VILLAGES = 27 };
+enum { SECTION_PLAYER = 1, SECTION_BDATA = 2, SECTION_TILES = 3, SECTION_ARMOR = 4, SECTION_BED = 5, SECTION_BOATS = 6, SECTION_PIGS = 7, SECTION_SIGNS = 8, SECTION_MOBS = 9, SECTION_WEATHER = 10, SECTION_NAMES = 11, SECTION_WORLD_NAME = 12, SECTION_EFFECTS = 13, SECTION_LEAF_DECAY = 14, SECTION_ACHIEVEMENTS = 15, SECTION_ABSORPTION = 16, SECTION_PETS = 17, SECTION_LEASHED_PETS = 18, SECTION_PACKS = 19, SECTION_CARTS = 20, SECTION_HANGINGS = 21, SECTION_MAPS = 22, SECTION_TRADERS = 23, SECTION_STATS = 24, SECTION_BOOKS = 25, SECTION_GEARED_MOBS = 26, SECTION_VILLAGES = 27, SECTION_PLACE = 28 };
 
 /* Button edges and held bits, plus movement and look rates in -1..1. */
 typedef struct {
@@ -1227,7 +1309,7 @@ typedef struct {
 } SavedWorld;
 
 /* Screens. The world only updates and renders while ui_screen is UI_GAME. */
-enum { UI_GAME, UI_TITLE, UI_SELECT_WORLD, UI_CREATE_WORLD, UI_PAUSE, UI_CONTROLS, UI_OPTIONS, UI_SOUND_OPTIONS, UI_DEATH, UI_DEATH_QUIT, UI_ACHIEVEMENTS, UI_STATS };
+enum { UI_GAME, UI_TITLE, UI_SELECT_WORLD, UI_CREATE_WORLD, UI_PAUSE, UI_CONTROLS, UI_OPTIONS, UI_SOUND_OPTIONS, UI_DEATH, UI_DEATH_QUIT, UI_ACHIEVEMENTS, UI_STATS, UI_CAMERA_OPTIONS };
 
 /* Settings toggles on the options screen. Each one's work is skipped while it is off. */
 enum {
@@ -1242,7 +1324,8 @@ enum {
 	ACT_NAME_FIELD, ACT_SEED_FIELD, ACT_MORE_OPTIONS, ACT_GAME_MODE, ACT_DIFFICULTY, ACT_CREATE_NOW, ACT_RESUME, ACT_SAVE_GAME, ACT_SAVE_QUIT,
 	ACT_OPEN_CONTROLS, ACT_CONTROLS_TAB, ACT_CONTROLS_DONE, ACT_DELETE_WORLD, ACT_BIOME_PRESET,
 	ACT_OPEN_OPTIONS, ACT_OPTION_TOGGLE, ACT_SPECTATOR_TOGGLE, ACT_BRIGHTNESS, ACT_FULLBRIGHT_TOGGLE, ACT_SNEAK_TOGGLE, ACT_VIEW_CYCLE, ACT_OPEN_ACHIEVEMENTS, ACT_OPEN_STATS, ACT_OPTIONS_DONE,
-	ACT_OPEN_SOUND_OPTIONS, ACT_SOUND_VOLUME, ACT_SOUND_OPTIONS_DONE, ACT_RESPAWN, ACT_DEATH_TITLE, ACT_DEATH_QUIT
+	ACT_OPEN_SOUND_OPTIONS, ACT_SOUND_VOLUME, ACT_SOUND_OPTIONS_DONE, ACT_RESPAWN, ACT_DEATH_TITLE, ACT_DEATH_QUIT,
+	ACT_OPEN_CAMERA_OPTIONS, ACT_LOOK_SPEED, ACT_VIEW_DISTANCE, ACT_DISTANT_LAND
 };
 
 /* Menu colours. Named apart from the libogc COLOR_ macros. */

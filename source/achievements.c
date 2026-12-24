@@ -4,7 +4,7 @@
 
 #define TOAST_TICKS 60.0f /* GuiAchievement shows each for three seconds */
 
-/* Name, the achievement needed first (-1 for none) and the icon. Parents as in AchievementList; blaze rods follow diamonds, there being no Nether portal. */
+/* Name, the achievement needed first (-1 for none) and the icon. Parents as in AchievementList. */
 static const struct { const char *name; s8 parent; u16 icon; s8 col, row; const char *about; } list[ACH_COUNT] = {
 	[ACH_OPEN_INVENTORY] = { "Taking Inventory", -1, ITEM_BOOK, 0, 0, "Open your inventory" },
 	[ACH_MINE_WOOD] = { "Getting Wood", ACH_OPEN_INVENTORY, BLOCK_LOG, 2, 1, "Knock a log out of a tree" },
@@ -22,7 +22,7 @@ static const struct { const char *name; s8 parent; u16 icon; s8 col, row; const 
 	[ACH_FLY_PIG] = { "When Pigs Fly", ACH_KILL_COW, ITEM_SADDLE, 9, -3, "Ride a pig over a drop" },
 	[ACH_SNIPE] = { "Sniper Duel", ACH_KILL_ENEMY, ITEM_BOW, 7, 0, "Shoot a skeleton from 50 blocks" },
 	[ACH_DIAMONDS] = { "DIAMONDS!", ACH_IRON, ITEM_DIAMOND, -1, 5, "Get a diamond" },
-	[ACH_BLAZE_ROD] = { "Into Fire", ACH_DIAMONDS, ITEM_BLAZE_ROD, 0, 9, "Get a blaze rod" },
+	[ACH_BLAZE_ROD] = { "Into Fire", ACH_PORTAL, ITEM_BLAZE_ROD, 0, 9, "Relieve a Blaze of its rod" },
 	[ACH_POTION] = { "Local Brewery", ACH_BLAZE_ROD, ITEM_POTION, 2, 8, "Brew a potion" },
 	[ACH_ENCHANTMENTS] = { "Enchanter", ACH_DIAMONDS, BLOCK_ENCHANTING_TABLE, -4, 4, "Make an enchanting table" },
 	[ACH_OVERKILL] = { "Overkill", ACH_ENCHANTMENTS, ITEM_DIAMOND_SWORD, -4, 1, "Hit for eight hearts at once" },
@@ -31,7 +31,11 @@ static const struct { const char *name; s8 parent; u16 icon; s8 col, row; const 
 	[ACH_BAKE_CAKE] = { "The Lie", ACH_HOE, ITEM_CAKE, 0, -5, "Make a cake" },
 	[ACH_ON_A_RAIL] = { "On A Rail", ACH_IRON, ITEM_MINECART, 2, 3, "Ride a minecart 1 km from the start" },
 	[ACH_SPAWN_WITHER] = { "The Beginning?", ACH_DIAMONDS, ITEM_SKULL_WITHER, -1, 8, "Bring the Wither" },
-	[ACH_KILL_WITHER] = { "The Beginning.", ACH_SPAWN_WITHER, ITEM_NETHER_STAR, -3, 9, "Kill the Wither" }
+	[ACH_KILL_WITHER] = { "The Beginning.", ACH_SPAWN_WITHER, ITEM_NETHER_STAR, -3, 9, "Kill the Wither" },
+	[ACH_PORTAL] = { "We Need to Go Deeper", ACH_DIAMONDS, BLOCK_OBSIDIAN, -1, 7, "Build a portal to the Nether" },
+	[ACH_GHAST] = { "Return to Sender", ACH_PORTAL, ITEM_GHAST_TEAR, -4, 8, "Destroy a Ghast with a fireball" },
+	[ACH_THE_END] = { "The End?", ACH_BLAZE_ROD, ITEM_ENDER_EYE, 3, 10, "Locate the End" },
+	[ACH_THE_END2] = { "The End.", ACH_THE_END, BLOCK_DRAGON_EGG, 4, 13, "Defeat the Ender Dragon" }
 };
 
 static u32 earned;

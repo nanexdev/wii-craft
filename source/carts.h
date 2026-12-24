@@ -29,5 +29,10 @@ int carts_on(int x, int y, int z); /* whether a cart is in the cell */
 int carts_add_chest(f32 x, f32 y, f32 z, int shape, const ItemStack slots[27]);
 int carts_room(void);
 int carts_reading(int x, int y, int z); /* the comparator's reading of a container cart there */
+int carts_seat(int index, int mob, f32 at[3]); /* where a mob riding the cart has its feet; 0 when it rides no longer */
+int carts_segment_hit(const f32 a[3], const f32 b[3], f32 margin, f32 *t); /* as boats_segment_hit */
+void carts_hurt(int index, f32 amount, int blast);
+int carts_place_of(int index, f32 at[3]);
+void carts_push(int index, f32 vx, f32 vy, f32 vz);
 int carts_pack(CartRecord *out);
 void carts_unpack(const CartRecord *in, int count);

@@ -31,11 +31,18 @@ int block_flammable(int block);
 /* Flammability (0 for none) and, through the pointer, how much the block encourages neighbouring fire. */
 int block_fire_info(int block, int *encouragement);
 int plant_ground_ok(int block, int ground);
+int plant_ground_holds(int block, int ground); /* the same for one set down by hand */
 static inline int is_cross(int block) { return (block_def(block)->flags & BF_CROSS) != 0; }
 int is_sprite(int block);
+/* How a block looks as an item: in its own shape, or a flat tile of the block, tint or item atlas, which goes to *tile. */
+enum { ITEM_ART_SHAPE, ITEM_ART_BLOCK, ITEM_ART_TINT, ITEM_ART_ITEM };
+int block_item_art(int block, int *tile);
+static inline int block_item_flat(int block) { int tile; return block_item_art(block, &tile) != ITEM_ART_SHAPE; }
+int block_item_boxes(int block, ModelBox *out);
+int block_item_turned(int block);
 static inline int is_model(int block) { return block_def(block)->model_count != 0; }
 /* Most boxes a model cell can have: a fence post and two rails for each side. */
-#define FENCE_MAX_BOXES 12
+#define FENCE_MAX_BOXES 12 /* also room for render_boxes, where a pane takes up to 7 */
 static inline int is_fence(int block) { return (block_def(block)->flags & BF_FENCE) != 0; }
 static inline int is_pane(int block) { return (block_def(block)->flags & BF_PANE) != 0; }
 static inline int is_wall_block(int block) { return (block_def(block)->flags & BF_WALLBLOCK) != 0; }
@@ -96,6 +103,8 @@ static inline f32 block_height(int block) { return is_solid(block) ? 1.0f : bloc
 int replaceable_block(int block);
 /* Block.isNormalCube: what suffocates an entity whose head is inside it. */
 int block_suffocates(int block);
+int torch_floor_ok(int ground);
+int wall_holds(int block, int wall); /* a torch, ladder or vine on this wall */
 
 /* Tints and render layers */
 static inline int tint_kind(int block) { return block_def(block)->tint; }

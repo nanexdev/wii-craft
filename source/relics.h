@@ -21,6 +21,7 @@ typedef struct {
 } MapData;
 
 void relics_reset(void);
+void maps_reset(void); /* maps go through portals with the player, the rest stays */
 int relics_load_textures(void);
 void relics_update(f32 ticks);
 void relics_draw(void);
@@ -30,7 +31,10 @@ int relics_use_item(int pressed);
 int relics_in_view(void); /* a painting or frame is under the crosshair */
 void relics_attack_view(void);
 int relics_use_view(void);
-void rocket_launch(f32 x, f32 y, f32 z, int wear);
+int relics_segment_hit(const f32 a[3], const f32 b[3], f32 margin, f32 *t); /* as boats_segment_hit */
+void relics_knock(int index); /* any blow takes the item out of a frame, or the hanging off its wall */
+int relics_place_of(int index, f32 at[3]);
+void rocket_launch(f32 x, f32 y, f32 z, const ItemStack *stack);
 
 int hangings_pack(Hanging *out);
 void hangings_unpack(const Hanging *in, int count);

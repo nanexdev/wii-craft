@@ -43,34 +43,56 @@ static int average_ground(const Box *b)
 	return sum / n;
 }
 
-/* The scattered feature whose chunk this is, or NULL. */
-static Start *temple_start(int cx, int cz)
+/* One part of the noise that average_ground reads for a box. Returns 0 when all of it is held, which makes average_ground quick. */
+static int ground_prefetch(const Box *b)
+{
+	int cx, cz;
+	for (cx = b->x0 >> 4; cx <= b->x1 >> 4; ++cx)
+		for (cz = b->z0 >> 4; cz <= b->z1 >> 4; ++cz)
+			if (terrain_prefetch_step(cx, cz)) return 1;
+	return 0;
+}
+
+/* The kind of scattered feature whose chunk this is and where it stands, all but its height. -1 when there is none. */
+static int temple_plan(int cx, int cz, Piece *p)
 {
 	JavaRandom rng;
-	Start *s;
-	Piece p = { 0 };
-	int biome, sx, sz, type, w, h, d;
-	if (!region_chunk(cx, cz, TEMPLE_SPACING, TEMPLE_SEPARATION, 14357617, &sx, &sz)) return NULL;
-	s = start_cached(ST_TEMPLE, cx, cz);
-	if (s) return s;
+	int biome, sx, sz, type, w, d;
+	if (!region_chunk(cx, cz, TEMPLE_SPACING, TEMPLE_SEPARATION, 14357617, &sx, &sz)) return -1;
 	biome = spot_biome(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8, 0);
 	if (biome == 2 || biome == 17) type = TEMPLE_DESERT;
 	else if (biome == 21 || biome == 22) type = TEMPLE_JUNGLE;
 	else if (biome == 6) type = TEMPLE_HUT;
-	else return NULL;
-	s = start_slot(ST_TEMPLE, cx, cz);
+	else return -1;
 	origin_seed(&rng, cx, cz);
 	jrand_next(&rng, 32);
-	p.type = (u8)type;
-	p.dir = (s8)rand_int(&rng, 4);
+	p->type = (u8)type;
+	p->dir = (s8)rand_int(&rng, 4);
 	w = type == TEMPLE_DESERT ? 21 : type == TEMPLE_JUNGLE ? 12 : 7;
-	h = type == TEMPLE_DESERT ? 15 : type == TEMPLE_JUNGLE ? 10 : 5;
 	d = type == TEMPLE_DESERT ? 21 : type == TEMPLE_JUNGLE ? 15 : 9;
-	p.box.x0 = cx * CHUNK_SIZE;
-	p.box.z0 = cz * CHUNK_SIZE;
-	p.box.x1 = p.box.x0 + (p.dir == 0 || p.dir == 2 ? w : d) - 1;
-	p.box.z1 = p.box.z0 + (p.dir == 0 || p.dir == 2 ? d : w) - 1;
+	p->box.x0 = cx * CHUNK_SIZE;
+	p->box.z0 = cz * CHUNK_SIZE;
+	p->box.x1 = p->box.x0 + (p->dir == 0 || p->dir == 2 ? w : d) - 1;
+	p->box.z1 = p->box.z0 + (p->dir == 0 || p->dir == 2 ? d : w) - 1;
+	return type;
+}
+
+/* The scattered feature whose chunk this is, or NULL. With busy, a feature that needs noise first does one part of that and sets it. */
+static Start *temple_start(int cx, int cz, int *busy)
+{
+	Piece p = { 0 };
+	Start *s = start_cached(ST_TEMPLE, cx, cz);
+	int type, h;
+	if (s) return s;
+	type = temple_plan(cx, cz, &p);
+	if (type < 0) return NULL;
+	h = type == TEMPLE_DESERT ? 15 : type == TEMPLE_JUNGLE ? 10 : 5;
 	/* the pyramid sits at a fixed height, the others on the ground */
+	if (busy && type != TEMPLE_DESERT && ground_prefetch(&p.box)) {
+		*busy = 1;
+		return NULL;
+	}
+	s = start_slot(ST_TEMPLE, cx, cz);
 	p.box.y0 = type == TEMPLE_DESERT ? 64 - VANILLA_Y_OFFSET : average_ground(&p.box);
 	p.box.y1 = p.box.y0 + h - 1;
 	if (add_piece(s, &p) < 0) return NULL;
@@ -396,32 +418,60 @@ static void witch_hut(Ctx *c)
 }
 
 /* The scattered features within reach of the chunk: none is wider than two. */
-static void temples(WorldChunk *chunk)
+#define TEMPLE_ORIGINS 9
+
+static Start *temple_near(const WorldChunk *chunk, int n, int *busy) { return temple_start(chunk->chunk_x - 2 + n / 3, chunk->chunk_z - 2 + n % 3, busy); }
+
+/* Finds the temples in reach, a part at a time. Returns 1 while there is more to do. */
+static int temples_prepare(const WorldChunk *chunk)
 {
-	Box clip = chunk_box(chunk);
-	int cx, cz;
-	for (cx = chunk->chunk_x - 2; cx <= chunk->chunk_x; ++cx)
-		for (cz = chunk->chunk_z - 2; cz <= chunk->chunk_z; ++cz) {
-			Start *s = temple_start(cx, cz);
-			Ctx c;
-			if (!s || !box_hits(&s->box, &clip)) continue;
-			c.chunk = chunk;
-			c.clip = clip;
-			c.start = s;
-			c.p = &s->pieces[0];
-			jrand_set_seed(&c.rng, cell_seed(c.p->box.x0, 0, c.p->box.z0, 300));
-			if (s->variant == TEMPLE_DESERT) desert_temple(&c);
-			else if (s->variant == TEMPLE_JUNGLE) jungle_temple(&c);
-			else witch_hut(&c);
-		}
+	int n, busy = 0;
+	for (n = 0; n < TEMPLE_ORIGINS; ++n) {
+		temple_near(chunk, n, &busy);
+		if (busy) return 1;
+	}
+	return 0;
 }
 
+/* Writes the temples: one a call, or all when whole is set. */
+static int temples(WorldChunk *chunk, int whole)
+{
+	Box clip = chunk_box(chunk);
+	int n;
+	for (n = chunk->structure_origin; n < TEMPLE_ORIGINS; ++n) {
+		int busy = 0;
+		Start *s = temple_near(chunk, n, whole ? NULL : &busy);
+		Ctx c;
+		if (busy) {
+			chunk->structure_origin = (u16)n;
+			return 1;
+		}
+		if (!s || !box_hits(&s->box, &clip)) continue;
+		c.chunk = chunk;
+		c.clip = clip;
+		c.start = s;
+		c.p = &s->pieces[0];
+		jrand_set_seed(&c.rng, cell_seed(c.p->box.x0, 0, c.p->box.z0, 300));
+		if (s->variant == TEMPLE_DESERT) desert_temple(&c);
+		else if (s->variant == TEMPLE_JUNGLE) jungle_temple(&c);
+		else witch_hut(&c);
+		if (!whole) {
+			chunk->structure_origin = (u16)(n + 1);
+			return 1;
+		}
+	}
+	chunk->structure_origin = 0;
+	return 0;
+}
+
+/* While the ground under a hut is not known yet, this answers no and works out one part of it. */
 int structure_witch_hut(int x, int y, int z)
 {
-	int cx, cz;
+	int cx, cz, busy = 0;
 	for (cx = chunk_coordinate(x) - 1; cx <= chunk_coordinate(x); ++cx)
 		for (cz = chunk_coordinate(z) - 1; cz <= chunk_coordinate(z); ++cz) {
-			Start *s = temple_start(cx, cz);
+			Start *s = temple_start(cx, cz, &busy);
+			if (busy) return 0;
 			if (s && s->variant == TEMPLE_HUT && box_holds(&s->pieces[0].box, x, y, z)) return 1;
 		}
 	return 0;

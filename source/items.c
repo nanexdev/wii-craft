@@ -1,3 +1,4 @@
+#include "blockticks.h"
 #include "progress.h"
 #include "redstone.h"
 #include "achievements.h"
@@ -6,7 +7,6 @@
 #include "enchant.h"
 #include "devices.h"
 #include "blocks.h"
-#include "creative.h"
 #include "container.h"
 #include "effects.h"
 #include "recipes.h"
@@ -98,9 +98,8 @@ int block_for_placement(int item)
 	int dx = place_x - target_x, dy = place_y - target_y, dz = place_z - target_z;
 	int side;
 	if (is_shape_item(item)) return shape_for_placement(item);
-	if (!is_solid(block_at(target_x, target_y, target_z))) return BLOCK_AIR;
-	if ((block_def(item)->flags & BF_STANDS) && dy == 1 && !dx && !dz) return item;
-	if (dy) return BLOCK_AIR;
+	if ((block_def(item)->flags & BF_STANDS) && dy == 1 && !dx && !dz) return torch_floor_ok(block_at(target_x, target_y, target_z)) ? item : BLOCK_AIR;
+	if (dy || !wall_holds(item, block_at(target_x, target_y, target_z))) return BLOCK_AIR;
 	if (dx == 1) side = 0;
 	else if (dx == -1) side = 1;
 	else if (dz == 1) side = 2;
@@ -118,8 +117,6 @@ ItemStack inventory[INVENTORY_SLOTS];
 int hotbar_selection;
 
 int inventory_open;
-
-static int inventory_cursor;
 
 ItemStack held_stack;
 
@@ -223,7 +220,7 @@ static int inventory_add_stack(const ItemStack *proto, int count)
 	int i, item = proto->item, stack_max = item_stack_max(item), plain = !ench_count(proto);
 	for (i = 0; i < INVENTORY_SLOTS && count > 0; ++i) {
 		ItemStack *stack = &inventory[i];
-		if (stack->count && plain && stack_max > 1 && stack->item == item && stack->wear == proto->wear && stack->name == proto->name && !ench_count(stack) && stack->count < stack_max) {
+		if (stack->count && plain && stack_max > 1 && stack->item == item && stack->wear == proto->wear && stack->name == proto->name && stack->tag == proto->tag && !ench_count(stack) && stack->count < stack_max) {
 			int room = stack_max - stack->count;
 			int move = count < room ? count : room;
 			stack->count = (u8)(stack->count + move);
@@ -268,6 +265,7 @@ static void entity_from_stack(Entity *e, const ItemStack *stack)
 	e->wear = stack->wear;
 	e->repair = stack->repair;
 	e->name = stack->name;
+	e->tag = stack->tag;
 	memcpy(e->ench, stack->ench, sizeof e->ench);
 }
 
@@ -303,6 +301,18 @@ void consume_hand_item(void)
 	if (stack->count) { stat_item(stack->item, BY_USED, 1); --stack->count; }
 	if (!stack->count) { memset(stack, 0, sizeof *stack); }
 	selected_block = hand_block();
+}
+
+void hand_item_becomes(int item)
+{
+	ItemStack *stack = &inventory[hotbar_selection];
+	if (!survival_active) return;
+	consume_hand_item();
+	if (!stack->count) {
+		stack->item = (u16)item;
+		stack->count = 1;
+		selected_block = hand_block();
+	} else if (inventory_give(item, 1)) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, item, 1);
 }
 
 /* Small xorshift generator for the throw of a drop. Returns values in [0, 1). */
@@ -390,13 +400,39 @@ void spawn_entity_flung(f32 x, f32 y, f32 z, const ItemStack *stack, f32 vx, f32
 	e->vz = vz;
 }
 
-/* The item whose picture stands for this one right now: a compass needle points to the world spawn (TextureCompass), or to the bed once one is slept in, and a clock turns with the day (TextureClock). */
+/* TextureCompass and TextureClock where there is no sky to go by: each tick the hand heads for a place picked at random, with the swing it has. In turns, 0 to 1. */
+static f32 lost_needle(int which)
+{
+	static struct { f32 at, speed; } hand[2];
+	static u64 last;
+	const u64 now = gettime(), beat = millisecs_to_ticks(50);
+	int n = 0, i;
+	if (now - last > 10 * beat) last = now - beat;
+	for (; now - last >= beat && n < 10; ++n) {
+		last += beat;
+		for (i = 0; i < 2; ++i) {
+			f32 off = (f32)rand() / ((f32)RAND_MAX + 1.0f) - hand[i].at;
+			if (off < -0.5f) off += 1.0f;
+			else if (off >= 0.5f) off -= 1.0f;
+			if (i == 0) off = fmaxf(-1.0f / (2.0f * PI), fminf(1.0f / (2.0f * PI), off)); /* the compass counts in radians and stops at one */
+			hand[i].speed = (hand[i].speed + off * 0.1f) * 0.8f;
+			hand[i].at += hand[i].speed;
+			hand[i].at -= floorf(hand[i].at);
+		}
+	}
+	return hand[which].at;
+}
+
+/* The item whose picture stands for this one right now: a compass needle points to the world spawn (TextureCompass), wherever the player's bed is, and a clock turns with the day (TextureClock). */
 int item_icon(int item)
 {
 	int k;
+	if (!has_sky() && (item == ITEM_COMPASS || item == ITEM_CLOCK)) {
+		k = (int)(lost_needle(item == ITEM_CLOCK) * 16.0f) & 15;
+		return !k ? item : (item == ITEM_CLOCK ? ITEM_CLOCK_1 : ITEM_COMPASS_1) + k - 1;
+	}
 	if (item == ITEM_COMPASS) {
-		f32 tx = bed_set ? bed_x + 0.5f : spawn_x, tz = bed_set ? bed_z + 0.5f : spawn_z;
-		f32 angle = yaw + PI * 0.5f + atan2f(tz - player_z, tx - player_x);
+		f32 angle = yaw + PI * 0.5f + atan2f(spawn_z - player_z, spawn_x - player_x);
 		k = floor_to_int(angle / (2.0f * PI) * 16.0f + 0.5f) & 15;
 		return k ? ITEM_COMPASS_1 + k - 1 : item;
 	}
@@ -504,19 +540,14 @@ void open_inventory(void)
 {
 	achievement_unlock(ACH_OPEN_INVENTORY);
 	if (spectator_mode) return; /* no creative menu or inventory for a spectator */
-	if (survival_active) {
-		container_open(UI_INVENTORY, NULL);
-		return;
-	}
-	inventory_open = 1;
-	inventory_cursor = hotbar_selection;
-		if (!survival_active) creative_open_menu();
+	container_open(survival_active ? UI_INVENTORY : UI_CREATIVE, NULL);
 }
 
 void close_inventory(void)
 {
+	const int creative = container_kind == UI_CREATIVE;
 	if (container_kind) container_close();
-	if (held_stack.count) {
+	if (held_stack.count && !creative) { /* the creative screen's cursor stack is gone with it */
 		int left = inventory_give_stack(&held_stack);
 		if (left > 0) {
 			held_stack.count = (u8)left;
@@ -527,54 +558,6 @@ void close_inventory(void)
 	inventory_open = 0;
 }
 
-/* Inventory slot under the cursor, for drawing. */
-int inventory_cursor_slot(void)
-{
-	return inventory_cursor;
-}
-
-/* Moves the inventory cursor by one slot. Rows are 0 to 2 for the grid and 3 for the hotbar. */
-void inventory_move(int dx, int dy)
-{
-	int row = inventory_cursor < HOTBAR_SLOTS ? 3 : (inventory_cursor - HOTBAR_SLOTS) / HOTBAR_SLOTS;
-	int col = inventory_cursor < HOTBAR_SLOTS ? inventory_cursor : (inventory_cursor - HOTBAR_SLOTS) % HOTBAR_SLOTS;
-	row += dy;
-	col += dx;
-	if (row < 0) row = 0;
-	if (row > 3) row = 3;
-	if (col < 0) col = 0;
-	if (col > HOTBAR_SLOTS - 1) col = HOTBAR_SLOTS - 1;
-	inventory_cursor = row == 3 ? col : HOTBAR_SLOTS + row * HOTBAR_SLOTS + col;
-}
-
-/* A: pick up a stack, put the held stack down, merge into a matching stack, or swap. */
-void inventory_click(void)
-{
-	ItemStack *slot = &inventory[inventory_cursor];
-	if (!held_stack.count) {
-		if (slot->count) {
-			held_stack = *slot;
-			slot->count = 0;
-			memset(slot, 0, sizeof *slot);
-		}
-	} else if (!slot->count) {
-		*slot = held_stack;
-		held_stack.count = 0;
-		memset(&held_stack, 0, sizeof held_stack);
-	} else if (slot->item == held_stack.item) {
-		int room = item_stack_max(slot->item) - slot->count;
-		int move = held_stack.count < room ? held_stack.count : room;
-		slot->count = (u8)(slot->count + move);
-		held_stack.count = (u8)(held_stack.count - move);
-		if (!held_stack.count) { memset(&held_stack, 0, sizeof held_stack); }
-	} else {
-		ItemStack swap = *slot;
-		*slot = held_stack;
-		held_stack = swap;
-	}
-	selected_block = hand_block();
-}
-
 /* Tool class that works a block (TOOL_NONE when none speeds it) and the harvest level it needs, from the 1.7.10 tool block sets and materials. Blocks marked BF_TOOL need that tool to drop anything. */
 static int block_tool(int block, int *level)
 {
@@ -582,10 +565,10 @@ static int block_tool(int block, int *level)
 	switch (block) {
 	case BLOCK_OBSIDIAN: *level = 3; return TOOL_PICKAXE;
 	case BLOCK_DIAMOND_ORE: case BLOCK_DIAMOND_BLOCK: case BLOCK_GOLD_ORE: case BLOCK_GOLD_BLOCK:
-	case BLOCK_EMERALD_ORE: case BLOCK_EMERALD_BLOCK: case BLOCK_REDSTONE_ORE: *level = 2; return TOOL_PICKAXE;
+	case BLOCK_EMERALD_ORE: case BLOCK_EMERALD_BLOCK: case BLOCK_REDSTONE_ORE: case BLOCK_REDSTONE_ORE_LIT: *level = 2; return TOOL_PICKAXE;
 	case BLOCK_IRON_ORE: case BLOCK_IRON_BLOCK: case BLOCK_LAPIS_ORE: case BLOCK_LAPIS_BLOCK: *level = 1; return TOOL_PICKAXE;
-	case BLOCK_ICE: case BLOCK_PACKED_ICE: return TOOL_PICKAXE;
-	case BLOCK_CRAFTING_TABLE: case BLOCK_CHEST: return TOOL_AXE;
+	case BLOCK_ICE: return TOOL_PICKAXE;
+	case BLOCK_CRAFTING_TABLE: case BLOCK_CHEST: case BLOCK_TRAPPED_CHEST: case BLOCK_WOOD_PLATE: case BLOCK_DAYLIGHT_SENSOR: return TOOL_AXE;
 	case BLOCK_FARMLAND: return TOOL_SHOVEL;
 	case BLOCK_GRASS: case BLOCK_SNOWY_GRASS: case BLOCK_DIRT: case BLOCK_SAND: case BLOCK_RED_SAND: case BLOCK_GRAVEL: case BLOCK_CLAY:
 	case BLOCK_PODZOL: case BLOCK_MYCELIUM: case BLOCK_SOUL_SAND: case BLOCK_SNOW: case BLOCK_SNOW_LAYER: return TOOL_SHOVEL;
@@ -609,9 +592,9 @@ static f32 tool_speed(const ItemDef *def, int block, int tool)
 	int leaves = block == BLOCK_LEAVES || (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES);
 	if (block == BLOCK_COBWEB && (def->tool == TOOL_SWORD || def->tool == TOOL_SHEARS)) return 15.0f;
 	if (def->tool == TOOL_SHEARS) return leaves ? 15.0f : (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL) ? 5.0f : 1.0f;
-	if (def->tool == TOOL_SWORD) return (leaves || block == BLOCK_PUMPKIN || block == BLOCK_MELON || is_cross(block) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH)) ? 1.5f : 1.0f;
+	if (def->tool == TOOL_SWORD) return (leaves || block == BLOCK_PUMPKIN || block == BLOCK_JACK_O_LANTERN || block == BLOCK_COCOA || block == BLOCK_MELON || is_cross(block) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH)) ? 1.5f : 1.0f;
 	if (def->tool && def->tool == tool) return (f32)def->speed;
-	if (def->tool == TOOL_AXE && (is_cross(block) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH))) return (f32)def->speed;
+	if (def->tool == TOOL_AXE && block != BLOCK_COBWEB && (is_cross(block) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH))) return (f32)def->speed;
 	return 1.0f;
 }
 
@@ -648,9 +631,9 @@ static int silkable(int block)
 {
 	switch (block) {
 	case BLOCK_STONE: case BLOCK_GRASS: case BLOCK_SNOWY_GRASS: case BLOCK_MYCELIUM: case BLOCK_PODZOL: case BLOCK_GLASS: case BLOCK_GLASS_PANE:
-	case BLOCK_COAL_ORE: case BLOCK_DIAMOND_ORE: case BLOCK_LAPIS_ORE: case BLOCK_REDSTONE_ORE: case BLOCK_EMERALD_ORE: case BLOCK_QUARTZ_ORE:
+	case BLOCK_COAL_ORE: case BLOCK_DIAMOND_ORE: case BLOCK_LAPIS_ORE: case BLOCK_REDSTONE_ORE: case BLOCK_REDSTONE_ORE_LIT: case BLOCK_EMERALD_ORE: case BLOCK_QUARTZ_ORE:
 	case BLOCK_ICE: case BLOCK_PACKED_ICE: case BLOCK_GLOWSTONE: case BLOCK_CLAY: case BLOCK_SNOW: case BLOCK_GRAVEL: case BLOCK_BOOKSHELF: case BLOCK_MELON:
-	case BLOCK_BROWN_MUSHROOM_BLOCK: case BLOCK_RED_MUSHROOM_BLOCK: case BLOCK_LEAVES:
+	case BLOCK_BROWN_MUSHROOM_BLOCK: case BLOCK_RED_MUSHROOM_BLOCK: case BLOCK_MUSHROOM_STEM: case BLOCK_LEAVES: case BLOCK_COBWEB:
 		return 1;
 	default:
 		return (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES) || block == BLOCK_ENDER_CHEST || (block >= BLOCK_WHITE_STAINED_GLASS && block <= BLOCK_BLACK_STAINED_PANE);
@@ -664,7 +647,7 @@ static int block_drop(int block, int *count)
 {
 	int fortune = held_ench(EN_FORTUNE), drop;
 	*count = 1;
-	if (held_ench(EN_SILK_TOUCH) && silkable(block) && can_harvest(block)) return block == BLOCK_SNOWY_GRASS ? BLOCK_GRASS : block;
+	if (held_ench(EN_SILK_TOUCH) && silkable(block) && can_harvest(block)) return block == BLOCK_SNOWY_GRASS ? BLOCK_GRASS : block == BLOCK_REDSTONE_ORE_LIT ? BLOCK_REDSTONE_ORE : block;
 	drop = plain_drop(block, count);
 	if (!fortune || drop == BLOCK_AIR) return drop;
 	switch (block) {
@@ -673,7 +656,7 @@ static int block_drop(int block, int *count)
 		if (extra > 0) *count *= extra + 1;
 		break;
 	}
-	case BLOCK_REDSTONE_ORE: *count += (int)(entity_random() * (f32)(fortune + 1)); break;
+	case BLOCK_REDSTONE_ORE: case BLOCK_REDSTONE_ORE_LIT: *count += (int)(entity_random() * (f32)(fortune + 1)); break;
 	case BLOCK_GLOWSTONE: *count += (int)(entity_random() * (f32)(fortune + 1)); if (*count > 4) *count = 4; break;
 	case BLOCK_MELON: *count += (int)(entity_random() * (f32)(fortune + 1)); if (*count > 9) *count = 9; break;
 	case BLOCK_GRAVEL: if (fortune >= 3 || entity_random() < 1.0f / (f32)(10 - fortune * 3)) return ITEM_FLINT; break;
@@ -686,8 +669,13 @@ static int plain_drop(int block, int *count)
 {
 	*count = 1;
 	if (!can_harvest(block)) return BLOCK_AIR;
-	if (item_def(hand_item())->tool == TOOL_SHEARS && (is_cross(block) || block == BLOCK_LEAVES || (block >= BLOCK_BIRCH_LEAVES && block <= BLOCK_DARK_OAK_LEAVES) || (block >= BLOCK_VINE && block <= BLOCK_VINE_SOUTH)) && block != BLOCK_SUGAR_CANE)
-		return block; /* shears keep leaves, grass, ferns, dead bushes and vines whole */
+	if (item_def(hand_item())->tool == TOOL_SHEARS) {
+		/* shears keep leaves, grass, ferns, dead bushes and vines whole; the tall ones come away as two of the short */
+		if (is_leaf_block(block) || block == BLOCK_TALL_GRASS || block == BLOCK_FERN || block == BLOCK_DEAD_BUSH) return block;
+		if (is_vine(block)) return BLOCK_VINE;
+		if (block == BLOCK_DOUBLE_TALLGRASS || block == BLOCK_DOUBLE_TALLGRASS_TOP) { *count = 2; return BLOCK_TALL_GRASS; }
+		if (block == BLOCK_LARGE_FERN || block == BLOCK_LARGE_FERN_TOP) { *count = 2; return BLOCK_FERN; }
+	}
 	return block_natural_drop(block, count);
 }
 
@@ -708,7 +696,7 @@ int block_natural_drop(int block, int *count)
 	case BLOCK_EMERALD_ORE: return ITEM_EMERALD;
 	case BLOCK_QUARTZ_ORE: return ITEM_QUARTZ;
 	case BLOCK_LAPIS_ORE: *count = 4 + (int)(r * 5.0f); return ITEM_DYE_BLUE;
-	case BLOCK_REDSTONE_ORE: *count = 4 + (int)(r * 2.0f); return ITEM_REDSTONE;
+	case BLOCK_REDSTONE_ORE: case BLOCK_REDSTONE_ORE_LIT: *count = 4 + (int)(r * 2.0f); return ITEM_REDSTONE;
 	case BLOCK_GLOWSTONE: *count = 2 + (int)(r * 3.0f); return ITEM_GLOWSTONE_DUST;
 	case BLOCK_CLAY: *count = 4; return ITEM_CLAY_BALL;
 	case BLOCK_DOUBLE_STONE_SLAB: *count = 2; return BLOCK_STONE_SLAB;
@@ -732,20 +720,23 @@ int block_natural_drop(int block, int *count)
 	case BLOCK_REDSTONE_WIRE: case BLOCK_REPEATER_OFF: case BLOCK_REPEATER_ON: case BLOCK_COMPARATOR_OFF: case BLOCK_COMPARATOR_ON: case BLOCK_TRIPWIRE: return redstone_item(block);
 	case BLOCK_FLOWER_POT: return ITEM_FLOWER_POT;
 	case BLOCK_ENDER_CHEST: *count = 8; return BLOCK_OBSIDIAN;
-	case BLOCK_COBWEB: return item_def(hand_item())->tool == TOOL_SHEARS ? BLOCK_COBWEB : ITEM_STRING;
-	case BLOCK_DOUBLE_TALLGRASS: case BLOCK_DOUBLE_TALLGRASS_TOP: case BLOCK_LARGE_FERN: case BLOCK_LARGE_FERN_TOP: return r < 0.125f ? ITEM_WHEAT_SEEDS : BLOCK_AIR;
-	case BLOCK_BROWN_MUSHROOM_BLOCK: *count = (int)(r * 3.0f); return *count ? BLOCK_BROWN_MUSHROOM : BLOCK_AIR;
-	case BLOCK_RED_MUSHROOM_BLOCK: *count = (int)(r * 3.0f); return *count ? BLOCK_RED_MUSHROOM : BLOCK_AIR;
-	case BLOCK_MUSHROOM_STEM: return BLOCK_AIR;
+	case BLOCK_COBWEB: return ITEM_STRING;
+	case BLOCK_DOUBLE_TALLGRASS: case BLOCK_DOUBLE_TALLGRASS_TOP: case BLOCK_LARGE_FERN: case BLOCK_LARGE_FERN_TOP: return BLOCK_AIR;
+	/* BlockHugeMushroom.quantityDropped: a roll of ten less seven. The stem belongs to either cap, and does not say which. */
+	case BLOCK_BROWN_MUSHROOM_BLOCK: case BLOCK_RED_MUSHROOM_BLOCK: case BLOCK_MUSHROOM_STEM:
+		*count = (int)(r * 10.0f) - 7;
+		if (*count <= 0) return BLOCK_AIR;
+		return block == BLOCK_RED_MUSHROOM_BLOCK || (block == BLOCK_MUSHROOM_STEM && entity_random() < 0.5f) ? BLOCK_RED_MUSHROOM : BLOCK_BROWN_MUSHROOM;
 	case BLOCK_VINE: case BLOCK_VINE_WEST: case BLOCK_VINE_EAST: case BLOCK_VINE_NORTH: case BLOCK_VINE_SOUTH: return BLOCK_AIR;
 	default: return (def->flags & BF_NO_DROP) ? BLOCK_AIR : def->drop ? def->drop : block;
 	}
 }
 
-/* Plays the break sound for a tool that wore out, once. */
-static void tool_broke(void)
+/* EntityLivingBase.renderBrokenItemStack: the sound of a tool that wore out, and its crumbs. */
+static void tool_broke(int item)
 {
 	sound_play_item_break();
+	spawn_tool_crumbs(item, player_x, player_y, player_z, yaw, pitch);
 }
 
 /* Wears a stack by amount uses, as ItemStack.damageItem: tools and armour keep a wear byte (see ItemStack), and the stack goes when it passes the item's durability. Returns 1 when it broke. */
@@ -760,9 +751,8 @@ static int stack_damage(ItemStack *stack, int amount)
 	}
 	if (max <= 255 ? stack->wear > cap : stack->wear >= cap) {
 		stat_item(stack->item, BY_BROKEN, 1);
-		stack->count = 0;
+		tool_broke(stack->item);
 		memset(stack, 0, sizeof *stack);
-		tool_broke();
 		return 1;
 	}
 	return 0;
@@ -821,7 +811,7 @@ static int block_xp(int block)
 	case BLOCK_COAL_ORE: return random_between(0, 2);
 	case BLOCK_DIAMOND_ORE: case BLOCK_EMERALD_ORE: return random_between(3, 7);
 	case BLOCK_LAPIS_ORE: case BLOCK_QUARTZ_ORE: return random_between(2, 5);
-	case BLOCK_REDSTONE_ORE: return random_between(1, 5);
+	case BLOCK_REDSTONE_ORE: case BLOCK_REDSTONE_ORE_LIT: return random_between(1, 5);
 	case BLOCK_MOB_SPAWNER: return 15 + random_between(0, 14) + random_between(0, 14);
 	default: return 0;
 	}
@@ -858,6 +848,11 @@ void break_target_block(void)
 		count = 1;
 	}
 	set_block(target_x, target_y, target_z, BLOCK_AIR);
+	/* BlockIce.harvestBlock: broken over something, it leaves its water */
+	if (block == BLOCK_ICE && !in_nether() && survival_active && !held_ench(EN_SILK_TOUCH)) {
+		int below = block_at(target_x, target_y - 1, target_z);
+		if (is_fluid(below) || is_collidable(below)) set_block(target_x, target_y, target_z, (BlockId)fluid_source(FLUID_WATER));
+	}
 	if (egg) {
 		/* one from being broken; broken by hand without Silk Touch, the drop lets out a second */
 		mobs_hatch_egg(target_x, target_y, target_z);
@@ -871,11 +866,14 @@ void break_target_block(void)
 		if (drop != BLOCK_AIR && count > 0) spawn_entity_item(target_x + 0.15f + entity_random() * 0.7f, target_y + 0.15f + entity_random() * 0.7f, target_z + 0.15f + entity_random() * 0.7f, drop, count);
 		if (can_harvest(block) && !(held_ench(EN_SILK_TOUCH) && silkable(block))) spawn_entity_xp(target_x + 0.5f, target_y + 0.5f, target_z + 0.5f, block_xp(block));
 		exhaustion += EXHAUSTION_PER_BREAK;
-		if (block_hardness(block) > 0.0f) {
+		int tool = item_def(hand_item())->tool;
+		if (tool == TOOL_SHEARS) {
+			/* ItemShears.onBlockDestroyed: only what they cut wears them, however soft */
+			if (is_leaf_block(block) || block == BLOCK_COBWEB || block == BLOCK_TALL_GRASS || block == BLOCK_FERN || is_vine(block) || block == BLOCK_TRIPWIRE) hand_item_damage(1);
+		} else if (block_hardness(block) > 0.0f) {
 			/* ItemTool.onBlockDestroyed costs 1, ItemSword 2; other items do not wear on blocks */
-			int tool = item_def(hand_item())->tool;
 			if (tool == TOOL_SWORD) hand_item_damage(2);
-			else if (tool == TOOL_PICKAXE || tool == TOOL_AXE || tool == TOOL_SHOVEL || tool == TOOL_SHEARS) hand_item_damage(1);
+			else if (tool == TOOL_PICKAXE || tool == TOOL_AXE || tool == TOOL_SHOVEL) hand_item_damage(1);
 		}
 	}
 	target_valid = 0;
@@ -906,7 +904,7 @@ static void merge_entities(f32 dt)
 			Entity *b = &entities[j];
 			f32 dx, dy, dz, dist, step;
 			if (!b->active || b->kind != a->kind) continue;
-			if (def->merge_same_block && (b->item != a->item || b->wear != a->wear || b->repair != a->repair || b->name != a->name || memcmp(b->ench, a->ench, sizeof a->ench))) continue;
+			if (def->merge_same_block && (b->item != a->item || b->wear != a->wear || b->repair != a->repair || b->name != a->name || b->tag != a->tag || memcmp(b->ench, a->ench, sizeof a->ench))) continue;
 			dx = a->x - b->x;
 			dy = a->y - b->y;
 			dz = a->z - b->z;
@@ -935,11 +933,12 @@ static void merge_entities(f32 dt)
 }
 
 /* Whether the player can take the entity now: XP always, a stack when the inventory has room for its block. */
+static f32 orb_wait; /* xpCooldown: one orb every two ticks */
 static int can_collect(const Entity *e)
 {
 	if (survival_active && health <= 0.0f) return 0; /* the dead pick nothing up */
 	switch (entity_def(e->kind)->carry) {
-	case CARRY_XP: return 1;
+	case CARRY_XP: return orb_wait <= 0.0f;
 	case CARRY_ITEM: return inventory_has_room(e->item);
 	default: return 0;
 	}
@@ -953,6 +952,7 @@ static void collect_entity(Entity *e)
 		add_experience(e->xp);
 		e->active = 0;
 		sound_play_orb();
+		orb_wait = 2.0f;
 		return;
 	}
 	give = e->count > 100000u ? 100000 : (int)e->count;
@@ -962,6 +962,7 @@ static void collect_entity(Entity *e)
 		proto.wear = e->wear;
 		proto.repair = e->repair;
 		proto.name = e->name;
+		proto.tag = e->tag;
 		memcpy(proto.ench, e->ench, sizeof proto.ench);
 		left = inventory_add_stack(&proto, give);
 	}
@@ -989,13 +990,13 @@ static int entity_blocked(f32 x, f32 y, f32 z, f32 hw, f32 h)
 }
 
 /* Share of its speed an entity keeps over one step. powf is slow, and every entity takes steps of the same length. */
-static struct { f32 dt, water, ground, air; } entity_drag;
+static struct { f32 dt, ice, ground, air; } entity_drag;
 
 static void set_entity_drag(f32 dt)
 {
 	if (entity_drag.dt == dt && entity_drag.air != 0.0f) return;
 	entity_drag.dt = dt;
-	entity_drag.water = powf(0.9f, dt);
+	entity_drag.ice = powf(0.9604f, dt);
 	entity_drag.ground = powf(0.588f, dt);
 	entity_drag.air = powf(0.98f, dt);
 }
@@ -1022,13 +1023,13 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 	here = block_at(bx, by, bz);
 	if (is_fluid(here) && fluid_kind(here) == FLUID_LAVA) {
 		spawn_smoke(e->x, e->y + 0.1f, e->z, 0.0f, 0.0f, 0.0f, 1.0f);
-		sound_play_fizz();
+		sound_play_burnt_at(e->x, e->y, e->z);
 		e->active = 0; /* burnt up: lava hits an item for 4 of its 5 health every tick */
 		return;
 	}
 	if (here == BLOCK_FIRE) {
 		spawn_smoke(e->x, e->y + 0.1f, e->z, 0.0f, 0.0f, 0.0f, 1.0f);
-		sound_play_fizz();
+		sound_play_burnt_at(e->x, e->y, e->z);
 		e->active = 0; /* fire deals 1 a tick to a 5 health item: gone in a quarter second, which is not worth a burning state here */
 		return;
 	}
@@ -1039,11 +1040,15 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 	if (entity_blocked(e->x, e->y, e->z, hw, h)) e->y += 0.1f * dt; /* EntityXPOrb and EntityItem push themselves out of a block they are inside */
 	e->vy -= (is_xp ? 0.03f : 0.04f) * dt;
 	if (is_fluid(here) && fluid_kind(here) == FLUID_WATER) {
-		/* water drags the entity and lifts it toward the surface */
-		e->vy += 0.045f * dt;
-		e->vx *= entity_drag.water;
-		e->vz *= entity_drag.water;
-		e->vy *= entity_drag.water;
+		if (!e->wet && e->vy < -0.1f) sound_play_wet_at(1, sqrtf(e->vy * e->vy + 0.2f * (e->vx * e->vx + e->vz * e->vz)), e->x, e->y, e->z);
+		e->wet = 1;
+		/* EntityItem.handleWaterMovement: it sinks as through air, and a current carries it */
+		f32 run[3];
+		if (water_current(bx, by, bz, run)) {
+			e->vx += run[0] * WATER_PUSH * dt;
+			e->vy += run[1] * WATER_PUSH * dt;
+			e->vz += run[2] * WATER_PUSH * dt;
+		}
 	}
 	if (is_xp && !spectator_mode) {
 		/* EntityXPOrb: a pull toward the player within eight blocks, strongest when close */
@@ -1086,6 +1091,10 @@ static void step_entity(Entity *e, f32 dt, f32 target_y)
 	e->z = nz;
 	/* EntityItem keeps 0.98 in the air and 0.6 * 0.98 on the ground; the same for an orb (0.6 * 0.98) */
 	f = e->ground ? entity_drag.ground : entity_drag.air;
+	if (e->ground && (e->vx != 0.0f || e->vz != 0.0f)) {
+		int under = block_at(floor_to_int(nx), floor_to_int(ny - 0.1f), floor_to_int(nz));
+		if (under == BLOCK_ICE || under == BLOCK_PACKED_ICE) f = entity_drag.ice; /* it slides */
+	}
 	e->vx *= f;
 	e->vz *= f;
 	e->vy *= entity_drag.air;
@@ -1102,6 +1111,7 @@ void update_entities(f32 ticks)
 	if (steps > 4) steps = 4;
 	set_entity_drag(ticks / (f32)steps);
 	merge_timer += ticks;
+	if (orb_wait > 0.0f) orb_wait -= ticks;
 	if (merge_timer >= 3.0f) {
 		merge_entities(merge_timer / 20.0f);
 		merge_timer = 0.0f;

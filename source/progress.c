@@ -90,7 +90,7 @@ void progress_update(f32 ticks)
 	else if (is_fluid(head)) stat_add(STAT_DIVE, (u32)(all * 100.0f + 0.5f));
 	else if (is_fluid(feet)) stat_add(STAT_SWIM, (u32)(level * 100.0f + 0.5f));
 	else if (player_flying) stat_add(STAT_FLY, (u32)(level * 100.0f + 0.5f));
-	else if (feet == BLOCK_LADDER || feet == BLOCK_VINE) { if (dy > 0.0f) stat_add(STAT_CLIMB, (u32)(dy * 100.0f + 0.5f)); }
+	else if (is_climbable(feet)) { if (dy > 0.0f) stat_add(STAT_CLIMB, (u32)(dy * 100.0f + 0.5f)); }
 	else {
 		if (on_ground) stat_add(STAT_WALK, (u32)(level * 100.0f + 0.5f));
 		else if (dy < 0.0f) stat_add(STAT_FALL, (u32)(-dy * 100.0f + 0.5f));

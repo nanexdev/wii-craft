@@ -1,3 +1,5 @@
+#include "ambience.h"
+#include "menu.h"
 #include "weather.h"
 #include "blocks.h"
 #include "enchant.h"
@@ -89,35 +91,34 @@ void weather_load(const WeatherRecord *in)
 	thunder = now.thundering ? 1.0f : 0.0f;
 }
 
+/* The weather goes on in the Overworld while the player is in the Nether or the End, but nothing of it is seen there. */
 f32 weather_rain(void)
 {
-	return rain;
+	return has_sky() ? rain : 0.0f;
 }
 
 f32 weather_thunder(void)
 {
-	return thunder * rain;
+	return has_sky() ? thunder * rain : 0.0f;
 }
 
 f32 weather_flash(void)
 {
-	return bolt_flash > 0 ? 1.0f : 0.0f;
+	return bolt_flash > 0 && has_sky() ? 1.0f : 0.0f;
 }
 
 int weather_precip(int x, int y, int z)
 {
 	WorldChunk *chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
 	const BiomeDef *def;
-	f32 temperature;
-	int id;
+	int id, biome;
 	if (!chunk) return 0;
-	def = biome_def(chunk->biome[x - chunk->chunk_x * CHUNK_SIZE][z - chunk->chunk_z * CHUNK_SIZE]);
+	biome = chunk->biome[x - chunk->chunk_x * CHUNK_SIZE][z - chunk->chunk_z * CHUNK_SIZE];
+	def = biome_def(biome);
 	id = def->legacy_id;
 	/* deserts, savannas and mesas have no rain at all */
 	if (id == 2 || id == 17 || id == 130 || (id >= 35 && id <= 39) || (id >= 163 && id <= 167)) return 0;
-	temperature = def->temperature;
-	if (y > 64) temperature -= (f32)(y - 64) * 0.05f / 30.0f;
-	return temperature < 0.15f ? 2 : 1;
+	return biome_freezes(biome, x, y, z) ? 2 : 1;
 }
 
 /* World.getPrecipitationHeight: the cell above the highest block that stops movement or is liquid. */
@@ -140,7 +141,7 @@ static int column_height(int x, int z)
 
 int weather_rains_on(int x, int y, int z)
 {
-	return rain > 0.2f && weather_precip(x, y, z) == 1 && y >= column_height(x, z);
+	return rain > 0.2f && has_sky() && weather_precip(x, y, z) == 1 && y >= column_height(x, z);
 }
 
 /* WorldInfo.updateWeather, one of the two timers. */
@@ -166,8 +167,15 @@ static void strike(void)
 	bolt_flash = 2;
 	bolt_seed = seed;
 	sound_play_thunder();
-	/* EntityLightningBolt: fire where it lands, and five points to whatever stands within three blocks */
-	if (block_at(x, y, z) == BLOCK_AIR && solid_at(x, y - 1, z)) set_block(x, y, z, BLOCK_FIRE);
+	sound_play_explosion_at(bolt_x, bolt_y, bolt_z);
+	/* EntityLightningBolt: fire where it lands and four tries beside it, on normal and hard, and five points to whatever stands within three blocks */
+	if (world_settings.difficulty >= DIFFICULTY_NORMAL) {
+		int i, fx = x, fy = y, fz = z;
+		for (i = 0; i < 5; ++i) {
+			if (block_at(fx, fy, fz) == BLOCK_AIR && is_opaque(block_at(fx, fy - 1, fz))) fire_light(fx, fy, fz);
+			fx = x + rnd(3) - 1; fy = y + rnd(3) - 1; fz = z + rnd(3) - 1;
+		}
+	}
 	mobs_lightning(bolt_x, bolt_y, bolt_z);
 	if (fabsf(player_x - bolt_x) < 3.0f && fabsf(player_z - bolt_z) < 3.0f && fabsf(player_y - PLAYER_EYE_HEIGHT - bolt_y) < 6.0f) player_struck();
 }
@@ -212,13 +220,14 @@ static void bolt_tick(void)
 static void rain_sounds(void)
 {
 	int x, z, y, i;
-	/* drops bouncing off whatever is open around the player */
-	for (i = 0; i < (int)(rain * 4.0f); ++i) {
+	/* EntityRenderer.addRainParticles: drops bouncing off whatever is open around the player, and lava smoking under them. The game throws a hundred a tick, too many for the frame here. */
+	for (i = 0; i < (int)(rain * rain * 20.0f); ++i) {
 		x = floor_to_int(player_x) + rnd(21) - 10;
 		z = floor_to_int(player_z) + rnd(21) - 10;
 		y = column_height(x, z);
 		if (y > (int)player_y + 8 || y < (int)player_y - 10 || weather_precip(x, y, z) != 1) continue;
-		spawn_splash((f32)x + rndf(), (f32)y + 0.1f, (f32)z + rndf(), 0.0f, 0.02f, 0.0f);
+		if (is_fluid(block_at(x, y - 1, z)) && fluid_kind(block_at(x, y - 1, z)) == FLUID_LAVA) spawn_smoke((f32)x + rndf(), (f32)y + 0.1f, (f32)z + rndf(), 0.0f, 0.0f, 0.0f, 1.0f);
+		else spawn_rain_drop((f32)x + rndf(), (f32)y + 0.1f, (f32)z + rndf());
 	}
 	if (sound_wait > 0.0f) return;
 	sound_wait = 8.0f + (f32)rnd(8);
@@ -241,6 +250,10 @@ static void weather_tick(void)
 	thunder = thunder < 0.0f ? 0.0f : thunder > 1.0f ? 1.0f : thunder;
 	clock_ticks += 1.0f;
 	if (clock_ticks >= 4096.0f) clock_ticks = 0.0f;
+	if (!has_sky()) {
+		bolt_alive = bolt_flash = 0;
+		return;
+	}
 	bolt_tick();
 	if (sound_wait > 0.0f) sound_wait -= 1.0f;
 	for (x = 0; x < HEIGHT_CACHE; ++x)
@@ -264,7 +277,7 @@ void weather_update(f32 ticks)
 
 static void weather_vertex(f32 x, f32 y, f32 z, u8 shade, u8 alpha, f32 u, f32 v)
 {
-	GX_Position3f32(x, y, z);
+	world_vertex(x, y, z);
 	GX_Color4u8(shade, shade, shade, alpha);
 	GX_TexCoord2f32(u, v);
 }
@@ -312,10 +325,10 @@ static void draw_bolt(void)
 				GX_Begin(GX_TRIANGLESTRIP, GX_VTXFMT6, 10);
 				for (k = 0; k < 5; ++k) {
 					f32 ax = k == 1 || k == 2 ? 1.0f : -1.0f, az = k == 2 || k == 3 ? 1.0f : -1.0f;
-					GX_Position3f32(bolt_x + cx + ax * below, y, bolt_z + cz + az * below);
+					world_vertex(bolt_x + cx + ax * below, y, bolt_z + cz + az * below);
 					GX_Color4u8(115, 115, 128, 76);
 					GX_TexCoord2f32(0.0f, 0.0f);
-					GX_Position3f32(bolt_x + px + ax * above, y + 16.0f, bolt_z + pz + az * above);
+					world_vertex(bolt_x + px + ax * above, y + 16.0f, bolt_z + pz + az * above);
 					GX_Color4u8(115, 115, 128, 76);
 					GX_TexCoord2f32(0.0f, 0.0f);
 				}
@@ -330,7 +343,7 @@ void weather_draw(void)
 {
 	int px = floor_to_int(player_x), py = floor_to_int(player_y), pz = floor_to_int(player_z), dx, dz, pass;
 	u8 shade;
-	if ((rain <= 0.0f && !bolt_alive) || frame_underwater || frame_in_lava) return;
+	if ((rain <= 0.0f && !bolt_alive) || !has_sky() || frame_underwater || frame_in_lava) return;
 	setup_mob_pipeline();
 	GX_SetNumTevStages(1);
 	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);

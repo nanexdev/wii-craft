@@ -52,6 +52,7 @@ void names_unpack(const u8 *data, u32 bytes)
 void stack_default_name(const ItemStack *stack, char *out, int size)
 {
 	if (stack->item == ITEM_POTION || stack->item == ITEM_SPLASH_POTION) potion_name(stack, out, size);
+	else if (stack->item == BLOCK_ANVIL && stack->wear) snprintf(out, (size_t)size, stack->wear > 1 ? "Very Damaged Anvil" : "Slightly Damaged Anvil");
 	else item_display_name(stack->item, out, size);
 }
 

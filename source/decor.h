@@ -2,7 +2,8 @@
 #include "common.h"
 
 /* The behaviour of the blocks of block2_list.h that do more than stand there. */
-int decor_usable(int block); /* takes the use press itself */
+int decor_usable(int block);
+int decor_takes(int block, int x, int y, int z); /* whether it takes the press with what is held */
 void decor_use(int x, int y, int z);
 int decor_use_item(int pressed); /* cocoa beans and bone meal on the targeted block */
 int decor_place(int item, int pressed); /* items and blocks that need more than one cell or some data; 1 when handled */

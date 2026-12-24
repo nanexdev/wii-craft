@@ -18,6 +18,7 @@ typedef struct {
 } BDataEntry;
 
 static BDataEntry bdata[BDATA_CAP];
+static u32 bdata_used; /* entries in state 1 */
 
 static u32 bdata_hash(int x, int y, int z)
 {
@@ -52,6 +53,7 @@ void bdata_set(int x, int y, int z, u8 value)
 		else {
 			/* A search stops at the first empty entry, so a freed entry may only be emptied when an empty one follows. Freed ones that pile up would make every miss walk the table. */
 			i = (u32)(e - bdata);
+			--bdata_used;
 			if (bdata[(i + 1) & (BDATA_CAP - 1)].state != 0) { e->state = 2; return; }
 			e->state = 0;
 			for (i = (i - 1) & (BDATA_CAP - 1); bdata[i].state == 2; i = (i - 1) & (BDATA_CAP - 1)) bdata[i].state = 0;
@@ -64,6 +66,7 @@ void bdata_set(int x, int y, int z, u8 value)
 		e = &bdata[i];
 		if (e->state != 1) {
 			e->x = x; e->z = z; e->y = (u8)y; e->value = value; e->state = 1;
+			++bdata_used;
 			return;
 		}
 	}
@@ -72,6 +75,12 @@ void bdata_set(int x, int y, int z, u8 value)
 void bdata_reset(void)
 {
 	memset(bdata, 0, sizeof bdata);
+	bdata_used = 0;
+}
+
+int bdata_room(void)
+{
+	return bdata_used < BDATA_CAP / 4 * 3;
 }
 
 u8 *bdata_pack(u32 *bytes)
@@ -110,7 +119,7 @@ TileEntity tiles[TILE_MAX];
 
 int tile_slot_count(int type)
 {
-	return type == TILE_CHEST ? TILE_SLOTS : type == TILE_BREWING ? BREW_SLOTS : type == TILE_DISPENSER ? 9 : type == TILE_HOPPER ? 5 : 3;
+	return type == TILE_CHEST ? TILE_SLOTS : type == TILE_BREWING ? BREW_SLOTS : type == TILE_DISPENSER ? 9 : type == TILE_HOPPER ? 5 : type == TILE_BEACON ? 1 : 3;
 }
 
 TileEntity *tile_find(int x, int y, int z)

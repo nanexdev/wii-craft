@@ -14,6 +14,7 @@ enum { BOOK_READ, BOOK_VIEW, BOOK_TYPE, BOOK_SIGN };
 /* Use with a book in the hand: opens it. Returns 1 when it did. */
 int books_use(int pressed);
 void book_input(const InputState *in);
+int book_typing(void);
 void book_close(void);
 /* The mode, the page shown from 0, how many there are, and its lines. 0 when no book is open. */
 int book_view(int *mode, int *page, int *count, const char (**lines)[BOOK_LINE_CHARS + 1]);

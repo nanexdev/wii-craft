@@ -170,6 +170,7 @@ void ps_guMtxConcat(const Mtx a, const Mtx b, Mtx ab)
 }
 void ps_guMtxScale(Mtx m, f32 x, f32 y, f32 z) { memset(m, 0, sizeof(Mtx)); m[0][0] = x; m[1][1] = y; m[2][2] = z; }
 void ps_guMtxTrans(Mtx m, f32 x, f32 y, f32 z) { ps_guMtxIdentity(m); m[0][3] = x; m[1][3] = y; m[2][3] = z; }
+void ps_guMtxTransApply(const Mtx a, Mtx b, f32 x, f32 y, f32 z) { ps_guMtxCopy(a, b); b[0][3] += x; b[1][3] += y; b[2][3] += z; }
 void ps_guMtxRotRad(Mtx m, const char axis, f32 rad)
 {
 	f32 s = sinf(rad), c = cosf(rad);

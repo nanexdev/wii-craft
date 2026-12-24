@@ -1,13 +1,15 @@
 from pathlib import Path
 import sys
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 TILE_SIZE = 16
 
 # Each cell holds its tile TILE_REPEAT x TILE_REPEAT times (see TILE_REPEAT in source/common.h).
-TILE_REPEAT = 4
+TILE_REPEAT = 2
+# Cells across, TINT_TILE_COUNT in source/common.h.
+TILE_COLUMNS = 32
 TILE_CELL = TILE_SIZE * TILE_REPEAT
 
 
@@ -41,7 +43,7 @@ def main():
 	output_dir = Path(sys.argv[1])
 	texture_dir = Path(__file__).resolve().parents[1] / "textures" / "blocks"
 
-	# Order must match GRASS_TOP_TILE, GRASS_OVERLAY_TILE, TALL_GRASS_TILE, FERN_TINT_TILE, the leaf tint tiles, VINE_TINT_TILE, LILY_PAD_TINT_TILE, GLASS_TINT_TILE and the DOUBLE_ tint tiles in source/common.h.
+	# Order must match GRASS_TOP_TILE, GRASS_OVERLAY_TILE, TALL_GRASS_TILE, FERN_TINT_TILE, the leaf tint tiles, VINE_TINT_TILE, LILY_PAD_TINT_TILE, GLASS_TINT_TILE the DOUBLE_ tint tiles and SPAWNER_TINT_TILE in source/common.h.
 	tint_tiles = (
 		load_tile(texture_dir, "grass_top.png"),
 		load_tile(texture_dir, "grass_side_overlay.png"),
@@ -52,14 +54,16 @@ def main():
 		load_tile(texture_dir, "leaves_acacia_opaque.png"),
 		load_tile(texture_dir, "leaves_big_oak_opaque.png"),
 		load_tile(texture_dir, "vine.png"),
-		load_tile(texture_dir, "waterlily.png"),
+		ImageChops.multiply(load_tile(texture_dir, "waterlily.png"), Image.new("RGBA", (TILE_SIZE, TILE_SIZE), (0x20, 0x80, 0x30, 255))), # BlockLilyPad has one colour in every biome
 		load_tile(texture_dir, "glass.png"),
 		load_tile(texture_dir, "double_plant_grass_bottom.png"),
 		load_tile(texture_dir, "double_plant_grass_top.png"),
 		load_tile(texture_dir, "double_plant_fern_bottom.png"),
 		load_tile(texture_dir, "double_plant_fern_top.png"),
+		load_image(texture_dir, "mob_spawner.png"), # in colour: the spawner is alpha tested here like glass, under a white tint
+		load_image(texture_dir, "reeds.png"), # in colour as well: BlockReed lays the grass tint over it
 	)
-	grass = Image.new("RGBA", (TILE_CELL * len(tint_tiles), TILE_CELL))
+	grass = Image.new("RGBA", (TILE_CELL * TILE_COLUMNS, TILE_CELL))
 	for tile_index, tile in enumerate(tint_tiles):
 		grass.paste(repeat_tile(tile), (tile_index * TILE_CELL, 0))
 	grass.save(output_dir / "grass_tint.png")

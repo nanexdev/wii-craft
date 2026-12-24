@@ -10,7 +10,10 @@ typedef struct {
 	f32 x, y, z, body_yaw, head_turn, head_pitch, walk, walk_amount, age, swing;
 	u8 sneaking, riding, blocking, aiming, invisible;
 	s8 armour[4]; /* material of the helmet, chestplate, leggings and boots, -1 for none */
-	int held, held_wear, head_block;
+	u32 dye[4]; /* the colour of a dyed leather piece, 0 for one that is not */
+	int held, held_wear, held_tag, head_block;
 	const u8 *held_ench;
 } PlayerPose;
 void draw_player_model(const PlayerPose *p);
+/* The same in a screen, unit_x and unit_y to a block, feet at x, y, z in view space, tilted back by some degrees and fully lit. */
+void draw_player_model_flat(const PlayerPose *p, f32 x, f32 y, f32 z, f32 unit_x, f32 unit_y, f32 tilt);

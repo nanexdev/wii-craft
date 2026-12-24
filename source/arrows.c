@@ -4,7 +4,11 @@
 #include "arrows.h"
 #include "enchant.h"
 #include "blocks.h"
+#include "blast.h"
 #include "gameplay.h"
+#include "menu.h"
+#include "particles.h"
+#include "world_edit.h"
 #include "items.h"
 #include "lighting.h"
 #include "mesh.h"
@@ -23,7 +27,6 @@
 #define ARROW_BOW_INACCURACY 1.0f
 #define ARROW_BOW_DAMAGE 2.0f
 #define ARROW_SKELETON_SPEED 1.6f
-#define ARROW_SKELETON_DIFFICULTY 2 /* normal: inaccuracy 14 - 2 * 4, damage bonus 2 * 0.11 */
 #define ARROW_IGNORE_SHOOTER_TICKS 5.0f
 #define ARROW_STEP 0.1f /* blocks between block collision samples */
 #define ARROW_SHOOTER_PLAYER (-1)
@@ -117,7 +120,7 @@ Arrow *arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f3
 {
 	Arrow *a = arrow_alloc();
 	f32 dx = tx - sx, dz = tz - sz, d3 = sqrtf(dx * dx + dz * dz), dy;
-	f32 inaccuracy = (f32)(14 - ARROW_SKELETON_DIFFICULTY * 4);
+	f32 inaccuracy = (f32)(14 - world_settings.difficulty * 4);
 	a->shooter = (s8)mob_index;
 	a->punch = a->flame = 0;
 	a->pickup = ARROW_NO_PICKUP;
@@ -129,9 +132,9 @@ Arrow *arrow_shoot_mob(int mob_index, f32 sx, f32 sy, f32 sz, f32 eye_height, f3
 		a->z += dz / d3;
 	}
 	dy = ty + target_height / 3.0f - a->y;
-	a->damage = power * 2.0f + arrow_gauss() * 0.25f + (f32)ARROW_SKELETON_DIFFICULTY * 0.11f;
+	a->damage = power * 2.0f + arrow_gauss() * 0.25f + (f32)world_settings.difficulty * 0.11f;
 	arrow_set_heading(a, dx, dy + d3 * 0.2f, dz, ARROW_SKELETON_SPEED, inaccuracy);
-	sound_play_bow(1.0f / (arrow_rand() * 0.4f + 0.8f));
+	sound_play_bow_at(1.0f / (arrow_rand() * 0.4f + 0.8f), sx, sy, sz);
 	return a;
 }
 
@@ -254,31 +257,6 @@ static f32 arrow_block_hit(const f32 a[3], const f32 b[3], int cell[3])
 	return -1.0f;
 }
 
-/* Fraction along a to b where the segment enters the box, or -1. */
-static f32 arrow_box_hit(const f32 a[3], const f32 b[3], const f32 lo[3], const f32 hi[3])
-{
-	f32 t0 = 0.0f, t1 = 1.0f;
-	int k;
-	for (k = 0; k < 3; ++k) {
-		f32 d = b[k] - a[k], ta, tb;
-		if (fabsf(d) < 1.0e-7f) {
-			if (a[k] < lo[k] || a[k] > hi[k]) return -1.0f;
-			continue;
-		}
-		ta = (lo[k] - a[k]) / d;
-		tb = (hi[k] - a[k]) / d;
-		if (ta > tb) {
-			f32 t = ta;
-			ta = tb;
-			tb = t;
-		}
-		if (ta > t0) t0 = ta;
-		if (tb < t1) t1 = tb;
-		if (t0 > t1) return -1.0f;
-	}
-	return t0;
-}
-
 /* Damage of a hit: ceil(speed * damage), plus up to half of that again for a critical arrow. */
 static int arrow_hit_damage(Arrow *a, f32 speed)
 {
@@ -293,7 +271,7 @@ static void arrow_stick(Arrow *a, const f32 start[3], const f32 end[3], f32 t, c
 	a->gx = (s16)cell[0];
 	a->gy = (s16)cell[1];
 	a->gz = (s16)cell[2];
-	a->block = (u8)block_at(cell[0], cell[1], cell[2]);
+	a->block = block_at(cell[0], cell[1], cell[2]);
 	a->x = start[0] + (end[0] - start[0]) * t;
 	a->y = start[1] + (end[1] - start[1]) * t;
 	a->z = start[2] + (end[2] - start[2]) * t;
@@ -307,7 +285,12 @@ static void arrow_stick(Arrow *a, const f32 start[3], const f32 end[3], f32 t, c
 	a->shake = ARROW_SHAKE_TICKS;
 	a->critical = 0;
 	a->stuck = 0.0f;
-	sound_play_bowhit();
+	sound_play_bowhit_at(a->x, a->y, a->z);
+	if (a->flame && a->block == BLOCK_TNT) {
+		/* BlockTNT.onEntityCollidedWithBlock: a burning arrow sets it off */
+		set_block(cell[0], cell[1], cell[2], BLOCK_AIR);
+		tnt_prime(cell[0] + 0.5f, (f32)cell[1], cell[2] + 0.5f, 80);
+	}
 }
 
 /* Player box grown by the arrow margin, used for mob arrows. */
@@ -315,7 +298,7 @@ static f32 arrow_player_hit(const f32 a[3], const f32 b[3])
 {
 	f32 lo[3] = { player_x - PLAYER_RADIUS - ARROW_HIT_MARGIN, player_y - PLAYER_EYE_HEIGHT - ARROW_HIT_MARGIN, player_z - PLAYER_RADIUS - ARROW_HIT_MARGIN };
 	f32 hi[3] = { player_x + PLAYER_RADIUS + ARROW_HIT_MARGIN, player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT + ARROW_HIT_MARGIN, player_z + PLAYER_RADIUS + ARROW_HIT_MARGIN };
-	return arrow_box_hit(a, b, lo, hi);
+	return segment_box_hit(a, b, lo, hi);
 }
 
 /* A stuck arrow can be picked up when the player stands near it. */
@@ -337,8 +320,16 @@ static void arrow_fly(Arrow *a, f32 ticks)
 	f32 end[3] = { a->x + a->vx * ticks, a->y + a->vy * ticks, a->z + a->vz * ticks };
 	f32 speed = sqrtf(a->vx * a->vx + a->vy * a->vy + a->vz * a->vz);
 	f32 block_t, best_t, t;
-	int cell[3], hit_mob = -1, hit_player = 0;
+	int cell[3], hit_mob = -1, hit_player = 0, thing;
 	a->age += ticks;
+	if (a->critical) {
+		/* EntityArrow.onUpdate: four stars a tick along the way of a full draw */
+		int i, n = (int)(4.0f * ticks + arrow_rand());
+		for (i = 0; i < n; ++i) {
+			f32 k = (f32)i / (f32)n * ticks;
+			spawn_crit(a->x + a->vx * k, a->y + a->vy * k, a->z + a->vz * k, -a->vx, -a->vy + 0.2f, -a->vz, 0);
+		}
+	}
 	block_t = arrow_block_hit(start, end, cell);
 	best_t = block_t >= 0.0f ? block_t : 2.0f;
 	if (a->shooter == ARROW_SHOOTER_PLAYER && projectile_deflect_path(start, end)) {
@@ -362,6 +353,18 @@ static void arrow_fly(Arrow *a, f32 ticks)
 			hit_player = 1;
 		}
 	}
+	t = best_t;
+	if ((thing = thing_on_path(start, end, ARROW_HIT_MARGIN, &t)) != 0) {
+		thing_struck(thing, (f32)arrow_hit_damage(a, speed), 0);
+		sound_play_bowhit_at(a->x, a->y, a->z);
+		a->active = 0;
+		return;
+	}
+	if (hit_mob >= 0 && mobs[hit_mob].kind == MOB_ENDERMAN) {
+		/* it is gone before the arrow arrives, which flies on */
+		mobs_arrow_damage(hit_mob, 0.0f, a->vx, a->vz);
+		hit_mob = -1;
+	}
 	/* EntityWither: armoured it turns every arrow, and it takes nothing from its own undead kind */
 	if (hit_mob >= 0 && (mobs_deflects_arrows(hit_mob) || (mobs[hit_mob].kind == MOB_WITHER && a->shooter >= 0 && mobs[a->shooter].kind == MOB_SKELETON))) {
 		/* EntityArrow: a blow that does nothing turns the arrow back */
@@ -384,20 +387,22 @@ static void arrow_fly(Arrow *a, f32 ticks)
 			mobs_arrow_damage(hit_mob, (f32)arrow_hit_damage(a, speed), a->vx, a->vz);
 			if (alive) mobs_shot_by_mob(hit_mob, a->shooter);
 		}
-		sound_play_bowhit();
+		sound_play_bowhit_at(a->x, a->y, a->z);
 		a->active = 0;
 		return;
 	}
 	if (hit_player) {
 		damage_kind = DMG_PROJECTILE;
-		if (hurt_player((f32)arrow_hit_damage(a, speed))) {
+		f32 hit = (f32)arrow_hit_damage(a, speed);
+		if (a->shooter >= 0) hit = difficulty_scaled_damage(hit); /* EntityDamageSource.isDifficultyScaled: a living shooter's arrow, not a dispenser's */
+		if (hurt_player(hit)) {
 			/* the knock comes from the shooter, as for DamageSource.causeArrowDamage; a shooter that is gone leaves the arrow's own line */
 			if (a->shooter >= 0 && a->shooter < MOB_MAX) player_knockback(mobs[a->shooter].x, mobs[a->shooter].z);
 			else player_knockback(a->x - a->vx, a->z - a->vz);
 			if (a->punch) player_push(a->vx / speed * 0.6f * (f32)a->punch, 0.1f, a->vz / speed * 0.6f * (f32)a->punch);
 			if (a->flame) player_burn_ticks = fmaxf(player_burn_ticks, 100.0f);
 		}
-		sound_play_bowhit();
+		sound_play_bowhit_at(a->x, a->y, a->z);
 		a->active = 0;
 		return;
 	}
@@ -410,12 +415,19 @@ static void arrow_fly(Arrow *a, f32 ticks)
 	a->z = end[2];
 	arrow_face_motion(a);
 	{
-		int in_water = is_fluid(block_at(floor_to_int(a->x), floor_to_int(a->y), floor_to_int(a->z)));
+		const int around = block_at(floor_to_int(a->x), floor_to_int(a->y), floor_to_int(a->z));
+		const int in_water = is_fluid(around) && fluid_kind(around) == FLUID_WATER;
+		if (is_fluid(around) && !in_water) a->flame = 1; /* lava sets it alight */
 		f32 keep = powf(in_water ? ARROW_WATER_DRAG : ARROW_DRAG, ticks);
 		a->vx *= keep;
 		a->vy *= keep;
 		a->vz *= keep;
 		a->vy -= ARROW_GRAVITY * ticks;
+		if (in_water) {
+			int i;
+			a->flame = 0; /* water puts it out */
+			for (i = 0; i < 4; ++i) spawn_bubble(a->x - a->vx * 0.25f, a->y - a->vy * 0.25f, a->z - a->vz * 0.25f, a->vx, a->vy, a->vz);
+		}
 	}
 	if (a->y < -64.0f) a->active = 0;
 }
@@ -488,7 +500,7 @@ static void arrow_vertex(const Arrow *a, int side, f32 px, f32 py, f32 pz, f32 u
 {
 	f32 p[3] = { px, py, pz }, w[3];
 	arrow_point(a, side, p, w);
-	GX_Position3f32(w[0], w[1], w[2]);
+	world_vertex(w[0], w[1], w[2]);
 	GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
 	GX_TexCoord2f32(u, v);
 }

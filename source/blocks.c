@@ -45,23 +45,26 @@ int block_fire_info(int block, int *encouragement)
 	if (block >= BLOCK_SPRUCE_STAIRS && block <= BLOCK_DARK_OAK_STAIRS_SOUTH_TOP) { enc = 5; flam = 20; }
 	else if (block >= BLOCK_WHITE_CARPET && block <= BLOCK_BLACK_CARPET) { enc = 60; flam = 20; }
 	else if (is_double_plant(block)) { enc = 60; flam = 100; }
+	/* 1.7.10 leaves these out: acacia and dark oak stairs, gates and dead bushes do not burn */
+	if (block >= BLOCK_ACACIA_STAIRS && block <= BLOCK_DARK_OAK_STAIRS_SOUTH_TOP) enc = flam = 0;
 	switch (block) {
 	case BLOCK_LOG: case BLOCK_BIRCH_LOG: case BLOCK_SPRUCE_LOG: case BLOCK_JUNGLE_LOG: case BLOCK_ACACIA_LOG: case BLOCK_DARK_OAK_LOG:
 		enc = 5; flam = 5; break;
 	case BLOCK_LEAVES: case BLOCK_BIRCH_LEAVES: case BLOCK_SPRUCE_LEAVES: case BLOCK_JUNGLE_LEAVES: case BLOCK_ACACIA_LEAVES: case BLOCK_DARK_OAK_LEAVES:
 		enc = 30; flam = 60; break;
 	case BLOCK_OAK_PLANKS: case BLOCK_SPRUCE_PLANKS: case BLOCK_BIRCH_PLANKS: case BLOCK_JUNGLE_PLANKS: case BLOCK_ACACIA_PLANKS: case BLOCK_DARK_OAK_PLANKS:
-	case BLOCK_OAK_FENCE: case BLOCK_FENCE_GATE:
+	case BLOCK_OAK_FENCE:
 		enc = 5; flam = 20; break;
 	case BLOCK_BOOKSHELF: enc = 30; flam = 20; break;
 	case BLOCK_HAY_BLOCK: enc = 60; flam = 20; break;
 	case BLOCK_COAL_BLOCK: enc = 5; flam = 5; break;
 	case BLOCK_TNT: enc = 15; flam = 100; break;
-	case BLOCK_TALL_GRASS: case BLOCK_FERN: case BLOCK_DEAD_BUSH: enc = 60; flam = 100; break;
+	case BLOCK_TALL_GRASS: case BLOCK_FERN: enc = 60; flam = 100; break;
 	default:
 		if (block >= BLOCK_OAK_SLAB && block <= BLOCK_DARK_OAK_SLAB_TOP) { enc = 5; flam = 20; }
 		else if (block >= BLOCK_OAK_STAIRS && block <= BLOCK_OAK_STAIRS_SOUTH_TOP) { enc = 5; flam = 20; }
 		else if (is_vine(block)) { enc = 15; flam = 100; }
+		else if (block == BLOCK_ROSE || block == BLOCK_DANDELION || (block >= BLOCK_BLUE_ORCHID && block <= BLOCK_OXEYE_DAISY)) { enc = 60; flam = 100; }
 		else if (block >= BLOCK_WHITE_WOOL && block <= BLOCK_BLACK_WOOL) { enc = 30; flam = 60; }
 		break;
 	}
@@ -104,6 +107,26 @@ int plant_ground_ok(int block, int ground)
 		return is_solid(ground) || ground == BLOCK_SUGAR_CANE;
 	default:
 		return is_solid(ground);
+	}
+}
+
+/* BlockBush.canPlaceBlockOn and its children: the ground a plant set down by hand takes, and holds on to. Wider than what the generator plants on. */
+int plant_ground_holds(int block, int ground)
+{
+	switch (block) {
+	case BLOCK_TALL_GRASS: case BLOCK_FERN: case BLOCK_ROSE: case BLOCK_DANDELION: case BLOCK_BLUE_ORCHID: case BLOCK_ALLIUM:
+	case BLOCK_HOUSTONIA: case BLOCK_RED_TULIP: case BLOCK_ORANGE_TULIP: case BLOCK_WHITE_TULIP: case BLOCK_PINK_TULIP: case BLOCK_OXEYE_DAISY:
+	case BLOCK_SUNFLOWER: case BLOCK_LILAC: case BLOCK_DOUBLE_TALLGRASS: case BLOCK_LARGE_FERN: case BLOCK_ROSE_BUSH: case BLOCK_PEONY:
+	case BLOCK_ACACIA_SAPLING: case BLOCK_OAK_SAPLING: case BLOCK_SPRUCE_SAPLING: case BLOCK_BIRCH_SAPLING: case BLOCK_JUNGLE_SAPLING: case BLOCK_DARK_OAK_SAPLING:
+		return ground == BLOCK_GRASS || ground == BLOCK_SNOWY_GRASS || ground == BLOCK_DIRT || ground == BLOCK_PODZOL || ground == BLOCK_FARMLAND;
+	case BLOCK_RED_MUSHROOM: case BLOCK_BROWN_MUSHROOM:
+		return is_opaque(ground);
+	case BLOCK_DEAD_BUSH:
+		return ground == BLOCK_SAND || ground == BLOCK_RED_SAND || ground == BLOCK_DIRT || ground == BLOCK_PODZOL || ground == BLOCK_TERRACOTTA || (ground >= BLOCK_WHITE_CLAY && ground <= BLOCK_BLACK_CLAY);
+	case BLOCK_SUGAR_CANE:
+		return ground == BLOCK_SUGAR_CANE || ground == BLOCK_GRASS || ground == BLOCK_SNOWY_GRASS || ground == BLOCK_DIRT || ground == BLOCK_PODZOL || ground == BLOCK_SAND || ground == BLOCK_RED_SAND;
+	default:
+		return plant_ground_ok(block, ground);
 	}
 }
 
@@ -166,6 +189,14 @@ static const u8 face_t_flip[6] = { 0, 1, 1, 1, 1, 1 };
 void model_face_texels(const f32 lo[3], const f32 hi[3], int face, int mirror, f32 st[4])
 {
 	int a = face_s_axis[face], b = face_t_axis[face];
+	if (mirror & 128) {
+		/* a torch's picture, wherever the stick stands: the two columns in the middle, from the tip down */
+		st[0] = 7.0f;
+		st[1] = 9.0f;
+		st[2] = face == 1 ? 13.0f : 6.0f;
+		st[3] = st[2] + (face < 2 ? 2.0f : 16.0f * (hi[1] - lo[1]));
+		return;
+	}
 	if (mirror & 64) {
 		/* the whole tile on the face, whatever its size */
 		int back = (mirror >> face) & 1;
@@ -221,6 +252,7 @@ int chest_texel(const ModelBox *box, int face, const f32 p[3], f32 *s, f32 *t)
 
 int model_bound_boxes(int block, unsigned links, ModelBox *out)
 {
+	if (block == BLOCK_LEVER) return lever_bounds(links, out);
 	if (block != BLOCK_CHEST && block != BLOCK_TRAPPED_CHEST) return model_boxes(block, links, out);
 	model_boxes(block, links & 7u, out);
 	return 1;
@@ -280,7 +312,7 @@ static ModelBox stair_box(const u8 lo[3], const u8 hi[3], int facing, int top, i
 	int xs[4] = { lo[0], hi[0], lo[0], hi[0] };
 	int zs[4] = { z0, z0, z1, z1 };
 	int i, min_x, max_x, min_z, max_z;
-	ModelBox box;
+	ModelBox box = { 0 }; /* every field: a stray faces pointer took the game down at a stair corner */
 	for (i = 0; i < 4; ++i) {
 		int rx = xs[i] - 8, rz = zs[i] - 8, t = 0;
 		switch (facing) {
@@ -468,12 +500,20 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		return 2;
 	}
 	if (block == BLOCK_END_PORTAL_FRAME) {
+		/* RenderBlocks.renderBlockEndPortalFrame turns the top, and the eye's, to where it faces: west, east, north, south */
+		static const u8 turns[4] = { 3, 1, 0, 2 };
 		out[0] = def->model[0];
+		out[0].rot = turns[links & 3u];
 		if (!(links & 4u)) return 1;
 		out[1] = out[0];
 		set_box(&out[1], 4, 13, 4, 12, 16, 12);
 		out[1].tile[0] = out[1].tile[1] = out[1].tile[2] = ENDFRAME_EYE_TILE;
 		return 2;
+	}
+	if (block == BLOCK_NETHER_PORTAL) {
+		out[0] = def->model[0];
+		if (links == 2u) set_box(&out[0], 6, 0, 0, 10, 16, 16);
+		return 1;
 	}
 	if (block == BLOCK_CAKE) {
 		/* each slice eaten takes 2/16 off the west side, which shows the inside */
@@ -486,9 +526,9 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		for (i = 0; i < count; ++i) out[i] = def->model[i];
 		if (links) {
 			int top = 6 + 3 * (int)(links > 3 ? 3 : links);
+			memset(&out[count], 0, sizeof out[count]);
 			set_box(&out[count], 2, top - 1, 2, 14, top, 14);
 			out[count].tile[0] = out[count].tile[1] = out[count].tile[2] = CAULDRON_WATER_TILE;
-			out[count].flip = out[count].front_mask = out[count].chest = out[count].rot = 0;
 			++count;
 		}
 		return count;
@@ -522,7 +562,7 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 		else set_box(&out[0], lo, 12 - h, 15 - w, hi, 12, 15);
 		return 1;
 	}
-	if (block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST) {
+	if (block == BLOCK_JACK_O_LANTERN || block == BLOCK_PUMPKIN || block == BLOCK_ENDER_CHEST) {
 		int dir = (int)(links & 7u);
 		if (dir < 2 || dir > 5) dir = 2;
 		for (i = 0; i < count; ++i) out[i] = def->model[i];
@@ -549,7 +589,7 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 	}
 	if (def->flags & BF_WALLBLOCK) {
 		/* BlockWall: a straight run with nothing on it has no post */
-		unsigned sides = links ? links & 15u : 3u;
+		unsigned sides = links & 15u;
 		out[0] = def->model[0];
 		if ((sides == 3u || sides == 12u) && !(links & 16u)) {
 			if (sides == 3u) set_box(&out[0], 0, 0, 5, 16, 13, 11);
@@ -584,6 +624,19 @@ int model_boxes(int block, unsigned links, ModelBox *out)
 	return count;
 }
 
+/* BlockFence.canConnectFenceTo and BlockWall.canConnectWallTo past their own kinds: a solid cube of an opaque material that is no gourd. */
+static int post_joins(int block)
+{
+	switch (block) {
+	case BLOCK_PUMPKIN: case BLOCK_JACK_O_LANTERN: case BLOCK_MELON: case BLOCK_ICE: case BLOCK_TNT: case BLOCK_GLOWSTONE: case BLOCK_PISTON: case BLOCK_STICKY_PISTON:
+		return 0;
+	case BLOCK_MOB_SPAWNER: case BLOCK_END_PORTAL_FRAME:
+		return 1;
+	default:
+		return is_opaque(block) && !is_leaves(block);
+	}
+}
+
 /* Links of a model cell: stairs corner shape, or the fence sides that join a fence or a solid block. */
 unsigned model_links(int block, int x, int y, int z)
 {
@@ -596,19 +649,25 @@ unsigned model_links(int block, int x, int y, int z)
 	if (is_pane(block)) {
 		for (side = 0; side < 4; ++side) {
 			int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
-			if (is_pane(neighbour) || is_solid(neighbour)) links |= 1u << side;
+			/* BlockPane.canPaneConnectToBlock: other panes, glass and full opaque cubes */
+			if (is_pane(neighbour) || is_opaque(neighbour) || neighbour == BLOCK_GLASS || (neighbour >= BLOCK_WHITE_STAINED_GLASS && neighbour <= BLOCK_BLACK_STAINED_GLASS)) links |= 1u << side;
 		}
 		return links;
 	}
 	if (is_wall_block(block)) {
 		for (side = 0; side < 4; ++side) {
 			int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
-			if (is_wall_block(neighbour) || neighbour == BLOCK_FENCE_GATE || (is_opaque(neighbour) && !is_leaves(neighbour))) links |= 1u << side;
+			if (is_wall_block(neighbour) || neighbour == BLOCK_FENCE_GATE || post_joins(neighbour)) links |= 1u << side;
 		}
 		/* bit 4 keeps the post under anything resting on the wall */
-		return (links ? links : 3u) | (block_at(x, y + 1, z) != BLOCK_AIR ? 16u : 0u);
+		return links | (block_at(x, y + 1, z) != BLOCK_AIR ? 16u : 0u);
 	}
-	if (block == BLOCK_CAKE || block == BLOCK_CAULDRON || block == BLOCK_FLOWER_POT || block == BLOCK_COCOA || block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST || block == BLOCK_END_PORTAL_FRAME) return bdata_get(x, y, z);
+	if (block == BLOCK_PUMPKIN) {
+		/* one that grew here faces any way; one set down keeps its facing */
+		int data = bdata_get(x, y, z);
+		return data ? (unsigned)data : 2u + ((((u32)x * 73428767u ^ (u32)z * 912931u ^ (u32)y * 42317861u) * 2654435769u) >> 30);
+	}
+	if (block == BLOCK_CAKE || block == BLOCK_CAULDRON || block == BLOCK_FLOWER_POT || block == BLOCK_COCOA || block == BLOCK_JACK_O_LANTERN || block == BLOCK_ENDER_CHEST || block == BLOCK_END_PORTAL_FRAME || block == BLOCK_NETHER_PORTAL) return bdata_get(x, y, z);
 	if (block == BLOCK_FURNACE || block == BLOCK_FURNACE_LIT || block == BLOCK_CHEST || block == BLOCK_TRAPPED_CHEST) return bdata_get(x, y, z);
 	if (block == BLOCK_FARMLAND) return bdata_get(x, y, z) > 0;
 	if (block == BLOCK_BED) return bdata_get(x, y, z);
@@ -616,9 +675,82 @@ unsigned model_links(int block, int x, int y, int z)
 	for (side = 0; side < 4; ++side) {
 		int neighbour = block_at(x + wall_dx[side], y, z + wall_dz[side]);
 		/* a fence joins its own kind, not the other wood or brick one */
-		if (neighbour == block || neighbour == BLOCK_FENCE_GATE || (is_solid(neighbour) && !is_leaves(neighbour))) links |= 1u << side;
+		if (neighbour == block || neighbour == BLOCK_FENCE_GATE || post_joins(neighbour)) links |= 1u << side;
 	}
 	return links;
+}
+
+/* How a block looks as an item (RenderItem and ItemBlock of 1.7.10): in its own shape, or as a flat picture off one of the three atlases. */
+int block_item_art(int block, int *tile)
+{
+	*tile = 0;
+	switch (block) {
+	case BLOCK_SUGAR_CANE: *tile = REEDS_ICON; return ITEM_ART_ITEM;
+	case BLOCK_HOPPER: *tile = HOPPER_ICON; return ITEM_ART_ITEM;
+	case BLOCK_BREWING_STAND: *tile = BREWING_STAND_ICON; return ITEM_ART_ITEM;
+	case BLOCK_LEVER: *tile = LEVER_TILE; return ITEM_ART_BLOCK;
+	case BLOCK_TRIPWIRE_HOOK: *tile = TRIPWIRE_HOOK_TILE; return ITEM_ART_BLOCK;
+	case BLOCK_REDSTONE_TORCH_ON: case BLOCK_RAIL: case BLOCK_POWERED_RAIL: case BLOCK_DETECTOR_RAIL: case BLOCK_ACTIVATOR_RAIL:
+		*tile = block_def(block)->tile[0];
+		return ITEM_ART_BLOCK;
+	case BLOCK_SNOW_LAYER: return ITEM_ART_SHAPE;
+	default: break;
+	}
+	if (is_pane(block)) {
+		*tile = block_def(block)->tile[1];
+		return ITEM_ART_BLOCK;
+	}
+	if (is_sprite(block)) {
+		*tile = sprite_tile(block);
+		return is_tinted_layer(sprite_layer(block)) ? ITEM_ART_TINT : ITEM_ART_BLOCK;
+	}
+	return ITEM_ART_SHAPE;
+}
+
+/* The boxes of a block drawn in its own shape as an item, or 0 for a plain cube. Each kind has the pose RenderBlocks.renderBlockAsItem and setBlockBoundsForItemRender give it. */
+int block_item_boxes(int block, ModelBox *out)
+{
+	const BlockDef *def = block_def(block);
+	int count, i;
+	if (block == BLOCK_SNOW_LAYER) {
+		memset(out, 0, sizeof *out);
+		set_box(out, 0, 0, 0, 16, 2, 16);
+		out->tile[0] = out->tile[1] = out->tile[2] = def->tile[0];
+		return 1;
+	}
+	if (!def->model_count) return 0;
+	if (def->flags & BF_STAIRS) return model_boxes(block + 4, 0, out); /* the high side at the back */
+	if (def->flags & BF_WALLBLOCK) return model_boxes(block, 3u | 16u, out);
+	if (is_fence(block)) {
+		for (i = 0; i < 4; ++i) out[i] = def->model[0];
+		set_box(&out[0], 6, 0, 0, 10, 16, 4);
+		set_box(&out[1], 6, 0, 12, 10, 16, 16);
+		set_box(&out[2], 7, 13, 0, 9, 15, 16);
+		set_box(&out[3], 7, 5, 0, 9, 7, 16);
+		return 4;
+	}
+	if (block == BLOCK_FENCE_GATE) {
+		for (i = 0; i < 3; ++i) out[i] = def->model[0];
+		set_box(&out[0], 7, 5, 0, 9, 16, 2);
+		set_box(&out[1], 7, 5, 14, 9, 16, 16);
+		set_box(&out[2], 7, 8, 0, 9, 15, 16);
+		return 3;
+	}
+	count = model_boxes(block, 0, out);
+	switch (block) {
+	case BLOCK_STONE_BUTTON: case BLOCK_WOOD_BUTTON: set_box(out, 5, 6, 6, 11, 10, 10); break;
+	case BLOCK_TRAPDOOR: set_box(out, 0, 6, 0, 16, 9, 16); break;
+	case BLOCK_STONE_PLATE: case BLOCK_WOOD_PLATE: case BLOCK_GOLD_PLATE: case BLOCK_IRON_PLATE: set_box(out, 0, 6, 0, 16, 10, 16); break;
+	default: break;
+	}
+	return count;
+}
+
+/* RenderBlocks turns most blocks a quarter in the inventory, which shows their west and south sides; the shapes it draws on their own show south and east. */
+int block_item_turned(int block)
+{
+	const BlockDef *def = block_def(block);
+	return !(def->flags & (BF_STAIRS | BF_FENCE | BF_WALLBLOCK)) && block != BLOCK_FENCE_GATE && block != BLOCK_CACTUS && block != BLOCK_DRAGON_EGG && block != BLOCK_BEACON && block != BLOCK_ANVIL;
 }
 
 /* Items that need a wall to hang on. */
@@ -646,8 +778,8 @@ u8 fluid_for_amount(int kind, int amount)
 
 int is_fluid_layer(int layer) { return layer == LAYER_LAVA || layer == LAYER_LAVA_FLOW || layer == LAYER_WATER; }
 
-/* Layers whose vertices use 16-bit positions (VTXFMT1 or VTXFMT5). Wall sprites need the fractional offsets of their plate. */
-int is_wide_layer(int layer) { return is_fluid_layer(layer) || layer == LAYER_WALL || layer == LAYER_VINE; }
+/* Layers whose vertices use 16-bit positions (VTXFMT1 or VTXFMT5). Wall sprites need the fractional offsets of their plate, plants that of their place in the cell. */
+int is_wide_layer(int layer) { return is_fluid_layer(layer) || layer == LAYER_CUTOUT || layer == LAYER_WALL || layer == LAYER_VINE || layer == LAYER_BLEND; }
 
 /* Tinted layers write a per-vertex tint in CLR1. */
 int is_tinted_layer(int layer) { return layer == LAYER_TINT || layer == LAYER_TINT_OPAQUE || layer == LAYER_WATER || layer == LAYER_VINE; }
@@ -679,7 +811,10 @@ int block_suffocates(int block)
 	switch (block) {
 	case BLOCK_LEAVES: case BLOCK_BIRCH_LEAVES: case BLOCK_SPRUCE_LEAVES: case BLOCK_JUNGLE_LEAVES: case BLOCK_ACACIA_LEAVES: case BLOCK_DARK_OAK_LEAVES:
 	case BLOCK_REDSTONE_BLOCK: /* it gives power, so the game does not count it */
+	case BLOCK_ICE: case BLOCK_TNT: case BLOCK_GLOWSTONE: case BLOCK_PISTON: case BLOCK_STICKY_PISTON:
 		return 0;
+	case BLOCK_MOB_SPAWNER: case BLOCK_END_PORTAL_FRAME: /* seen through, yet Block.isNormalCube counts them */
+		return 1;
 	default:
 		return is_opaque(block);
 	}
@@ -692,4 +827,17 @@ int cell_block(int cell)
 	for (i = 0; i < BLOCK2_COUNT; ++i)
 		if (block2_defs[i].cell == cell) return BLOCK2_FIRST + i;
 	return BLOCK_AIR;
+}
+
+/* BlockTorch.canPlaceTorchOn: an opaque top, a fence, a wall or glass. */
+int torch_floor_ok(int ground)
+{
+	if (is_fence(ground) || (block_def(ground)->flags & BF_WALLBLOCK)) return 1;
+	return is_solid(ground) && !is_leaves(ground) && ground != BLOCK_ICE;
+}
+
+/* What a torch, a ladder or a vine hangs on: a vine takes any cube, the others only a whole opaque one. */
+int wall_holds(int block, int wall)
+{
+	return block == BLOCK_VINE || is_vine(block) ? is_solid(wall) : is_solid(wall) && block_suffocates(wall);
 }

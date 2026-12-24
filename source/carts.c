@@ -39,10 +39,12 @@ typedef struct {
 	f32 old_x, old_y, old_z, old_yaw, yaw, tilt;
 	f32 push_x, push_z, damage, hit_time, fall;
 	int fuel, fuse, rock_dir;
+	int mob, bumped; /* 1 + the mob in it; whether a wall stopped it this tick */
 	TileEntity tile;
 } Cart;
 
 static Cart carts[CART_MAX];
+static void drawn_position(const Cart *c, f32 *x, f32 *y, f32 *z, f32 *heading);
 static int ridden = -1;
 static f32 tick_part;
 static u32 cart_ticks;
@@ -181,17 +183,21 @@ static void drop_contents(Cart *c)
 	}
 }
 
+static void blow_up(int index, f32 speed);
+
 /* EntityMinecart.killMinecart: the cart and what it carried come away separately. */
 static void break_cart(int index)
 {
 	Cart *c = &carts[index];
+	if (c->kind == CART_TNT && c->vx * c->vx + c->vz * c->vz >= 0.01f) c->fuse = 1; /* struck on the move it goes off */
 	static const u16 cargo[5] = { BLOCK_AIR, BLOCK_CHEST, BLOCK_FURNACE, BLOCK_TNT, 0 };
 	if (survival_active) {
 		spawn_entity_item(c->x, c->y, c->z, ITEM_MINECART, 1);
 		if (c->kind == CART_HOPPER) spawn_entity_item(c->x, c->y, c->z, BLOCK_HOPPER, 1);
 		else if (cargo[c->kind] != BLOCK_AIR) spawn_entity_item(c->x, c->y, c->z, cargo[c->kind], 1);
-		drop_contents(c);
 	}
+	drop_contents(c); /* in creative too: setDead spills it */
+	if (c->fuse == 1) blow_up(index, sqrtf(c->vx * c->vx + c->vz * c->vz));
 	c->active = 0;
 	if (ridden == index) carts_dismount();
 }
@@ -250,7 +256,7 @@ static void drag(Cart *c, int index)
 				c->vz *= 0.98f;
 			}
 		}
-		f = ridden == index ? 0.997f : 0.96f;
+		f = ridden == index || c->mob ? 0.997f : 0.96f;
 	}
 	c->vx *= f;
 	c->vy = 0.0f;
@@ -305,17 +311,17 @@ static void move_along(Cart *c, int index, int i, int j, int k, f32 forward)
 	c->y = y + CART_Y_OFFSET;
 	mx = c->vx;
 	mz = c->vz;
-	if (ridden == index) { mx *= 0.75f; mz *= 0.75f; }
+	if (ridden == index || c->mob) { mx *= 0.75f; mz *= 0.75f; }
 	if (mx < -CART_MAX_SPEED) mx = -CART_MAX_SPEED;
 	if (mx > CART_MAX_SPEED) mx = CART_MAX_SPEED;
 	if (mz < -CART_MAX_SPEED) mz = -CART_MAX_SPEED;
 	if (mz > CART_MAX_SPEED) mz = CART_MAX_SPEED;
 	if (move_axis(c, &c->x, mx)) {
-		if (c->kind == CART_TNT && fabsf(c->vx) > 0.3f) { blow_up(index, fabsf(c->vx)); return; }
+		c->bumped = 1;
 		c->vx = 0.0f;
 	}
 	if (move_axis(c, &c->z, mz)) {
-		if (c->kind == CART_TNT && fabsf(c->vz) > 0.3f) { blow_up(index, fabsf(c->vz)); return; }
+		c->bumped = 1;
 		c->vz = 0.0f;
 	}
 	if (ay && floor_to_int(c->x) - i == ax && floor_to_int(c->z) - k == az) c->y += (f32)ay;
@@ -379,8 +385,8 @@ static void off_rail(Cart *c, int index)
 		c->vy = 0.0f;
 	}
 	fell -= c->y;
-	if (move_axis(c, &c->x, c->vx)) c->vx = 0.0f;
-	if (move_axis(c, &c->z, c->vz)) c->vz = 0.0f;
+	if (move_axis(c, &c->x, c->vx)) { c->vx = 0.0f; c->bumped = 1; }
+	if (move_axis(c, &c->z, c->vz)) { c->vz = 0.0f; c->bumped = 1; }
 	if (fell > 0.0f) c->fall += fell;
 	if (c->on_ground) {
 		if (c->kind == CART_TNT && c->fall >= 3.0f) { blow_up(index, c->fall / 10.0f); return; }
@@ -438,10 +444,37 @@ static void jostle(int index)
 	for (i = 0; i <= CART_MAX; ++i) {
 		f32 ox, oz, dx, dz, d, scale;
 		Cart *b = i < CART_MAX ? &carts[i] : NULL;
-		if (b && (i == index || !b->active || fabsf(b->y - a->y) > CART_HEIGHT)) continue;
-		if (!b && (ridden >= 0 || spectator_mode || fabsf(player_y - PLAYER_EYE_HEIGHT - a->y) > 1.0f)) continue;
-		ox = b ? b->x : player_x;
-		oz = b ? b->z : player_z;
+		if (b) {
+			/* EntityMinecart.applyEntityCollision between two carts, done once a tick from each side */
+			f32 mean_x, mean_z;
+			if (i == index || !b->active || fabsf(b->y - a->y) > CART_HEIGHT || fabsf(b->x - a->x) >= 1.18f || fabsf(b->z - a->z) >= 1.18f) continue;
+			dx = a->x - b->x;
+			dz = a->z - b->z;
+			d = dx * dx + dz * dz;
+			if (d < 1.0e-4f) continue;
+			d = sqrtf(d);
+			/* only those in line with each other */
+			if (fabsf((dx * sinf(b->yaw) + dz * cosf(b->yaw)) / d) < 0.8f) continue;
+			scale = 0.05f / d * (d > 1.0f ? 1.0f / d : 1.0f);
+			dx *= scale;
+			dz *= scale;
+			mean_x = a->vx + b->vx;
+			mean_z = a->vz + b->vz;
+			if (a->kind == CART_FURNACE && b->kind != CART_FURNACE) {
+				b->vx = b->vx * 0.2f + a->vx - dx; b->vz = b->vz * 0.2f + a->vz - dz;
+				a->vx *= 0.95f; a->vz *= 0.95f;
+			} else if (b->kind == CART_FURNACE && a->kind != CART_FURNACE) {
+				a->vx = a->vx * 0.2f + b->vx + dx; a->vz = a->vz * 0.2f + b->vz + dz;
+				b->vx *= 0.95f; b->vz *= 0.95f;
+			} else {
+				b->vx = b->vx * 0.2f + mean_x * 0.5f - dx; b->vz = b->vz * 0.2f + mean_z * 0.5f - dz;
+				a->vx = a->vx * 0.2f + mean_x * 0.5f + dx; a->vz = a->vz * 0.2f + mean_z * 0.5f + dz;
+			}
+			continue;
+		}
+		if ((ridden >= 0 || spectator_mode || fabsf(player_y - PLAYER_EYE_HEIGHT - a->y) > 1.0f)) continue;
+		ox = player_x;
+		oz = player_z;
 		dx = ox - a->x;
 		dz = oz - a->z;
 		d = dx * dx + dz * dz;
@@ -451,8 +484,85 @@ static void jostle(int index)
 		dx = dx / d * scale * 0.05f;
 		dz = dz / d * scale * 0.05f;
 		a->vx -= dx; a->vz -= dz;
-		if (b) { b->vx += dx; b->vz += dz; }
 	}
+}
+
+int carts_seat(int index, int mob, f32 at[3])
+{
+	const Cart *c = &carts[index];
+	f32 heading;
+	if (!c->active || c->mob != mob + 1) return 0;
+	drawn_position(c, &at[0], &at[1], &at[2], &heading);
+	at[1] -= 0.3f;
+	return 1;
+}
+
+/* The mobs beside a cart push it, and an empty one on the move takes up the first it runs into. */
+static void pick_up(int index)
+{
+	Cart *c = &carts[index];
+	f32 speed = c->vx * c->vx + c->vz * c->vz;
+	int i;
+	if (c->mob && (!mobs[c->mob - 1].active || mobs[c->mob - 1].dying || mobs[c->mob - 1].seat != index + 1)) c->mob = 0;
+	for (i = 0; i < MOB_MAX; ++i) {
+		Mob *m = &mobs[i];
+		f32 dx, dz, d, reach;
+		if (!m->active || m->dying || m->seat || c->mob == i + 1) continue;
+		reach = CART_HALF + mobs_half_width(i) + 0.2f;
+		dx = m->x - c->x;
+		dz = m->z - c->z;
+		if (fabsf(dx) >= reach || fabsf(dz) >= reach || m->y >= c->y - CART_Y_OFFSET + CART_HEIGHT || m->y + mobs_height(i) <= c->y - CART_Y_OFFSET) continue;
+		if (c->kind == CART_RIDE && !c->mob && ridden != index && speed > 0.01f && !m->glue && !m->leash && m->kind != MOB_IRON_GOLEM && m->kind != MOB_SQUID && m->kind != MOB_BAT && m->kind != MOB_GHAST && m->kind < MOB_WITHER && !mobs_ridden(i)) {
+			c->mob = i + 1;
+			m->seat = (u8)(index + 1);
+			continue;
+		}
+		d = dx * dx + dz * dz;
+		if (d < 1.0e-4f) continue;
+		d = sqrtf(d);
+		d = 0.05f / d * (d > 1.0f ? 1.0f / d : 1.0f);
+		c->vx -= dx * d;
+		c->vz -= dz * d;
+	}
+}
+
+int carts_segment_hit(const f32 a[3], const f32 b[3], f32 margin, f32 *t)
+{
+	int i, best = -1;
+	for (i = 0; i < CART_MAX; ++i) {
+		const Cart *c = &carts[i];
+		f32 bottom = c->y - CART_Y_OFFSET, at;
+		f32 low[3] = { c->x - CART_HALF - margin, bottom - margin, c->z - CART_HALF - margin };
+		f32 high[3] = { c->x + CART_HALF + margin, bottom + CART_HEIGHT + margin, c->z + CART_HALF + margin };
+		if (!c->active || i == ridden) continue;
+		at = segment_box_hit(a, b, low, high);
+		if (at >= 0.0f && at < *t) { *t = at; best = i; }
+	}
+	return best;
+}
+
+void carts_hurt(int index, f32 amount, int blast)
+{
+	Cart *c = &carts[index];
+	if (index < 0 || index >= CART_MAX || !c->active) return;
+	c->rock_dir = -c->rock_dir;
+	c->hit_time = 10.0f;
+	c->damage += amount * 10.0f;
+	if (c->damage <= 40.0f) return;
+	if (blast && c->kind == CART_TNT) c->fuse = 1; /* next tick, not from inside the blast that reached it */
+	else break_cart(index);
+}
+
+int carts_place_of(int index, f32 at[3])
+{
+	if (!carts[index].active) return 0;
+	at[0] = carts[index].x; at[1] = carts[index].y; at[2] = carts[index].z;
+	return 1;
+}
+
+void carts_push(int index, f32 vx, f32 vy, f32 vz)
+{
+	carts[index].vx += vx; carts[index].vy += vy; carts[index].vz += vz;
 }
 
 static void cart_tick(int index, f32 forward)
@@ -464,10 +574,12 @@ static void cart_tick(int index, f32 forward)
 	if (c->hit_time > 0.0f) c->hit_time -= 1.0f;
 	if (c->damage > 0.0f) c->damage -= 1.0f;
 	if (c->fuse > 0) {
-		spawn_smoke(c->x, c->y + 0.5f, c->z, 0.0f, 0.02f, 0.0f, 1.0f);
+		spawn_smoke(c->x, c->y + 0.5f, c->z, 0.0f, 0.0f, 0.0f, 1.0f);
 		if (--c->fuse == 0) { blow_up(index, sqrtf(c->vx * c->vx + c->vz * c->vz)); return; }
 	}
 	jostle(index);
+	pick_up(index);
+	c->bumped = 0;
 	c->vy -= 0.04f;
 	i = floor_to_int(c->x); j = floor_to_int(c->y); k = floor_to_int(c->z);
 	if (is_rail(block_at(i, j - 1, k))) --j;
@@ -479,14 +591,19 @@ static void cart_tick(int index, f32 forward)
 		if (block == BLOCK_DETECTOR_RAIL) redstone_detector(i, j, k);
 		if (block == BLOCK_ACTIVATOR_RAIL && (bdata_get(i, j, k) & RAIL_POWERED) && c->kind == CART_TNT && c->fuse < 0) {
 			c->fuse = 80;
-			sound_play_fuse();
+			sound_play_fuse_at(c->x, c->y, c->z);
 		}
 	} else off_rail(c, index);
 	if (!c->active) return;
+	if (c->kind == CART_TNT && c->bumped) {
+		/* EntityMinecartTNT.onUpdate: against a wall with speed left, as past a bend */
+		f32 speed = c->vx * c->vx + c->vz * c->vz;
+		if (speed >= 0.01f) { blow_up(index, sqrtf(speed)); return; }
+	}
 	if (c->kind == CART_FURNACE) {
 		if (c->fuel > 0) --c->fuel;
 		if (c->fuel <= 0) c->push_x = c->push_z = 0.0f;
-		else if ((cart_ticks & 3) == 0) spawn_smoke(c->x, c->y + 0.8f, c->z, 0.0f, 0.02f, 0.0f, 1.5f);
+		else if (rand() % 4 == 0) spawn_smoke(c->x, c->y + 0.8f, c->z, 0.0f, 0.0f, 0.0f, 2.5f);
 	}
 	if (c->kind == CART_HOPPER && (cart_ticks & 3) == 0) {
 		/* an activator rail that has power locks it */
@@ -530,12 +647,36 @@ void carts_update(f32 forward, f32 ticks)
 		++cart_ticks;
 		for (i = 0; i < CART_MAX; ++i) {
 			Cart *c = &carts[i];
-			/* a cart whose ground is not loaded waits */
-			if (!c->active || !find_loaded_chunk(chunk_coordinate(floor_to_int(c->x)), chunk_coordinate(floor_to_int(c->z)))) continue;
+			/* a cart waits until the blocks around it are there */
+			if (!c->active || !ground_ready(c->x, c->z, 0.9f)) continue;
 			cart_tick(i, forward);
 		}
 	}
 	if (tick_part >= 1.0f) tick_part = 0.0f;
+	{
+		/* MovingSoundMinecart: a rumble that grows with the speed, louder from inside */
+		f32 best = 0.0f, bx = 0.0f, by = 0.0f, bz = 0.0f;
+		for (i = 0; i < CART_MAX; ++i) {
+			const Cart *c = &carts[i];
+			f32 speed, dx, dy, dz, loud;
+			if (!c->active) continue;
+			speed = sqrtf(c->vx * c->vx + c->vz * c->vz);
+			if (speed < 0.01f) continue;
+			if (i == ridden) loud = fminf(speed, 1.0f) * 0.75f + 0.05f;
+			else {
+				dx = c->x - player_x; dy = c->y - player_y; dz = c->z - player_z;
+				loud = fminf(speed, 0.5f) * 0.7f * (1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / 16.0f);
+			}
+			if (loud > best) { best = loud; bx = c->x; by = c->y; bz = c->z; }
+		}
+		sound_minecart(best, bx, by, bz);
+		best = 0.0f;
+		if (ridden >= 0 && carts[ridden].active) {
+			const f32 speed = sqrtf(carts[ridden].vx * carts[ridden].vx + carts[ridden].vz * carts[ridden].vz);
+			if (speed >= 0.01f) best = fminf(speed, 1.0f) * 0.75f;
+		}
+		sound_minecart_inside(best);
+	}
 	if (ridden >= 0) {
 		f32 x, y, z, heading;
 		drawn_position(&carts[ridden], &x, &y, &z, &heading);
@@ -612,16 +753,9 @@ int carts_in_view(void) { return under_crosshair() >= 0; }
 
 void carts_attack_view(void)
 {
-	int index = under_crosshair(), instant = !survival_active;
-	const ItemDef *def = item_def(hand_item());
-	Cart *c;
+	int index = under_crosshair();
 	if (index < 0) return;
-	c = &carts[index];
-	c->rock_dir = -c->rock_dir;
-	c->hit_time = 10.0f;
-	c->damage += effect_attack(1.0f + (f32)def->attack) * 10.0f;
-	if (!instant && c->damage <= 40.0f) return;
-	break_cart(index);
+	carts_hurt(index, survival_active ? effect_attack(1.0f + (f32)item_def(hand_item())->attack) : 100.0f, 0);
 }
 
 int carts_use_view(void)
@@ -642,6 +776,7 @@ int carts_use_view(void)
 		c->push_z = c->z - player_z;
 	} else if (c->kind == CART_RIDE && ridden < 0 && !mobs_riding() && !boats_riding()) {
 		ridden = index;
+		c->mob = 0; /* a mob in it gets out */
 		player_flying = 0;
 	}
 	return 1;
@@ -690,7 +825,7 @@ static const CartPart parts[6] = {
 	{ { 9, 4, 0 }, { -8, -9, -1 }, { 16, 8, 2 }, 0, 0, 0.0f, PI * 0.5f },
 	{ { 0, 4, -7 }, { -8, -9, -1 }, { 16, 8, 2 }, 0, 0, 0.0f, PI },
 	{ { 0, 4, 7 }, { -8, -9, -1 }, { 16, 8, 2 }, 0, 0, 0.0f, 0.0f },
-	{ { 0, 4, 0 }, { -9, -7, -1 }, { 18, 14, 1 }, 44, 10, -PI * 0.5f, 0.0f }
+	{ { 0, 4.1f, 0 }, { -9, -7, -1 }, { 18, 14, 1 }, 44, 10, -PI * 0.5f, 0.0f }
 };
 
 static void draw_cart(const Cart *c)
@@ -716,7 +851,7 @@ static void draw_cart(const Cart *c)
 			f32 lz = part->min[2] + ((n_c & 4) ? part->size[2] : 0);
 			f32 y1 = ly * cx - lz * sx, z1 = ly * sx + lz * cx;
 			f32 along = -(lx * cy + z1 * sy + part->pivot[0]) / 16.0f;
-			f32 up = -(y1 + part->pivot[1]) / 16.0f + 0.06f;
+			f32 up = -(y1 + part->pivot[1]) / 16.0f;
 			f32 side = (-lx * sy + z1 * cy + part->pivot[2]) / 16.0f;
 			f32 up2 = up * cosf(roll) - side * sinf(roll), along2;
 			side = up * sinf(roll) + side * cosf(roll);
@@ -739,7 +874,7 @@ static void draw_cart(const Cart *c)
 			model_box_uv(part->u, part->v, part->size[0], part->size[1], part->size[2], face, 64.0f, 32.0f, uv);
 			for (i = 0; i < 4; ++i) {
 				int corner = model_box_corners[face][i];
-				GX_Position3f32(world[corner][0], world[corner][1], world[corner][2]);
+				world_vertex(world[corner][0], world[corner][1], world[corner][2]);
 				GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
 				GX_TexCoord2f32(uv[i][0], uv[i][1]);
 			}
@@ -750,7 +885,8 @@ static void draw_cart(const Cart *c)
 
 void carts_draw(void)
 {
-	static const u16 cargo[5] = { BLOCK_AIR, BLOCK_CHEST, BLOCK_FURNACE, BLOCK_TNT, BLOCK_HOPPER };
+	static const u16 cargo[5] = { BLOCK_AIR, BLOCK_CHEST, BLOCK_FURNACE_LIT, BLOCK_TNT, BLOCK_HOPPER };
+	static const f32 above[5] = { 0.0f, 0.375f, 0.28125f, 0.28125f, 0.046875f }; /* getDefaultDisplayTileOffset, in sixteenths of three quarters */
 	int i, drawn = 0, loaded = 0;
 	for (i = 0; i < CART_MAX; ++i) {
 		const Cart *c = &carts[i];
@@ -761,6 +897,7 @@ void carts_draw(void)
 		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
 		if (!loaded) {
 			setup_mob_pipeline();
+			GX_SetCullMode(GX_CULL_FRONT); /* closed boxes: only the near faces, or the backs flicker through where two lie together */
 			GX_LoadTexObj(&cart_tex, GX_TEXMAP0);
 			loaded = 1;
 		}
@@ -772,11 +909,16 @@ void carts_draw(void)
 	GX_SetZCompLoc(GX_TRUE);
 	for (i = 0; i < CART_MAX; ++i) {
 		const Cart *c = &carts[i];
-		f32 x, y, z, heading;
+		f32 x, y, z, heading, swell = 1.0f;
 		if (!c->active || c->kind == CART_RIDE) continue;
 		drawn_position(c, &x, &y, &z, &heading);
 		if ((x - player_x) * (x - player_x) + (z - player_z) * (z - player_z) > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
-		/* a lit TNT cart flashes */
-		draw_cargo_block(cargo[c->kind], x, y + 0.35f, z, 0.75f, heading, c->fuse > 0 && (c->fuse / 5) % 2 == 0);
+		/* a lit TNT cart flashes, and swells before it goes */
+		if (c->fuse >= 0 && c->fuse < 10) {
+			swell = 1.0f - (f32)c->fuse / 10.0f;
+			swell = 1.0f + swell * swell * swell * swell * 0.3f;
+		}
+		draw_cargo_block(cargo[c->kind], x, y + above[c->kind], z, 0.75f * swell, heading, c->fuse > 0 && (c->fuse / 5) % 2 == 0);
 	}
+	GX_SetCullMode(GX_CULL_NONE);
 }

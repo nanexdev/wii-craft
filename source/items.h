@@ -36,6 +36,8 @@ const ItemDef *item_def(int item);
 int is_block_item(int item);
 int item_stack_max(int item);
 void consume_hand_item(void);
+/* One of the held stack turns into another item, as a bucket does when it is emptied: the last of a stack stays in the hand, otherwise the new item goes to the inventory, or to the ground when that is full. Creative keeps what it holds. */
+void hand_item_becomes(int item);
 void armor_damage(int piece, int amount);
 int player_level(void);
 void player_take_levels(int levels);
@@ -53,9 +55,6 @@ int item_icon(int item); /* the frame to draw for an item with a moving picture 
 void drop_stack(const ItemStack *stack); /* thrown out of the inventory */
 const EntityDef *entity_def(int kind);
 void open_inventory(void);
-int inventory_cursor_slot(void);
 void close_inventory(void);
-void inventory_move(int dx, int dy);
-void inventory_click(void);
 void break_target_block(void);
 void update_entities(f32 ticks);

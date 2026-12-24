@@ -55,10 +55,13 @@ def main():
         y = (index // COLUMNS) * TILE_SIZE
         atlas.paste(load_tile(name), (x, y))
 
-    # the liquid of a potion, tinted by the game, in the last tile (POTION_OVERLAY_ICON)
-    if len(names) > MAX_ITEMS - 1:
-        raise SystemExit("no tile left for the potion overlay")
-    atlas.paste(load_tile("potion_overlay.png"), ((COLUMNS - 1) * TILE_SIZE, (ROWS - 1) * TILE_SIZE))
+    # the last tiles, as common.h numbers them: three blocks whose item has a picture of its own, the leather overlays, a firework star's burst and a potion's liquid
+    extra = ["reeds.png", "hopper.png", "brewing_stand.png", "leather_helmet_overlay.png", "leather_chestplate_overlay.png", "leather_leggings_overlay.png",
+             "leather_boots_overlay.png", "fireworks_charge_overlay.png", "potion_overlay.png"]
+    if len(names) > MAX_ITEMS - len(extra):
+        raise SystemExit("no tiles left for the overlays")
+    for index, name in enumerate(extra, MAX_ITEMS - len(extra)):
+        atlas.paste(load_tile(name), ((index % COLUMNS) * TILE_SIZE, (index // COLUMNS) * TILE_SIZE))
 
     atlas.save(sys.argv[1])
     print(f"item atlas: {len(names)} tiles")

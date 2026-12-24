@@ -1,6 +1,7 @@
 #include "effects.h"
 #include "items.h"
 #include "gameplay.h"
+#include "particles.h"
 #include "state.h"
 #include <string.h>
 
@@ -37,6 +38,41 @@ void effects_clear(void)
 	absorption = 0.0f;
 }
 
+/* PotionHelper.calcPotionLiquidColor: the mean of the colours of all that works on the player, each counted once a level. 0 with none. */
+static u32 effects_colour(void)
+{
+	static const u32 colour[FX_COUNT] = { 0, 0x7CAFC6, 0x5A6C81, 0xD9C043, 0x4A4217, 0x932423, 0xF82423, 0x430A09, 0x786297, 0x551D4A, 0xCD5CAB, 0x99453A,
+		0xE49A3A, 0x2E5299, 0x7F8392, 0x1F1F23, 0x1F1FA1, 0x587653, 0x484D48, 0x4E9331, 0x352A27, 0xF87D23, 0x2552A5 };
+	u32 r = 0, g = 0, b = 0, n = 0;
+	int id;
+	for (id = 1; id < FX_COUNT; ++id) {
+		u32 weight = (u32)(effects[id].amp + 1);
+		if (effects[id].ticks <= 0) continue;
+		r += (colour[id] >> 16 & 255u) * weight;
+		g += (colour[id] >> 8 & 255u) * weight;
+		b += (colour[id] & 255u) * weight;
+		n += weight;
+	}
+	return n ? (r / n) << 16 | (g / n) << 8 | b / n : 0;
+}
+
+/* EntityLivingBase.updatePotionEffects: swirls round the body every other tick, or one tick in fifteen when unseen */
+static void effect_swirls(void)
+{
+	static u32 seed = 0x3C6EF372u;
+	const u32 colour = effects_colour();
+	f32 r[3];
+	int i;
+	if (!colour) return;
+	for (i = 0; i < 3; ++i) {
+		seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+		r[i] = (f32)(seed >> 8) * (1.0f / 16777216.0f);
+	}
+	seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+	if ((seed >> 8) % (effects[FX_INVIS].ticks > 0 ? 15u : 2u)) return;
+	spawn_spell(player_x + (r[0] - 0.5f) * PLAYER_RADIUS * 2.0f, player_y - PLAYER_EYE_HEIGHT + r[1] * PLAYER_HEIGHT, player_z + (r[2] - 0.5f) * PLAYER_RADIUS * 2.0f, 0.0f, 0.0f, 0.0f, colour, 0);
+}
+
 static int due(int id, int base)
 {
 	int interval = base >> effects[id].amp;
@@ -48,12 +84,13 @@ void effects_update(f32 ticks)
 {
 	static f32 carry;
 	int steps, id;
-	if (!survival_active) return;
+	if (spectator_mode) return;
 	carry += ticks;
 	steps = (int)carry;
 	carry -= (f32)steps;
 	if (steps > 10) steps = 10;
 	while (steps-- > 0) {
+		effect_swirls();
 		for (id = 1; id < FX_COUNT; ++id) {
 			if (effects[id].ticks <= 0) continue;
 			switch (id) {

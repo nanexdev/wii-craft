@@ -1,5 +1,6 @@
 /* EntityRenderer.orientCamera and RenderPlayer: where the camera goes, and how the player's own body stands. */
 #include "player_view.h"
+#include "stack_data.h"
 #include "arrows.h"
 #include "blocks.h"
 #include "boats.h"
@@ -121,11 +122,30 @@ static int material_of(int slot)
 	}
 }
 
-void player_view_draw(void)
+/* What the player wears and holds. */
+static PlayerPose dressed(void)
 {
 	PlayerPose p = pose;
 	int i, item;
+	p.invisible = effect_amp(FX_INVIS) >= 0;
+	item = inventory[hotbar_selection].count ? inventory[hotbar_selection].item : hand_item();
+	p.held = item;
+	p.held_wear = inventory[hotbar_selection].count ? inventory[hotbar_selection].wear : 0;
+	p.held_tag = inventory[hotbar_selection].count ? inventory[hotbar_selection].tag : 0;
+	p.held_ench = inventory[hotbar_selection].count ? inventory[hotbar_selection].ench : NULL;
+	for (i = 0; i < 4; ++i) p.armour[i] = (s8)material_of(i);
+	for (i = 0; i < 4; ++i) p.dye[i] = armor[i].count && is_leather_armor(armor[i].item) && leather_dyed(armor[i].tag) ? leather_rgb(armor[i].tag) : 0;
+	p.head_block = 0;
+	if (armor[0].count && armor[0].item == BLOCK_PUMPKIN) p.head_block = BLOCK_PUMPKIN;
+	if (armor[0].count && armor[0].item >= ITEM_SKULL_CREEPER && armor[0].item <= ITEM_SKULL_ZOMBIE) p.head_block = BLOCK_SKULL_BLOCK_CREEPER + armor[0].item - ITEM_SKULL_CREEPER;
+	return p;
+}
+
+void player_view_draw(void)
+{
+	PlayerPose p;
 	if (!moved) return; /* the body is only seen from outside */
+	p = dressed();
 	p.x = saved[0];
 	p.y = saved[1] - PLAYER_EYE_HEIGHT;
 	p.z = saved[2];
@@ -136,15 +156,19 @@ void player_view_draw(void)
 	p.riding = (u8)(mobs_riding() || boats_riding() || carts_riding());
 	p.blocking = (u8)player_blocking();
 	p.aiming = bow_charge() > 0.0f;
-	p.invisible = effect_amp(FX_INVIS) >= 0;
-	item = inventory[hotbar_selection].count ? inventory[hotbar_selection].item : hand_item();
-	p.held = item;
-	p.held_wear = inventory[hotbar_selection].count ? inventory[hotbar_selection].wear : 0;
-	p.held_ench = inventory[hotbar_selection].count ? inventory[hotbar_selection].ench : NULL;
-	for (i = 0; i < 4; ++i) p.armour[i] = (s8)material_of(i);
-	p.head_block = 0;
-	if (armor[0].count && armor[0].item >= ITEM_SKULL_CREEPER && armor[0].item <= ITEM_SKULL_ZOMBIE) p.head_block = BLOCK_SKULL_BLOCK_CREEPER + armor[0].item - ITEM_SKULL_CREEPER;
 	draw_player_model(&p);
+}
+
+/* In the inventory: across and up are how far the cursor lies to the left of and above the look, as GuiInventory's arc tangents. The body turns by half of what the head does. */
+void player_view_portrait(f32 x, f32 y, f32 z, f32 unit_x, f32 unit_y, f32 across, f32 up)
+{
+	const f32 twenty = 20.0f * PI / 180.0f;
+	PlayerPose p = dressed();
+	p.x = p.y = p.z = p.walk_amount = p.swing = 0.0f;
+	p.body_yaw = -across * twenty;
+	p.head_turn = across * twenty;
+	p.head_pitch = up * twenty;
+	draw_player_model_flat(&p, x, y, z, unit_x, unit_y, -up * 20.0f);
 }
 
 /* RenderFish: out to the right and ahead of the body */

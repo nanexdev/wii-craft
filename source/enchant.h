@@ -12,11 +12,12 @@ enum {
 };
 
 /* What a hit is made of, for the protection enchantments. Set before hurting the player; it goes back to generic after each hit. */
-enum { DMG_GENERIC, DMG_FIRE, DMG_FALL, DMG_BLAST, DMG_PROJECTILE, DMG_STARVE };
+enum { DMG_GENERIC, DMG_FIRE, DMG_FALL, DMG_BLAST, DMG_PROJECTILE, DMG_STARVE, DMG_MAGIC };
 extern int damage_kind;
 
 int ench_level(const ItemStack *stack, int ench);
 int ench_count(const ItemStack *stack);
+int ench_max(int ench); /* its highest level */
 int ench_add(ItemStack *stack, int ench, int level); /* replaces the same one; 0 when all the places are taken */
 /* "Sharpness III" for the i-th enchantment of a stack. */
 void ench_name(const ItemStack *stack, int i, char *out, int size);

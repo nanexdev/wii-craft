@@ -7,6 +7,7 @@
 #include "items.h"
 #include "lighting.h"
 #include "mesh.h"
+#include "player_view.h"
 #include "state.h"
 #include "world.h"
 #include "worldgen.h"
@@ -117,7 +118,7 @@ static void frame_rotate(HandFrame *frame, f32 deg, int axis)
 /* True for blocks drawn as 3D boxes; sprites use the flat frame. */
 static int is_3d_held(int block)
 {
-	return !is_sprite(block) && (is_model(block) || is_solid(block));
+	return !block_item_flat(block) && (is_model(block) || is_solid(block) || is_partial(block));
 }
 
 /* Camera walk sway for the whole hand pass, as vanilla setupViewBobbing, at HAND_BOB_SCALE. */
@@ -402,7 +403,7 @@ static void draw_held_flat(const HandFrame *frame, int item, GXColor light)
 	const ItemStack *held = &inventory[hotbar_selection];
 	int real = held->count && held->item == equip_item; /* the drawn item can be a bow or rod frame of the held one */
 	flat_item_source(&src, item, light);
-	flat_item_stack(&src, real ? equip_item : item, real ? held->wear : 0, real ? held->ench : NULL, GX_VTXFMT6, hand_flat_point, frame, 1);
+	flat_item_stack(&src, real ? equip_item : item, real ? held->wear : 0, real ? held->tag : 0, real ? held->ench : NULL, GX_VTXFMT6, hand_flat_point, frame, 1);
 }
 
 /* Draws a held block as a 3D model, cube, or flat sprite. */
@@ -410,15 +411,15 @@ static void draw_held_block(const HandFrame *frame, int block, GXColor light)
 {
 	static const f32 cube_lo[3] = { 0.0f, 0.0f, 0.0f };
 	static const f32 cube_hi[3] = { 1.0f, 1.0f, 1.0f };
-	if (is_model(block) && !is_sprite(block)) {
-		ModelBox boxes[FENCE_MAX_BOXES];
-		int count = model_boxes(block, 0, boxes), i;
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int count = is_3d_held(block) ? block_item_boxes(block, boxes) : 0, i;
+	if (count) {
 		for (i = 0; i < count; ++i) {
 			f32 lo[3], hi[3];
 			model_bounds(block, &boxes[i], lo, hi);
 			draw_block_box(frame, lo, hi, block, &boxes[i], light);
 		}
-	} else if (is_solid(block) && !is_sprite(block)) {
+	} else if (is_3d_held(block)) {
 		draw_block_box(frame, cube_lo, cube_hi, block, NULL, light);
 	} else {
 		draw_held_flat(frame, block, light);
@@ -460,14 +461,14 @@ void hand_update(f32 ticks)
 	swing_progress = swing_active ? swing_ticks / HAND_SWING_TICKS : 0.0f;
 }
 
-/* Writes the far plane into depth, so world geometry cannot occlude the hand. */
-static void clear_hand_depth(void)
+/* Writes the far plane into depth, so world geometry cannot occlude the hand, nor, with the whole view cleared, the flames. */
+static void clear_hand_depth(int whole)
 {
-	static const f32 corners[4][2] = { { -200.0f, -200.0f }, { 200.0f, -200.0f }, { 200.0f, 200.0f }, { -200.0f, 200.0f } };
+	static const f32 corners[4][2] = { { -1.5f, -1.5f }, { 1.5f, -1.5f }, { 1.5f, 1.5f }, { -1.5f, 1.5f } }; /* of the distance, wider than any view */
 	const f32 z = -PROJECTION_FAR * 0.999f;
 	/* Held items and the arm sit in the lower right, so the clear only fills that region. */
-	u32 x0 = viewport_x + viewport_width * 3 / 10;
-	u32 y0 = viewport_y + viewport_height * 3 / 10;
+	u32 x0 = viewport_x + (whole ? 0 : viewport_width * 3 / 10);
+	u32 y0 = viewport_y + (whole ? 0 : viewport_height * 3 / 10);
 	int i;
 	GX_SetScissor(x0, y0, viewport_x + viewport_width - x0, viewport_y + viewport_height - y0);
 	GX_SetCullMode(GX_CULL_NONE);
@@ -475,7 +476,7 @@ static void clear_hand_depth(void)
 	GX_SetColorUpdate(GX_FALSE);
 	GX_Begin(GX_QUADS, GX_VTXFMT6, 4);
 	for (i = 0; i < 4; ++i) {
-		GX_Position3f32(corners[i][0], corners[i][1], z);
+		GX_Position3f32(corners[i][0] * PROJECTION_FAR, corners[i][1] * PROJECTION_FAR, z);
 		GX_Color4u8(0, 0, 0, 0);
 		GX_TexCoord2f32(0.0f, 0.0f);
 	}
@@ -494,8 +495,8 @@ void hand_rod_tip(f32 out[3])
 	frame_point(&frame, tip, out);
 }
 
-/* Draws the arm when the hand is empty, otherwise the held item in its place, as vanilla renderItemInFirstPerson. */
-void draw_first_person_hand(void)
+/* Draws the arm when the hand is empty, otherwise the held item in its place, as vanilla renderItemInFirstPerson. The pipeline and the cleared depth are the caller's. */
+static void draw_hand(void)
 {
 	GXColor light = light_color_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
 	int item = equip_item;
@@ -506,8 +507,6 @@ void draw_first_person_hand(void)
 		item = drawn >= 18.0f ? ITEM_BOW_PULLING_2 : drawn > 13.0f ? ITEM_BOW_PULLING_1 : ITEM_BOW_PULLING_0;
 	}
 	if (item == ITEM_FISHING_ROD && fishing_active()) item = ITEM_FISHING_ROD_CAST;
-	setup_hand_pipeline();
-	clear_hand_depth();
 	if (item == BLOCK_AIR) {
 		arm_frame(&frame);
 		draw_arm(&frame, light);
@@ -516,6 +515,48 @@ void draw_first_person_hand(void)
 		if (is_block_item(item) && is_3d_held(item)) draw_held_block(&frame, item, light);
 		else draw_held_flat(&frame, item, light);
 	}
+}
+
+/* ItemRenderer.renderFireInFirstPerson: two panes a block wide, half a block before the eyes, set 0.24 to either side and 0.3 down and turned ten degrees inwards.
+ * Both carry fire_layer_1 mirrored, at full brightness and nine tenths opaque. They test and write depth, so a pane hides what of the other lies behind it,
+ * the clear texels too, and the hand can reach through. The view is the hand's, 70 degrees whatever the world has, and does not bob. */
+static void draw_fire_in_view(void)
+{
+	const u32 frame = (u32)(ticks_to_millisecs(gettime()) / 50u) % 32u;
+	const f32 turn_cos = cosf(10.0f * PI / 180.0f), turn_sin = sinf(10.0f * PI / 180.0f);
+	const f32 v0 = ((f32)frame + 0.01f) / 32.0f, v1 = ((f32)frame + 0.99f) / 32.0f;
+	Mtx44 projection;
+	int side, k;
+	setup_hand_pipeline(); /* an enchanted item leaves its glint's */
+	guPerspective(projection, 70.0f, display_aspect, PROJECTION_NEAR, PROJECTION_FAR);
+	GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+	GX_SetNumTevStages(1);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+	GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+	GX_LoadTexObj(&fire_texture, GX_TEXMAP0);
+	GX_Begin(GX_QUADS, GX_VTXFMT6, 8);
+	for (side = 1; side >= -1; side -= 2) {
+		for (k = 0; k < 4; ++k) {
+			const f32 x = k == 1 || k == 2 ? 0.5f : -0.5f, y = k >= 2 ? 0.5f : -0.5f, z = -0.5f;
+			/* the right pane first, turned by minus ten degrees about the upright */
+			GX_Position3f32(x * turn_cos - z * turn_sin * (f32)side + 0.24f * (f32)side, y - 0.3f, x * turn_sin * (f32)side + z * turn_cos);
+			GX_Color4u8(255, 255, 255, 230);
+			GX_TexCoord2f32(x < 0.0f ? 0.998f : 0.502f, y < 0.0f ? v1 : v0); /* the right half of the strip is fire_layer_1 */
+		}
+	}
+	GX_End();
+	GX_LoadProjectionMtx(projection_matrix, GX_PERSPECTIVE);
+}
+
+/* EntityRenderer.renderHand: nothing of this from outside or in bed. */
+void draw_first_person_view(int with_hand)
+{
+	const int burning = player_burn_ticks > 0.0f;
+	if (spectator_mode || view_mode != VIEW_FIRST || player_sleeping() || (!with_hand && !burning)) return;
+	setup_hand_pipeline();
+	clear_hand_depth(burning);
+	if (with_hand) draw_hand();
+	if (burning) draw_fire_in_view();
 	GX_SetCullMode(GX_CULL_NONE);
 	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
 	GX_SetZCompLoc(GX_TRUE);

@@ -1,4 +1,5 @@
 #include "books.h"
+#include "sound.h"
 #include <stdlib.h>
 #include <string.h>
 #include "container.h"
@@ -76,6 +77,11 @@ static void sign_book(void)
 	close_inventory();
 }
 
+int book_typing(void)
+{
+	return open_mode == BOOK_TYPE || open_mode == BOOK_SIGN;
+}
+
 void book_input(const InputState *in)
 {
 	Book *b = book_of(open_book);
@@ -97,12 +103,15 @@ void book_input(const InputState *in)
 		close_inventory();
 		return;
 	}
+	const int was = open_page;
 	if ((in->pressed & (IN_LEFT | IN_TAB_PREV)) && open_page > 0) --open_page;
 	if (in->pressed & (IN_RIGHT | IN_TAB_NEXT)) {
 		if (open_page + 1 < b->pages) ++open_page;
 		else if (open_mode == BOOK_VIEW && b->pages < BOOK_PAGES) open_page = b->pages++; /* turning past the last page adds one */
 	}
+	if (open_page != was) sound_play_click();
 	if (open_mode != BOOK_VIEW) return;
+	if (in->pressed & (IN_SELECT | IN_CYCLE)) sound_play_click();
 	if (in->pressed & IN_SELECT) {
 		keyboard_open(b->text[open_page][0], BOOK_LINES, BOOK_LINE_CHARS + 1, BOOK_LINE_CHARS, BOOK_LINE_WIDTH);
 		open_mode = BOOK_TYPE;

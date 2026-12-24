@@ -5,6 +5,8 @@
 void farm_register(int x, int y, int z);
 void farm_rescan(void); /* after a world loads: finds farmland and crops among the block edits */
 void farm_update(f32 ticks);
+/* A random tick of a cane or cactus the land came with: those are not on the list of growing cells. */
+void farm_wild_tick(int block, int x, int y, int z);
 int farm_use_hoe(int x, int y, int z);
 int farm_plant(int item, int x, int y, int z); /* x, y, z is the air cell above the farmland */
 int farm_bonemeal(int x, int y, int z);

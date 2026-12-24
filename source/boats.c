@@ -11,6 +11,7 @@
 #include "mobs.h"
 #include "mob_models.h"
 #include "particles.h"
+#include "projectiles.h"
 #include "sd_assets.h"
 #include "state.h"
 #include "survival.h"
@@ -36,6 +37,8 @@ typedef struct {
 
 static Boat boats[BOAT_MAX];
 static int ridden = -1;
+static int near_box(const Boat *b, f32 x, f32 feet, f32 z, f32 hw, f32 h, f32 grow);
+static void walked_into(Boat *b, f32 x, f32 z);
 static f32 tick_part;
 static TPLFile boat_tpl;
 static GXTexObj boat_tex;
@@ -185,9 +188,19 @@ static void boat_tick(int index, f32 forward, f32 strafe)
 	before = sqrtf(b->vx * b->vx + b->vz * b->vz);
 	if (before > 0.2625f) {
 		f32 c = cosf(b->yaw), s = sinf(b->yaw);
-		for (i = 0; i < (int)(1.0f + before * 60.0f); i += 4) { /* a quarter of the vanilla spray, which the particle pool could not hold */
-			f32 side = ((i >> 2) & 1) ? 0.7f : -0.7f, along = (f32)((i * 37) % 17) / 8.0f - 1.0f;
-			spawn_splash(b->x + s * along * 0.8f + c * side, b->y - 0.125f, b->z + c * along * 0.8f - s * side, b->vx, b->vy, b->vz);
+		/* EntityBoat.onUpdate: spray off either side and off the stern, half of what the game throws, for the pool's sake */
+		for (i = 0; i < (int)(1.0f + before * 60.0f); i += 2) {
+			f32 along = (f32)(rand() % 201) * 0.01f - 1.0f, side = rand() & 1 ? 0.7f : -0.7f;
+			if (rand() & 1) spawn_splash(b->x - s * along * 0.8f + c * side, b->y - 0.125f, b->z - c * along * 0.8f - s * side, b->vx, b->vy, b->vz);
+			else spawn_splash(b->x + s + c * along * 0.7f, b->y - 0.125f, b->z + c - s * along * 0.7f, b->vx, b->vy, b->vz);
+		}
+	}
+	if (water > 0.0f) {
+		f32 run[3];
+		if (water_current(floor_to_int(b->x), floor_to_int(b->y), floor_to_int(b->z), run)) {
+			b->vx += run[0] * WATER_PUSH;
+			b->vy += run[1] * WATER_PUSH;
+			b->vz += run[2] * WATER_PUSH;
 		}
 	}
 	if (water < 0.99f) b->vy += 0.04f * (water * 2.0f - 1.0f);
@@ -258,10 +271,78 @@ static void boat_tick(int index, f32 forward, f32 strafe)
 	}
 	for (i = 0; i < BOAT_MAX; ++i)
 		if (i != index && boats[i].active) push_apart(b, &boats[i]);
+	if (ridden != index && !spectator_mode && near_box(b, player_x, player_y - PLAYER_EYE_HEIGHT, player_z, PLAYER_RADIUS, PLAYER_HEIGHT, 0.2f)) walked_into(b, player_x, player_z);
+	for (i = 0; i < MOB_MAX; ++i)
+		if (mobs[i].active && !mobs[i].dying && near_box(b, mobs[i].x, mobs[i].y, mobs[i].z, mobs_half_width(i), mobs_height(i), 0.2f)) walked_into(b, mobs[i].x, mobs[i].z);
 	if (b->y < -8.0f) {
 		b->active = 0;
 		if (ridden == index) ridden = -1;
 	}
+}
+
+static int near_box(const Boat *b, f32 x, f32 feet, f32 z, f32 hw, f32 h, f32 grow)
+{
+	f32 bottom = b->y - BOAT_Y_OFFSET;
+	return fabsf(x - b->x) < BOAT_HALF_WIDTH + hw + grow && fabsf(z - b->z) < BOAT_HALF_WIDTH + hw + grow && feet < bottom + BOAT_HEIGHT && feet + h > bottom;
+}
+
+int boats_block(f32 x, f32 feet, f32 z)
+{
+	int i;
+	for (i = 0; i < BOAT_MAX; ++i)
+		if (boats[i].active && i != ridden && near_box(&boats[i], x, feet, z, PLAYER_RADIUS, PLAYER_HEIGHT, 0.0f) && !near_box(&boats[i], player_x, player_y - PLAYER_EYE_HEIGHT + 0.01f, player_z, PLAYER_RADIUS, PLAYER_HEIGHT, 0.0f)) return 1;
+	return 0;
+}
+
+int boats_segment_hit(const f32 a[3], const f32 b[3], f32 margin, f32 *t)
+{
+	int i, best = -1;
+	for (i = 0; i < BOAT_MAX; ++i) {
+		const Boat *o = &boats[i];
+		f32 bottom = o->y - BOAT_Y_OFFSET, at;
+		f32 low[3] = { o->x - BOAT_HALF_WIDTH - margin, bottom - margin, o->z - BOAT_HALF_WIDTH - margin };
+		f32 high[3] = { o->x + BOAT_HALF_WIDTH + margin, bottom + BOAT_HEIGHT + margin, o->z + BOAT_HALF_WIDTH + margin };
+		if (!o->active || i == ridden) continue;
+		at = segment_box_hit(a, b, low, high);
+		if (at >= 0.0f && at < *t) { *t = at; best = i; }
+	}
+	return best;
+}
+
+void boats_hurt(int index, f32 amount)
+{
+	Boat *b = &boats[index];
+	if (index < 0 || index >= BOAT_MAX || !b->active) return;
+	b->rock_dir = -b->rock_dir;
+	b->hit_time = 10.0f;
+	b->damage += amount * 10.0f;
+	if (b->damage <= 40.0f) return;
+	if (survival_active) spawn_entity_item(b->x, b->y, b->z, ITEM_BOAT, 1);
+	b->active = 0;
+	if (ridden == index) boats_dismount();
+}
+
+int boats_place_of(int index, f32 at[3])
+{
+	if (!boats[index].active) return 0;
+	at[0] = boats[index].x; at[1] = boats[index].y; at[2] = boats[index].z;
+	return 1;
+}
+
+void boats_push(int index, f32 vx, f32 vy, f32 vz)
+{
+	boats[index].vx += vx; boats[index].vy += vy; boats[index].vz += vz;
+}
+
+/* Whoever walks into a boat shoves it along: EntityLivingBase.collideWithNearbyEntities. */
+static void walked_into(Boat *b, f32 x, f32 z)
+{
+	f32 dx = x - b->x, dz = z - b->z, d = fmaxf(fabsf(dx), fabsf(dz)), scale;
+	if (d < 0.01f) return;
+	d = sqrtf(d);
+	scale = 0.05f / d * (d > 1.0f ? 1.0f / d : 1.0f);
+	b->vx -= dx * scale;
+	b->vz -= dz * scale;
 }
 
 static void drawn_position(const Boat *b, f32 *x, f32 *y, f32 *z, f32 *heading)
@@ -282,8 +363,8 @@ void boats_update(f32 forward, f32 strafe, f32 ticks)
 	for (steps = 0; tick_part >= 1.0f && steps < 4; ++steps, tick_part -= 1.0f)
 		for (i = 0; i < BOAT_MAX; ++i) {
 			Boat *b = &boats[i];
-			/* a boat whose ground is not loaded waits */
-			if (!b->active || !find_loaded_chunk(chunk_coordinate(floor_to_int(b->x)), chunk_coordinate(floor_to_int(b->z)))) continue;
+			/* a boat waits until the blocks around it are there: a chunk that is only listed reads as air, and the boat fell through it to its rider's death */
+			if (!b->active || !ground_ready(b->x, b->z, BOAT_HALF_WIDTH + 0.4f)) continue;
 			boat_tick(i, forward, strafe);
 		}
 	if (tick_part >= 1.0f) tick_part = 0.0f;
@@ -367,17 +448,10 @@ int boats_in_view(void)
 
 void boats_attack_view(void)
 {
-	int index = boat_under_crosshair(), instant = !survival_active;
-	const ItemDef *def = item_def(hand_item());
-	Boat *b;
+	int index = boat_under_crosshair();
 	if (index < 0) return;
-	b = &boats[index];
-	b->rock_dir = -b->rock_dir;
-	b->hit_time = 10.0f;
-	b->damage += effect_attack(1.0f + (f32)def->attack) * 10.0f;
-	if (!instant && b->damage <= 40.0f) return;
-	if (!instant) spawn_entity_item(b->x, b->y, b->z, ITEM_BOAT, 1);
-	b->active = 0;
+	/* in creative one blow does it, and nothing is left */
+	boats_hurt(index, survival_active ? effect_attack(1.0f + (f32)item_def(hand_item())->attack) : 100.0f);
 }
 
 int boats_use_view(void)
@@ -468,7 +542,7 @@ static void draw_boat(const Boat *b)
 			model_box_uv(part->u, part->v, part->size[0], part->size[1], part->size[2], face, 64.0f, 32.0f, uv);
 			for (i = 0; i < 4; ++i) {
 				int corner = model_box_corners[face][i];
-				GX_Position3f32(world[corner][0], world[corner][1], world[corner][2]);
+				world_vertex(world[corner][0], world[corner][1], world[corner][2]);
 				GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
 				GX_TexCoord2f32(uv[i][0], uv[i][1]);
 			}
@@ -489,12 +563,14 @@ void boats_draw(void)
 		if (dx * dx + dz * dz > MOB_DRAW_RANGE * MOB_DRAW_RANGE) continue;
 		if (!drawn) {
 			setup_mob_pipeline();
+			GX_SetCullMode(GX_CULL_FRONT); /* closed boxes: only the near faces, or the backs flicker through where two lie together */
 			GX_LoadTexObj(&boat_tex, GX_TEXMAP0);
 			drawn = 1;
 		}
 		draw_boat(b);
 	}
 	if (drawn) {
+		GX_SetCullMode(GX_CULL_NONE);
 		GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
 		GX_SetZCompLoc(GX_TRUE);
 	}

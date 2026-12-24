@@ -11,5 +11,6 @@ void player_view_update(f32 ticks);
 void camera_begin(void);
 void camera_end(void);
 void player_view_draw(void);
+void player_view_portrait(f32 x, f32 y, f32 z, f32 unit_x, f32 unit_y, f32 across, f32 up); /* in the inventory screens */
 /* Seen from outside, where the body holds the rod, for the fishing line; 0 in first person. */
 int player_view_rod_tip(f32 out[3]);

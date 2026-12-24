@@ -30,7 +30,7 @@ fi
 CFLAGS="-g1 -O2 -ffp-contract=off -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float -I../inc -I. -Itools/perf"
 # the harness includes ../../source, so the tree under test is linked beside a copy of the harness
 rm -rf "$OUT/tree"
-HEADERS=$(cat "$SRC"/*.h "$HERE"/*.h "$HERE/build.sh" | cksum)
+HEADERS=$(cat "$SRC"/*.h "$SRC"/*.inc "$HERE"/*.h "$HERE/build.sh" | cksum)
 [ "$HEADERS" = "$(cat "$OUT/headers" 2>/dev/null)" ] || rm -rf "$OUT/obj"
 echo "$HEADERS" > "$OUT/headers"
 mkdir -p "$OUT/tree/tools/perf" "$OUT/obj"

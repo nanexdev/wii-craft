@@ -13,7 +13,9 @@
 #include "hand.h"
 #include "items.h"
 #include "lighting.h"
+#include "mesh.h"
 #include "mobs.h"
+#include "particles.h"
 #include "projectiles.h"
 #include "rails.h"
 #include "carts.h"
@@ -34,6 +36,7 @@
 #define PUSH_LIMIT 12
 #define UP 0
 #define DOWN 1
+#define LEVER_CEILING 6 /* a lever under a block: face 0 would leave its data empty */
 
 typedef struct { s32 x, z; u8 y; } Cell;
 typedef struct { Cell c; u32 due; u8 used; } Timer; /* used: 1 the part's own tick, 2 a look at it after loading */
@@ -74,7 +77,7 @@ static int conducting(int b)
 static int mount_face(int b, int data)
 {
 	if (is_button(b) || b == BLOCK_TRIPWIRE_HOOK) return side_face[data & 3];
-	return data & 7;
+	return (data & 7) == LEVER_CEILING ? UP : data & 7;
 }
 
 int redstone_item(int b)
@@ -386,21 +389,101 @@ static int piston_powered(int x, int y, int z, int facing)
 	return 0;
 }
 
-/* 0 the piston cannot move it, 1 it goes along, 2 it breaks. */
+/* 0 the piston cannot move it, 1 it goes along, 2 it breaks: Material.getMobilityFlag and the blocks that set their own, with anything that keeps a tile entity held fast. */
 static int mobility(int b)
 {
 	const BlockDef *def = block_def(b);
-	if (b == BLOCK_OBSIDIAN || b == BLOCK_BEDROCK || b == BLOCK_CHEST || b == BLOCK_TRAPPED_CHEST || b == BLOCK_ENDER_CHEST || b == BLOCK_FURNACE || b == BLOCK_FURNACE_LIT ||
-		b == BLOCK_DISPENSER || b == BLOCK_DROPPER || b == BLOCK_HOPPER || b == BLOCK_BREWING_STAND || b == BLOCK_ENCHANTING_TABLE || b == BLOCK_JUKEBOX || b == BLOCK_NOTEBLOCK || b == BLOCK_ANVIL || b == BLOCK_ANVIL_X ||
-		is_piston_base(b) || b == BLOCK_PISTON_HEAD) return 0;
-	if (is_piston(b)) return 1;
-	if (is_fluid(b) || !is_collidable(b) || is_door(b) || (def->flags & (BF_TORCH | BF_CROSS)) || is_double_plant(b) || is_diode(b) || b == BLOCK_BED || is_plate(b) || is_button(b) ||
-		b == BLOCK_LEVER || b == BLOCK_REDSTONE_WIRE || b == BLOCK_CAKE || b == BLOCK_FLOWER_POT || b == BLOCK_COCOA || b == BLOCK_CACTUS || is_leaves(b) || b == BLOCK_PUMPKIN || b == BLOCK_MELON || b == BLOCK_COBWEB) return 2;
+	switch (b) {
+	case BLOCK_OBSIDIAN: case BLOCK_BEDROCK: case BLOCK_CHEST: case BLOCK_TRAPPED_CHEST: case BLOCK_ENDER_CHEST: case BLOCK_FURNACE: case BLOCK_FURNACE_LIT:
+	case BLOCK_DISPENSER: case BLOCK_DROPPER: case BLOCK_HOPPER: case BLOCK_BREWING_STAND: case BLOCK_ENCHANTING_TABLE: case BLOCK_JUKEBOX: case BLOCK_NOTEBLOCK:
+	case BLOCK_ANVIL: case BLOCK_ANVIL_X: case BLOCK_MOB_SPAWNER: case BLOCK_SIGN_STANDING: case BLOCK_SIGN_WALL: case BLOCK_DAYLIGHT_SENSOR: case BLOCK_BEACON:
+	case BLOCK_END_PORTAL_FRAME: case BLOCK_END_PORTAL: case BLOCK_NETHER_PORTAL: case BLOCK_PISTON_HEAD:
+		return 0;
+	case BLOCK_LEVER: case BLOCK_REDSTONE_WIRE: case BLOCK_REDSTONE_TORCH_ON: case BLOCK_REDSTONE_TORCH_OFF: case BLOCK_TRIPWIRE: case BLOCK_TRIPWIRE_HOOK: case BLOCK_CAKE:
+	case BLOCK_FLOWER_POT: case BLOCK_COCOA: case BLOCK_CACTUS: case BLOCK_PUMPKIN: case BLOCK_JACK_O_LANTERN: case BLOCK_MELON: case BLOCK_COBWEB: case BLOCK_BED:
+	case BLOCK_SNOW_LAYER: case BLOCK_FIRE: case BLOCK_DRAGON_EGG:
+		return 2;
+	default: break;
+	}
+	if (is_piston_base(b)) return 0;
+	if (is_piston(b) || is_rail(b)) return 1;
+	if (is_fluid(b) || is_leaves(b) || is_door(b) || is_diode(b) || is_plate(b) || is_button(b) || (b >= BLOCK_SKULL_BLOCK_CREEPER && b <= BLOCK_SKULL_BLOCK_ZOMBIE) || is_double_plant(b) ||
+		(def->flags & (BF_TORCH | BF_CROSS | BF_WALL | BF_FLAT | BF_PLANT | BF_CROP))) return 2;
 	return 1;
+}
+
+PistonSlide piston_slides[SLIDE_MAX];
+int piston_slide_count;
+
+static void slide_add(int x, int y, int z, int dir, int block, int data, int hide)
+{
+	int i, slot = -1;
+	f32 dx = (f32)x - player_x, dz = (f32)z - player_z;
+	if (dx * dx + dz * dz > 32.0f * 32.0f) return; /* too far off to be seen, and each costs a second build of the mesh */
+	for (i = 0; i < SLIDE_MAX; ++i) {
+		PistonSlide *s = &piston_slides[i];
+		if (!s->active) { if (slot < 0) slot = i; }
+		else if (s->hide && hide && s->x == x && s->y == y && s->z == z) { slot = i; break; }
+	}
+	if (slot < 0) return;
+	if (!piston_slides[slot].active) ++piston_slide_count;
+	piston_slides[slot] = (PistonSlide){ .x = x, .z = z, .y = (u8)y, .active = 1, .hide = (u8)hide, .dir = (u8)dir, .data = (u8)data, .block = (u16)block };
+}
+
+static void slides_update(f32 ticks)
+{
+	int i;
+	if (!piston_slide_count) return;
+	for (i = 0; i < SLIDE_MAX; ++i) {
+		PistonSlide *s = &piston_slides[i];
+		int was = s->age < SLIDE_TICKS;
+		if (!s->active) continue;
+		s->age += ticks;
+		if (s->age < SLIDE_TICKS) continue;
+		if (s->hide && was) {
+			mark_neighbourhood_dirty(s->x, s->z); /* now it goes into the mesh */
+			s->block = 0;
+			continue;
+		}
+		if (s->hide && s->age < 40.0f && !mesh_slice_current(s->x, s->z)) continue;
+		s->active = 0;
+		--piston_slide_count;
+	}
+}
+
+/* Mobs and dropped things in the way of a moving block go with it, as far as its front face. */
+static void shove_things(int x, int y, int z, int d)
+{
+	const int axis = d < 2 ? 1 : d < 4 ? 2 : 0;
+	const f32 way = (f32)step[d][axis], front = (f32)(axis == 0 ? x : axis == 1 ? y : z) + (way > 0.0f ? 1.0f : 0.0f);
+	int i;
+	for (i = 0; i < MOB_MAX; ++i) {
+		Mob *m = &mobs[i];
+		f32 hw, h, *at, past;
+		if (!m->active || m->seat) continue;
+		hw = mobs_half_width(i);
+		h = mobs_height(i);
+		if (m->x + hw <= (f32)x || m->x - hw >= (f32)(x + 1) || m->z + hw <= (f32)z || m->z - hw >= (f32)(z + 1) || m->y + h <= (f32)y || m->y >= (f32)(y + 1)) continue;
+		at = axis == 0 ? &m->x : axis == 1 ? &m->y : &m->z;
+		past = axis == 1 ? (way > 0.0f ? 0.0f : -h) : way * hw;
+		if (solid_at(floor_to_int(m->x + (f32)step[d][0]), floor_to_int(m->y + 0.1f + (f32)step[d][1]), floor_to_int(m->z + (f32)step[d][2]))) continue;
+		*at = front + past + way * 0.01f;
+		if (axis == 1) m->fall_peak = m->y;
+	}
+	for (i = 0; i < ENTITY_MAX; ++i) {
+		Entity *e = &entities[i];
+		if (!e->active || floor_to_int(e->x) != x || floor_to_int(e->y + 0.05f) != y || floor_to_int(e->z) != z) continue;
+		if (solid_at(x + step[d][0], y + step[d][1], z + step[d][2])) continue;
+		if (axis == 0) e->x = front + way * 0.13f;
+		else if (axis == 1) e->y = front + (way > 0.0f ? 0.01f : -0.3f);
+		else e->z = front + way * 0.13f;
+		e->ground = 0;
+	}
 }
 
 static void shove_player(int x, int y, int z, int d)
 {
+	shove_things(x, y, z, d);
 	if (!block_overlaps_player(x, y, z)) return;
 	player_x += (f32)step[d][0];
 	player_y += (f32)step[d][1];
@@ -414,15 +497,19 @@ static void move_block(int x, int y, int z, int d)
 	set_block(x, y, z, BLOCK_AIR);
 	set_block(nx, ny, nz, (BlockId)b);
 	if (data) bdata_set(nx, ny, nz, (u8)data);
+	slide_add(nx, ny, nz, d, 0, 0, 1);
 	shove_player(nx, ny, nz, d);
 }
 
 static void break_for_piston(int x, int y, int z)
 {
-	int b = block_at(x, y, z), drop = redstone_item(b);
+	int b = block_at(x, y, z), count = 1, drop;
 	if (b == BLOCK_AIR || is_fluid(b)) return;
-	if (b == BLOCK_CAKE || b == BLOCK_COCOA || is_double_plant(b) || b == BLOCK_TALL_GRASS || b == BLOCK_FERN || b == BLOCK_DEAD_BUSH) drop = BLOCK_AIR;
-	if (survival_active && drop != BLOCK_AIR) spawn_entity_item((f32)x + 0.5f, (f32)y + 0.3f, (f32)z + 0.5f, drop, 1);
+	if (survival_active && farm_is_crop(b)) farm_harvest(b, x, y, z);
+	else if (survival_active && !(is_door(b) && (bdata_get(x, y, z) & 1))) { /* a door drops from its lower half */
+		drop = block_natural_drop(b, &count);
+		if (drop != BLOCK_AIR && count > 0) spawn_entity_item((f32)x + 0.5f, (f32)y + 0.3f, (f32)z + 0.5f, drop, count);
+	}
 	set_block(x, y, z, BLOCK_AIR);
 }
 
@@ -442,10 +529,11 @@ static int extend(int x, int y, int z, int facing, int sticky)
 	cx = x + step[facing][0]; cy = y + step[facing][1]; cz = z + step[facing][2];
 	set_block(cx, cy, cz, BLOCK_PISTON_HEAD);
 	bdata_set(cx, cy, cz, (u8)(facing | (sticky ? 8 : 0)));
+	slide_add(cx, cy, cz, facing, 0, 0, 1);
 	shove_player(cx, cy, cz, facing);
 	set_block(x, y, z, sticky ? BLOCK_STICKY_PISTON_BASE : BLOCK_PISTON_BASE);
 	bdata_set(x, y, z, (u8)(facing | 8));
-	sound_play_door((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+	sound_play_piston(1, (f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
 	redstone_notify(x, y, z);
 	return 1;
 }
@@ -456,11 +544,14 @@ static void retract(int x, int y, int z, int facing, int sticky)
 	set_block(x, y, z, sticky ? BLOCK_STICKY_PISTON : BLOCK_PISTON);
 	bdata_set(x, y, z, (u8)facing);
 	if (block_at(hx, hy, hz) == BLOCK_PISTON_HEAD) set_block(hx, hy, hz, BLOCK_AIR);
+	/* the arm draws in over the open base */
+	slide_add(x, y, z, 6, sticky ? BLOCK_STICKY_PISTON_BASE : BLOCK_PISTON_BASE, facing | 8, 1);
+	slide_add(x, y, z, opposite(facing), BLOCK_PISTON_HEAD, facing | (sticky ? 8 : 0), 0);
 	if (sticky) {
 		int px = hx + step[facing][0], py = hy + step[facing][1], pz = hz + step[facing][2], b = block_at(px, py, pz);
 		if (b != BLOCK_AIR && mobility(b) == 1) move_block(px, py, pz, opposite(facing));
 	}
-	sound_play_door((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+	sound_play_piston(0, (f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
 	redstone_notify(x, y, z);
 }
 
@@ -472,7 +563,7 @@ static int insert_one(TileEntity *t, int first, int slots, const ItemStack *from
 	int i;
 	for (i = first; i < first + slots; ++i) {
 		ItemStack *s = &t->slots[i];
-		if (s->count && s->item == from->item && s->wear == from->wear && s->count < item_stack_max(s->item) && item_stack_max(s->item) > 1) {
+		if (s->count && s->item == from->item && s->wear == from->wear && s->tag == from->tag && s->name == from->name && s->count < item_stack_max(s->item) && item_stack_max(s->item) > 1) {
 			++s->count;
 			return 1;
 		}
@@ -510,7 +601,9 @@ static int give_container(int x, int y, int z, const ItemStack *from, int side)
 
 static void throw_item(int x, int y, int z, int d, const ItemStack *s)
 {
-	spawn_entity_item((f32)(x + step[d][0]) + 0.5f, (f32)(y + step[d][1]) + 0.3f, (f32)(z + step[d][2]) + 0.5f, s->item, 1);
+	ItemStack one = *s;
+	one.count = 1;
+	spawn_entity_flung((f32)(x + step[d][0]) + 0.5f, (f32)(y + step[d][1]) + 0.3f, (f32)(z + step[d][2]) + 0.5f, &one, step[d][0] * 0.1f, 0.1f, step[d][2] * 0.1f);
 }
 
 /* BlockDispenser.func_149941_e with the behaviours of Bootstrap: one item of a random filled slot. */
@@ -526,12 +619,21 @@ static void dispense(int x, int y, int z, int dropper)
 	if (t)
 		for (i = 0; i < 9; ++i)
 			if (t->slots[i].count && rand() % ++n == 0) pick = i;
-	sound_play_click();
-	if (pick < 0) return;
+	if (pick < 0) {
+		sound_play_click_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f, 1.0f, 1.2f); /* level event 1001, nothing in it */
+		return;
+	}
 	s = &t->slots[pick];
 	one = *s;
 	one.count = 1;
 	front = block_at(fx, fy, fz);
+	if (!dropper || !container_type(front)) {
+		/* what flies is loosed as from a bow (1002), the rest clicks out (1000) */
+		if (!dropper && (s->item == ITEM_SNOWBALL || s->item == ITEM_EGG || s->item == ITEM_SPLASH_POTION || s->item == ITEM_EXPERIENCE_BOTTLE || s->item == ITEM_FIREWORKS)) sound_play_bow(1.2f);
+		else if (dropper || (s->item != ITEM_ARROW && s->item != ITEM_FIRE_CHARGE)) sound_play_click_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f, 1.0f, 1.0f);
+		else if (s->item == ITEM_FIRE_CHARGE) sound_play_mob_at(MOB_GHAST, SOUND_MOB_ATTACK, cx, cy, cz);
+		spawn_dispenser_smoke(x, y, z, step[d][0], step[d][2]);
+	}
 	if (dropper) {
 		if (container_type(front)) {
 			if (!give_container(fx, fy, fz, &one, opposite(d))) return;
@@ -545,7 +647,7 @@ static void dispense(int x, int y, int z, int dropper)
 			p->potion = (u8)s->wear;
 		}
 	} else if (s->item == ITEM_FIREWORKS) {
-		rocket_launch(cx, cy, cz, s->wear);
+		rocket_launch(cx, cy, cz, s);
 	} else if (s->item == ITEM_FIRE_CHARGE) {
 		projectile_fireball(PROJ_SMALL_FIREBALL, PROJECTILE_NO_SHOOTER, cx, cy, cz, dx, (f32)step[d][1], dz);
 	} else if (s->item == BLOCK_TNT) {
@@ -553,7 +655,8 @@ static void dispense(int x, int y, int z, int dropper)
 	} else if (s->item == ITEM_WATER_BUCKET || s->item == ITEM_LAVA_BUCKET) {
 		if (!replaceable_block(front)) { throw_item(x, y, z, d, &one); }
 		else {
-			set_block(fx, fy, fz, s->item == ITEM_WATER_BUCKET ? BLOCK_WATER_SOURCE : BLOCK_LAVA_SOURCE);
+			if (s->item == ITEM_WATER_BUCKET && in_nether()) water_steams(fx, fy, fz);
+			else set_block(fx, fy, fz, s->item == ITEM_WATER_BUCKET ? BLOCK_WATER_SOURCE : BLOCK_LAVA_SOURCE);
 			s->item = ITEM_BUCKET;
 			return;
 		}
@@ -573,7 +676,7 @@ static void dispense(int x, int y, int z, int dropper)
 	} else if (s->item == ITEM_DYE_WHITE && farm_bonemeal(fx, fy, fz)) {
 		/* used up below */
 	} else if ((egg = item_egg_kind(s->item)) >= 0) {
-		mobs_spawn_egg(egg, (f32)fx + 0.5f, (f32)fy, (f32)fz + 0.5f);
+		mobs_use_egg(egg, s->name, (f32)fx + 0.5f, (f32)fy, (f32)fz + 0.5f);
 	} else if (item_def(s->item)->armor_slot && block_overlaps_player(fx, fy, fz) && !armor[item_def(s->item)->armor_slot - 1].count) {
 		armor[item_def(s->item)->armor_slot - 1] = one;
 	} else {
@@ -727,7 +830,11 @@ static void tick(int x, int y, int z)
 	switch (b) {
 	case BLOCK_REDSTONE_TORCH_ON:
 		if (torch_wanted(x, y, z)) break;
-		if (burnt_out(x, y, z, 1)) sound_play_fizz();
+		if (burnt_out(x, y, z, 1)) {
+			int i;
+			sound_play_fizz_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+			for (i = 0; i < 5; ++i) spawn_smoke((f32)x + 0.2f + (f32)(rand() % 100) * 0.006f, (f32)y + 0.2f + (f32)(rand() % 100) * 0.006f, (f32)z + 0.2f + (f32)(rand() % 100) * 0.006f, 0.0f, 0.0f, 0.0f, 1.0f);
+		}
 		swap(x, y, z, BLOCK_REDSTONE_TORCH_OFF);
 		break;
 	case BLOCK_REDSTONE_TORCH_OFF:
@@ -768,7 +875,7 @@ static void tick(int x, int y, int z)
 		break;
 	default:
 		if (is_button(b) && (data & 8)) {
-			sound_play_click();
+			sound_play_click_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f, 0.3f, 0.5f);
 			set_data(x, y, z, data & ~8);
 		}
 		break;
@@ -788,7 +895,7 @@ static void press(f32 x, f32 y, f32 z, int kind)
 		if (b == BLOCK_STONE_PLATE && kind != 1) return;
 		if (!data) {
 			set_data(bx, by, bz, b == BLOCK_STONE_PLATE || b == BLOCK_WOOD_PLATE ? 15 : 1);
-			sound_play_click();
+			sound_play_click_at((f32)bx + 0.5f, (f32)by + 0.1f, (f32)bz + 0.5f, 0.3f, 0.6f);
 		}
 		watch(bx, by, bz);
 	} else if (b == BLOCK_TRIPWIRE && !(data & 1)) {
@@ -827,7 +934,7 @@ static void hook_update(int x, int y, int z)
 		if (on && tripped && !(data & 4)) {
 			set_data(x, y, z, data | 4);
 			set_data(cx, y, cz, bdata_get(cx, y, cz) | 4);
-			sound_play_click();
+			sound_play_click_at((f32)x + 0.5f, (f32)y + 0.1f, (f32)z + 0.5f, 0.4f, 0.6f);
 		} else if (!(on && tripped) && (data & 4)) set_data(x, y, z, data & ~4);
 		return;
 	}
@@ -873,7 +980,7 @@ static void watched_tick(void)
 				if (level > 15) level = 15;
 				if (level != data) {
 					set_data(c.x, c.y, c.z, level);
-					if (!level) sound_play_click();
+					if (!level) sound_play_click_at((f32)c.x + 0.5f, (f32)c.y + 0.1f, (f32)c.z + 0.5f, 0.3f, 0.5f);
 				}
 				keep = level > 0;
 			}
@@ -900,6 +1007,7 @@ static void watched_tick(void)
 void redstone_update(f32 ticks)
 {
 	int i, budget;
+	slides_update(ticks);
 	owed += ticks;
 	if (owed > 6.0f) owed = 6.0f;
 	while (owed >= 1.0f) {
@@ -964,7 +1072,7 @@ void redstone_press_button(int x, int y, int z, int ticks)
 {
 	int data = bdata_get(x, y, z);
 	if (data & 8) return;
-	sound_play_click();
+	sound_play_click_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f, 0.3f, 0.6f);
 	set_data(x, y, z, data | 8);
 	schedule(x, y, z, ticks);
 }
@@ -973,6 +1081,8 @@ void redstone_reset(void)
 {
 	int i;
 	queue_head = queue_count = sensor_count = 0;
+	memset(piston_slides, 0, sizeof piston_slides);
+	piston_slide_count = 0;
 	now = 0;
 	owed = 0.0f;
 	for (i = 0; i < TICKS_MAX; ++i) timers[i].used = 0;
@@ -1011,11 +1121,11 @@ void redstone_use(int x, int y, int z)
 	int b = block_at(x, y, z), data = bdata_get(x, y, z);
 	TileEntity *t;
 	if (b == BLOCK_LEVER) {
-		sound_play_click();
+		sound_play_click_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f, 0.3f, data & 8 ? 0.5f : 0.6f);
 		set_data(x, y, z, data ^ 8);
 	} else if (b == BLOCK_WOOD_BUTTON) redstone_press_button(x, y, z, 30);
 	else if (is_repeater(b)) set_data(x, y, z, (data & ~12) | ((data + 4) & 12));
-	else if (is_comparator(b)) { sound_play_click(); set_data(x, y, z, data ^ 4); }
+	else if (is_comparator(b)) { sound_play_click_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f, 0.3f, data & 4 ? 0.5f : 0.55f); set_data(x, y, z, data ^ 4); }
 	else if (b == BLOCK_DISPENSER || b == BLOCK_DROPPER) {
 		if ((t = tile_open(x, y, z, TILE_DISPENSER))) container_open(UI_DISPENSER, t);
 	} else if (b == BLOCK_HOPPER) {
@@ -1068,8 +1178,8 @@ int redstone_place(int item)
 		if (!sturdy(place_x, place_y - 1, place_z)) return 1;
 		if (is_diode(b)) data = look_dir();
 	} else if (b == BLOCK_REDSTONE_TORCH_ON || b == BLOCK_LEVER) {
-		if (face == UP || !sturdy(target_x, target_y, target_z)) return 1;
-		data = face;
+		if ((face == UP && b != BLOCK_LEVER) || !sturdy(target_x, target_y, target_z)) return 1;
+		data = face == UP ? LEVER_CEILING : face;
 	} else if (b == BLOCK_WOOD_BUTTON || b == BLOCK_TRIPWIRE_HOOK) {
 		if (face < 2 || !sturdy(target_x, target_y, target_z)) return 1;
 		data = face_side[face];
@@ -1086,7 +1196,7 @@ int redstone_place(int item)
 	bdata_set(place_x, place_y, place_z, (u8)data);
 	mark_neighbourhood_dirty(place_x, place_z);
 	redstone_notify(place_x, place_y, place_z);
-	sound_play_place(b);
+	if (b != BLOCK_REDSTONE_WIRE) sound_play_place(b); /* ItemRedstone is silent */
 	hand_swing();
 	if (survival_active) consume_hand_item();
 	return 1;
@@ -1134,12 +1244,49 @@ static void orient(ModelBox *m, int f, int x0, int y0, int z0, int x1, int y1, i
 	for (f = 0; f < 3; ++f) { m->min[f] = (u8)lo[f]; m->max[f] = (u8)hi[f]; }
 }
 
+/* A point given as for orient. */
+static void orient_point(int f, f32 x, f32 y, f32 z, f32 out[3])
+{
+	switch (f) {
+	case 3: out[0] = x; out[1] = y; out[2] = z; break;
+	case 2: out[0] = 16.0f - x; out[1] = y; out[2] = 16.0f - z; break;
+	case 4: out[0] = z; out[1] = y; out[2] = 16.0f - x; break;
+	case 5: out[0] = 16.0f - z; out[1] = y; out[2] = x; break;
+	case 0: out[0] = x; out[1] = 16.0f - z; out[2] = y; break;
+	default: out[0] = x; out[1] = z; out[2] = 16.0f - y; break;
+	}
+}
+
+/* The eight corners of a lever's stick in block units, corner x + 2 y + 4 z, its tip at y 1. Off it leans up its wall, on down. Texels are as near as the mesh's sixteenths get to the 40 degrees. */
+void lever_stick(unsigned links, f32 at[8][3])
+{
+	static const s8 along[2][2] = { { 0, 2 }, { 6, 8 } }, away[2][2] = { { 2, 1 }, { 10, 9 } };
+	int f = (int)(links & 7u), i, k;
+	f = !links ? DOWN : f == LEVER_CEILING ? UP : f;
+	for (i = 0; i < 8; ++i) {
+		int tip = (i >> 1) & 1, side = (i >> 2) & 1;
+		f32 lean = (f32)along[tip][side];
+		orient_point(f, (i & 1) ? 9.0f : 7.0f, (links & 8u) ? 8.0f - lean : 8.0f + lean, (f32)away[tip][side], at[i]);
+		for (k = 0; k < 3; ++k) at[i][k] /= 16.0f;
+	}
+}
+
 static void box(ModelBox *m, int x0, int y0, int z0, int x1, int y1, int z1, int tile)
 {
 	memset(m, 0, sizeof *m);
 	m->min[0] = x0; m->min[1] = y0; m->min[2] = z0;
 	m->max[0] = x1; m->max[1] = y1; m->max[2] = z1;
 	m->tile[0] = m->tile[1] = m->tile[2] = (u16)tile;
+}
+
+/* BlockLever.setBlockBoundsBasedOnState: one box round base and stick. */
+int lever_bounds(unsigned links, ModelBox *out)
+{
+	int f = (int)(links & 7u);
+	box(out, 4, 0, 4, 12, 10, 12, LEVER_TILE);
+	if (f == LEVER_CEILING) orient(out, UP, 4, 4, 0, 12, 12, 10);
+	else if (f > DOWN) orient(out, f, 5, 3, 0, 11, 13, 6);
+	return 1;
 }
 
 /* A flat part on the floor: the picture seen from above, its sides too thin to matter. */
@@ -1216,7 +1363,7 @@ int redstone_boxes(int b, unsigned links, ModelBox *out)
 		return 1;
 	}
 	case BLOCK_LEVER: {
-		f = data & 7;
+		f = mount_face(b, data);
 		/* the base sits on the block, the handle leans one way or the other */
 		box(&out[0], 0, 0, 0, 0, 0, 0, COBBLESTONE_TILE);
 		box(&out[1], 0, 0, 0, 0, 0, 0, LEVER_TILE);
@@ -1242,17 +1389,30 @@ int redstone_boxes(int b, unsigned links, ModelBox *out)
 		f = data & 3;
 		/* face order west, east, north, south to the picture order north, east, south, west */
 		flat(out, (b == BLOCK_REPEATER_ON ? REPEATER_ON_TILE : REPEATER_OFF_TILE) + (f == 0 ? 3 : f == 1 ? 1 : f == 2 ? 0 : 2));
-		box(&out[1], 7, 2, 7, 9, 7, 9, (data & 16) ? BEDROCK_TILE : (b == BLOCK_REPEATER_ON ? RS_TORCH_ON_TILE : RS_TORCH_OFF_TILE));
-		/* the second torch slides back a step for each tick of delay */
-		i = 7 - 2 * ((data >> 2) & 3);
-		orient(&out[1], side_face[f], 7, 2, 10 - i, 9, 7, 12 - i);
-		return 2;
+		/* one torch at the output; the other slides back a step for each tick of delay, and is a bar of bedrock while the repeater is locked */
+		i = 6 + 2 * ((data >> 2) & 3);
+		box(&out[1], 0, 0, 0, 0, 0, 0, b == BLOCK_REPEATER_ON ? RS_TORCH_ON_TILE : RS_TORCH_OFF_TILE);
+		out[1].flip = 128;
+		out[2] = out[1];
+		orient(&out[1], side_face[f], 7, 2, 2, 9, 7, 4);
+		if (data & 16) {
+			box(&out[2], 0, 0, 0, 0, 0, 0, BEDROCK_TILE);
+			orient(&out[2], side_face[f], 2, 2, i, 14, 4, i + 2);
+		} else orient(&out[2], side_face[f], 7, 2, i, 9, 7, i + 2);
+		return 3;
 	case BLOCK_COMPARATOR_OFF: case BLOCK_COMPARATOR_ON:
 		f = data & 3;
 		flat(out, (b == BLOCK_COMPARATOR_ON ? COMPARATOR_ON_TILE : COMPARATOR_OFF_TILE) + (f == 0 ? 3 : f == 1 ? 1 : f == 2 ? 0 : 2));
 		box(&out[1], 0, 0, 0, 0, 0, 0, (data & 4) ? RS_TORCH_ON_TILE : RS_TORCH_OFF_TILE);
+		out[1].flip = 128;
 		orient(&out[1], side_face[f], 7, 2, 2, 9, (data & 4) ? 7 : 4, 4);
-		return 2;
+		/* the two at the back burn with its power */
+		box(&out[2], 0, 0, 0, 0, 0, 0, b == BLOCK_COMPARATOR_ON ? RS_TORCH_ON_TILE : RS_TORCH_OFF_TILE);
+		out[2].flip = 128;
+		out[3] = out[2];
+		orient(&out[2], side_face[f], 4, 2, 11, 6, 7, 13);
+		orient(&out[3], side_face[f], 10, 2, 11, 12, 7, 13);
+		return 4;
 	case BLOCK_PISTON: case BLOCK_STICKY_PISTON:
 		box(out, 0, 0, 0, 16, 16, 16, PISTON_BOTTOM_TILE);
 		out->faces = piston_faces(data & 7, b == BLOCK_STICKY_PISTON);

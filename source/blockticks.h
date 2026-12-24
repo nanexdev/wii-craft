@@ -28,7 +28,14 @@ void blockticks_changed(int x, int y, int z, int old, int block);
 void blockticks_update(f32 ticks);
 /* Puts every falling block down where it would land, so a save holds it. */
 void blockticks_settle(void);
+void redstone_ore_sparkle(int x, int y, int z);
+void redstone_ore_touched(int x, int y, int z); /* struck, used or walked on, it lights up */
 int is_leaf_block(int block);
+/* The walls a vine cell covers, one bit for each wall side. The block id names one wall. A cell that covers another number of them keeps them all in its data with VINE_WALLS set, and none is a vine that hangs from the block above it. */
+#define VINE_WALLS 0x10
+int vine_walls(int block, int x, int y, int z);
+void vine_set(int x, int y, int z, int walls);
+int vine_settle(int x, int y, int z); /* lets go of the walls that went. 0 when nothing holds the vine any more */
 int is_log_block(int block);
 int leaf_decay_pack(DecayCell *out);
 void leaf_decay_load(const DecayCell *in, int count);

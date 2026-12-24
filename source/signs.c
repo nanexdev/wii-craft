@@ -114,7 +114,7 @@ static void draw_box(const f32 centre[3], f32 sin_a, f32 cos_a, const f32 lo[3],
 		model_box_uv(u, v, size[0], size[1], size[2], face, 64.0f, 32.0f, uv);
 		for (i = 0; i < 4; ++i) {
 			int corner = model_box_corners[face][i];
-			GX_Position3f32(world[corner][0], world[corner][1], world[corner][2]);
+			world_vertex(world[corner][0], world[corner][1], world[corner][2]);
 			GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
 			GX_TexCoord2f32(uv[i][0], uv[i][1]);
 		}

@@ -62,3 +62,16 @@ int sd_asset_open_tpl(TPLFile *tpl, const char *name, void **data)
 	GX_InvalidateTexAll(); /* the memory may have held another texture that the GPU still has cached */
 	return 1;
 }
+
+GXTexObj *sd_late_texture(LateTexture *late, u8 filter)
+{
+	if (!late->state) {
+		late->state = 2;
+		if (sd_asset_open_tpl(&late->tpl, late->name, NULL) && TPL_GetTexture(&late->tpl, 0, &late->tex) >= 0) {
+			GX_InitTexObjFilterMode(&late->tex, filter, filter);
+			GX_InitTexObjWrapMode(&late->tex, GX_CLAMP, GX_CLAMP);
+			late->state = 1;
+		}
+	}
+	return late->state == 1 ? &late->tex : NULL;
+}

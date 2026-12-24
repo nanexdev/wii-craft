@@ -1,5 +1,7 @@
 #include "weather.h"
 #include "farming.h"
+#include "javarand.h"
+#include "mesh.h"
 #include "blocks.h"
 #include "blockdata.h"
 #include "items.h"
@@ -10,7 +12,7 @@
 #include "world_edit.h"
 #include "worldgen.h"
 
-#define FARM_MAX 1024
+#define FARM_MAX 1536
 
 typedef struct {
 	s32 x, z;
@@ -69,7 +71,7 @@ void farm_register(int x, int y, int z)
 	if (cell_count >= FARM_MAX) {
 		/* a generated crop far off gives up its place: it is registered again when its chunk is made again */
 		for (i = 0; i < cell_count; ++i)
-			if (!block_edited(cells[i].x, cells[i].y, cells[i].z) && !find_chunk(chunk_coordinate(cells[i].x), chunk_coordinate(cells[i].z))) break;
+			if (!block_edited(cells[i].x, cells[i].y, cells[i].z) && !find_ready_chunk(chunk_coordinate(cells[i].x), chunk_coordinate(cells[i].z))) break;
 		if (i == cell_count) return;
 		cells[i] = cells[--cell_count];
 	}
@@ -229,6 +231,17 @@ static void tick_cell(const FarmCell *c)
 	}
 }
 
+void farm_wild_tick(int block, int x, int y, int z)
+{
+	int height = 1;
+	if (block_at(x, y + 1, z) != BLOCK_AIR) return;
+	while (height < 3 && block_at(x, y - height, z) == block) ++height;
+	/* one planted or grown here counts its sixteen ticks on the list; a wild one takes one tick in sixteen, which keeps nothing in the block data */
+	if (height >= 3 || rnd_int(16) || block_edited(x, y, z)) return;
+	set_block(x, y + 1, z, (BlockId)block);
+	farm_register(x, y + 1, z);
+}
+
 /* Every cell gets BlockCrops and BlockFarmland.updateTick at vanilla's rate: 3 random ticks in 4096 per game tick. */
 void farm_update(f32 ticks)
 {
@@ -277,9 +290,41 @@ int farm_plant(int item, int x, int y, int z)
 	if (!crop || block_at(x, y - 1, z) != (crop == BLOCK_NETHER_WART_CROP ? BLOCK_SOUL_SAND : BLOCK_FARMLAND) || block_at(x, y, z) != BLOCK_AIR) return 0;
 	set_block(x, y, z, (u8)crop);
 	farm_register(x, y, z);
-	sound_play_place(BLOCK_TALL_GRASS);
 	if (survival_active) consume_hand_item();
 	return 1;
+}
+
+/* BlockMushroom.func_149884_c with WorldGenBigMushroom: the mushroom gives way to a huge one of its colour, where there is ground under it and room */
+static void grow_huge_mushroom(int x, int y, int z, int cap)
+{
+	int h = rnd_int(3) + 4, under = block_at(x, y - 1, z), top = y + h, first = cap == BLOCK_RED_MUSHROOM_BLOCK ? top - 3 : top, yy, dx, dz;
+	if (under != BLOCK_DIRT && under != BLOCK_GRASS && under != BLOCK_MYCELIUM) return;
+	if (y + h + 1 >= CHUNK_HEIGHT) return;
+	for (yy = y; yy <= y + h + 1; ++yy) {
+		int r = yy <= y + 3 ? 0 : 3;
+		for (dx = -r; dx <= r; ++dx)
+			for (dz = -r; dz <= r; ++dz) {
+				int at = block_at(x + dx, yy, z + dz);
+				if (at != BLOCK_AIR && !(yy == y && !dx && !dz) && at != BLOCK_LEAVES && !(at >= BLOCK_BIRCH_LEAVES && at <= BLOCK_DARK_OAK_LEAVES)) return;
+			}
+	}
+	for (yy = first; yy <= top; ++yy) {
+		int upper = yy == top, r = cap == BLOCK_BROWN_MUSHROOM_BLOCK ? 3 : upper ? 1 : 2;
+		for (dx = -r; dx <= r; ++dx)
+			for (dz = -r; dz <= r; ++dz) {
+				int edge_x = dx == -r || dx == r, edge_z = dz == -r || dz == r;
+				if ((cap == BLOCK_BROWN_MUSHROOM_BLOCK || !upper) && edge_x && edge_z) continue;
+				if (!upper && !edge_x && !edge_z) continue;
+				if (!is_opaque(block_at(x + dx, yy, z + dz))) set_block(x + dx, yy, z + dz, cap);
+			}
+	}
+	for (yy = y; yy < top; ++yy) set_block(x, yy, z, BLOCK_MUSHROOM_STEM);
+}
+
+static int biome_flower_at(int x, int z)
+{
+	const WorldChunk *chunk = find_chunk(chunk_coordinate(x), chunk_coordinate(z));
+	return biome_flower(chunk ? column_biome(chunk, x, z) : BIOME_FOREST, x, z, (u32)rnd_int(36));
 }
 
 int farm_bonemeal(int x, int y, int z)
@@ -288,6 +333,19 @@ int farm_bonemeal(int x, int y, int z)
 	if (farm_is_sapling(block)) {
 		/* BlockSapling.func_149852_a: the bone meal is used up either way, and takes 45 times in 100 */
 		if (rnd_int(100) < 45) sapling_advance(x, y, z);
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
+	if (block == BLOCK_RED_MUSHROOM || block == BLOCK_BROWN_MUSHROOM) {
+		/* four times in ten, and the bone meal is used up either way */
+		if (rnd_int(10) < 4) grow_huge_mushroom(x, y, z, block == BLOCK_RED_MUSHROOM ? BLOCK_RED_MUSHROOM_BLOCK : BLOCK_BROWN_MUSHROOM_BLOCK);
+		if (survival_active) consume_hand_item();
+		return 1;
+	}
+	if ((block == BLOCK_TALL_GRASS || block == BLOCK_FERN) && block_at(x, y + 1, z) == BLOCK_AIR) {
+		/* BlockTallGrass.func_149853_b: it grows into the double plant */
+		set_block(x, y, z, block == BLOCK_FERN ? BLOCK_LARGE_FERN : BLOCK_DOUBLE_TALLGRASS);
+		set_block(x, y + 1, z, block == BLOCK_FERN ? BLOCK_LARGE_FERN_TOP : BLOCK_DOUBLE_TALLGRASS_TOP);
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
@@ -303,7 +361,7 @@ int farm_bonemeal(int x, int y, int z)
 				if (block_at(px, py - 1, pz) != BLOCK_GRASS || is_opaque(block_at(px, py, pz))) break;
 			}
 			if (j < i / 16 || block_at(px, py - 1, pz) != BLOCK_GRASS || block_at(px, py, pz) != BLOCK_AIR) continue;
-			set_block(px, py, pz, rnd_int(8) ? BLOCK_TALL_GRASS : rnd_int(3) ? BLOCK_DANDELION : BLOCK_ROSE);
+			set_block(px, py, pz, rnd_int(8) ? BLOCK_TALL_GRASS : biome_flower_at(px, pz));
 		}
 		if (survival_active) consume_hand_item();
 		return 1;

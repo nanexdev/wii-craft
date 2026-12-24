@@ -76,6 +76,7 @@ u32 column_bands_in_view(const ViewFrustum *frustum, f32 x0, f32 x1, f32 z0, f32
 #define VIEW_SEEN 0x20u
 #define VIEW_OUTSIDE 0x80u /* from a box test */
 /* Whether any of a box may lie in view. World coordinates. Tests the four sides only, not the fog distance. */
+u32 box_planes(const ViewFrustum *frustum, u32 view, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1); /* of the planes in view, those a box in this one may still be outside of, or VIEW_OUTSIDE */
 int box_in_view(const ViewFrustum *frustum, f32 x0, f32 x1, f32 y0, f32 y1, f32 z0, f32 z1);
 u8 chunk_in_frustum(const ViewFrustum *frustum, const WorldChunk *chunk);
 /* Slices in view, one bit each, and the bands of each that are in view, out of the bands asked for. view is what chunk_in_frustum gave. */
@@ -98,6 +99,14 @@ extern const AtlasGrid item_grid;
 
 f32 atlas_u(int tile, f32 s, const AtlasGrid *grid);
 f32 atlas_v(int tile, f32 t, const AtlasGrid *grid);
+u32 texture_tone(int tile, const AtlasGrid *grid); /* the mean colour of a tile as 0xRRGGBB, without its see-through texels */
+/* A cut-out picture of a plant, as far up as there is anything in it: the mean colours of its lower and its upper half, and how much of each is covered. */
+typedef struct {
+	u32 rgb[2];
+	u8 cover[2]; /* of 256 */
+	u8 high; /* in 16ths of the tile */
+} TileShape;
+void texture_shape(int tile, const AtlasGrid *grid, TileShape *shape);
 int column_biome(const WorldChunk *chunk, int world_x, int world_z);
 void set_world_fog(int water_surface);
 void setup_textured_pipeline(void);
@@ -110,3 +119,10 @@ int chunk_slices_descend(const WorldChunk *chunk);
 int process_world_jobs(u32 budget_us);
 void load_world_near(int distance_sq);
 void fire_register(int x, int y, int z);
+int fire_find(int x, int y, int z); /* the cell's place in fire_cells, -1 when it is not there */
+void fire_drop(int i); /* the last one takes its place. Call fire_dropped when done */
+void fire_dropped(void);
+
+int mesh_slice_current(int x, int z); /* the mesh over this column shows the world as it is */
+/* The boxes a model block at a cell is drawn with, and which way a rail climbs: see render_boxes. */
+int mesh_cell_boxes(int block, int x, int y, int z, ModelBox *out, u8 *faces_of, int *rise);

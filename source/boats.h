@@ -22,4 +22,11 @@ void boats_dismount(void);
 void boats_leave(void);
 /* Save data, four floats a boat: position and heading. Returns the number of boats. */
 int boats_pack(f32 out[BOAT_MAX][4]);
+/* Whether a boat stands in the way of the player's box; one it already overlaps does not. */
+int boats_block(f32 x, f32 feet, f32 z);
+/* The boat the segment a to b runs into, with the fraction in t, or -1; and a blow to one. */
+int boats_segment_hit(const f32 a[3], const f32 b[3], f32 margin, f32 *t);
+void boats_hurt(int index, f32 amount);
+int boats_place_of(int index, f32 at[3]); /* 0 when there is no such boat */
+void boats_push(int index, f32 vx, f32 vy, f32 vz);
 void boats_unpack(const f32 in[BOAT_MAX][4], int count);

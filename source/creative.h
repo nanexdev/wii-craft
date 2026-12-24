@@ -1,22 +1,21 @@
 #pragma once
 #include "common.h"
 
-/* Creative menu: a block tab and an item tab, each listed in id order. The listing is CREATIVE_COLUMNS wide. */
-#define CREATIVE_TAB_COUNT 2
-#define CREATIVE_COLUMNS 10
+/* GuiContainerCreative: what its twelve tabs hold. The screen itself is one of the container screens, UI_CREATIVE in container.c. */
+enum { CT_BLOCKS, CT_DECORATIONS, CT_REDSTONE, CT_TRANSPORT, CT_MISC, CT_SEARCH, CT_FOOD, CT_TOOLS, CT_COMBAT, CT_BREWING, CT_MATERIALS, CT_INVENTORY, CREATIVE_TAB_COUNT };
+#define CREATIVE_COLUMNS 9
 #define CREATIVE_ROWS 5
+#define CREATIVE_PAGE (CREATIVE_COLUMNS * CREATIVE_ROWS)
+#define CREATIVE_SEARCH_CHARS 15
 
-typedef struct {
-	int tab;       /* 0 blocks, 1 items */
-	int cursor;    /* index into the current tab's listing */
-	int scroll;    /* first listing row shown */
-	int on_hotbar; /* cursor is on the hotbar row instead of the listing */
-} CreativeMenu;
+extern int creative_tab, creative_scroll; /* the open tab, and the first row of its list that is shown */
+extern ItemStack creative_page[CREATIVE_PAGE]; /* what is shown, one of each */
+extern char creative_search[CREATIVE_SEARCH_CHARS + 1];
 
-extern CreativeMenu creative_menu;
-
-void creative_open_menu(void);
-void creative_handle_input(const InputState *in);
-int creative_count(int tab);
-int creative_entry(int tab, int index);
+void creative_select(int tab);
+void creative_scroll_to(int row); /* held to what there is */
+int creative_scroll_max(void);
+void creative_filter(void); /* after the search text changed */
+const char *creative_tab_name(int tab);
 int creative_tab_icon(int tab);
+int creative_tab_of(const ItemStack *stack); /* the tab it is listed in, for the search's tooltips */

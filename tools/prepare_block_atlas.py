@@ -291,6 +291,16 @@ def main():
 	# Tiles 402 and up: the end portal and its frame.
 	for name in ("endframe_top.png", "endframe_side.png", "endframe_eye.png", "end_portal.png"):
 		tiles.append(load_tile(texture_dir, name))
+	# Tile 406: the core of a beacon.
+	tiles.append(load_tile(texture_dir, "beacon.png"))
+	# Tile 407: the carved side of a pumpkin.
+	tiles.append(load_tile(texture_dir, "pumpkin_face_off.png"))
+	# Tiles 408 and 409: grown stems leaning to their fruit, in the colour of the last age.
+	for name in ("pumpkin_stem_connected.png", "melon_stem_connected.png"):
+		tiles.append(ImageChops.multiply(load_tile(texture_dir, name), Image.new("RGBA", (TILE_SIZE, TILE_SIZE), (224, 199, 28, 255))))
+	# Tiles 410 and up: chiselled and pillar quartz.
+	for name in ("quartz_block_chiseled.png", "quartz_block_chiseled_top.png", "quartz_block_lines.png", "quartz_block_lines_top.png"):
+		tiles.append(load_tile(texture_dir, name))
 	if len(tiles) > TILE_COLUMNS * TILE_ROWS:
 		raise SystemExit(f"{len(tiles)} tiles do not fit a {TILE_COLUMNS}x{TILE_ROWS} grid")
 

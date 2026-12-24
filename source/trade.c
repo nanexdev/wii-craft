@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SPAWNER_MAX 32
+#define SPAWNER_MAX 64
 
 static Trader traders[TRADER_MAX];
 static struct { s32 x, z; u8 y, used; s16 delay; } spawners[SPAWNER_MAX];
@@ -186,6 +186,7 @@ void trader_used(Trader *t, int offer)
 		/* a trade that brings new offers raises the player's standing in the village */
 		Village *v = village_near(player_x, player_y, player_z, 32);
 		if (v) village_reputation(v, 1);
+		if (v) mobs_villager_pleased(t->id);
 	}
 }
 
@@ -233,10 +234,10 @@ void spawner_rescan(void)
 /* MobSpawnerBaseLogic.updateSpawner: with a player in 16 blocks, four tries in a box of four every 200 to 800 ticks, up to six of a kind about */
 static void spawner_tick(int s)
 {
-	int x = spawners[s].x, y = spawners[s].y, z = spawners[s].z, kind, i, j, near = 0;
+	int x = spawners[s].x, y = spawners[s].y, z = spawners[s].z, kind, i, j, near = 0, made = 0;
 	f32 dx = x + 0.5f - player_x, dy = y + 0.5f - player_y, dz = z + 0.5f - player_z;
 	if (dx * dx + dy * dy + dz * dz > 256.0f) return;
-	if ((rand() & 3) == 0) {
+	{
 		f32 px = x + unit(), py = y + unit(), pz = z + unit();
 		spawn_smoke(px, py, pz, 0.0f, 0.0f, 0.0f, 1.0f);
 		spawn_flame(px, py, pz, 0.0f, 0.0f, 0.0f);
@@ -248,13 +249,19 @@ static void spawner_tick(int s)
 		if (mobs[j].active && mobs[j].kind == kind && fabsf(mobs[j].x - x) <= 8.0f && fabsf(mobs[j].y - y) <= 4.0f && fabsf(mobs[j].z - z) <= 8.0f) ++near;
 	for (i = 0; i < 4 && near < 6; ++i) {
 		int sx = floor_to_int(x + (unit() - unit()) * 4.0f), sy = y + rand() % 3 - 1, sz = floor_to_int(z + (unit() - unit()) * 4.0f);
-		if (is_solid(block_at(sx, sy, sz)) || is_solid(block_at(sx, sy + 1, sz))) continue;
-		/* monsters need the dark */
-		if (mob_is_monster(kind) && mob_spawn_light(sx, sy, sz) > 7) continue;
+		if (!mobs_spawner_fits(kind, sx, sy, sz)) continue;
 		mobs_spawn_egg(kind, sx + 0.5f, (f32)sy, sz + 0.5f);
-		for (j = 0; j < 8; ++j) spawn_smoke(sx + unit(), sy + unit(), sz + unit(), 0.0f, 0.0f, 0.0f, 1.5f);
+		/* level event 2004 round the cage, and the puffs the new mob comes out of */
+		for (j = 0; j < 20; ++j) {
+			f32 px = x - 0.5f + unit() * 2.0f, py = y - 0.5f + unit() * 2.0f, pz = z - 0.5f + unit() * 2.0f;
+			spawn_smoke(px, py, pz, 0.0f, 0.0f, 0.0f, 1.0f);
+			spawn_flame(px, py, pz, 0.0f, 0.0f, 0.0f);
+		}
+		spawn_mob_puffs(sx + 0.5f, (f32)sy, sz + 0.5f, 0.3f, 1.8f);
 		++near;
+		++made;
 	}
+	if (!made && near < 6) return; /* nothing would fit: it keeps trying, as the real one does */
 	spawners[s].delay = (s16)(200 + rand() % 600);
 }
 

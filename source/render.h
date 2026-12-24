@@ -3,8 +3,10 @@
 
 extern u8 chunk_drawable[CHUNK_SLOT_COUNT];
 void render_world(void);
+void load_corner_matrix(f32 x, f32 z); /* for a list whose places count from this corner of the world, at height 0 */
 void mark_gpu_pass(int pass);
 void draw_target_outline(void);
+void target_extent(f32 box[6]); /* the box round the block aimed at: x0 x1 y0 y1 z0 z1 from its corner */
 void draw_break_overlay(void);
 void draw_entities(void);
 void draw_particles(void);

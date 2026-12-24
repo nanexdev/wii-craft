@@ -56,7 +56,7 @@ static int free_cell(int x, int y, int z, int solid)
 static void placed(int block)
 {
 	mark_neighbourhood_dirty(place_x, place_z);
-	sound_play_place(block);
+	if (!is_door(block) && block != BLOCK_SIGN_STANDING && block != BLOCK_SIGN_WALL) sound_play_place(block); /* ItemDoor and ItemSign set their blocks without a sound */
 	hand_swing();
 	if (survival_active) consume_hand_item();
 }

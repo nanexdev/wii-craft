@@ -1,6 +1,11 @@
 #include <math.h>
 #include <string.h>
+#include "achievements.h"
 #include "menu.h"
+#include "boats.h"
+#include "carts.h"
+#include "relics.h"
+#include "ambience.h"
 #include "farming.h"
 #include "projectiles.h"
 #include "structures.h"
@@ -31,7 +36,7 @@
 #define PROJ_HIT_MARGIN 0.3f /* blocks the target box grows */
 #define PROJ_IGNORE_SHOOTER 25.0f /* ticks a fireball cannot hit its shooter */
 #define PROJ_LIFE 600.0f /* ticks before an unspent projectile is dropped */
-#define PROJ_STEP 0.25f /* blocks between block samples along a move */
+#define PROJ_STEP 0.125f /* blocks between block samples along a move */
 #define PROJ_LARGE_DAMAGE 6.0f
 #define PROJ_SMALL_DAMAGE 5.0f
 #define PROJ_SNOWBALL_BLAZE_DAMAGE 3.0f
@@ -211,6 +216,7 @@ int projectile_use(int item)
 	int kind = item == ITEM_SNOWBALL ? PROJ_SNOWBALL : item == ITEM_EGG ? PROJ_EGG : item == ITEM_ENDER_PEARL ? PROJ_PEARL : item == ITEM_EXPERIENCE_BOTTLE ? PROJ_XP_BOTTLE : item == ITEM_SPLASH_POTION ? PROJ_POTION : -1;
 	f32 aim, x, y, z;
 	Projectile *p;
+	if (item == ITEM_ENDER_EYE && !has_sky()) return 1; /* no stronghold to be found here: it stays in the hand */
 	if (item == ITEM_ENDER_EYE) {
 		/* EntityEnderEye.moveTowards: up and twelve blocks on toward a stronghold that is farther than that */
 		f32 tx = 0.0f, ty = 0.0f, tz = 0.0f, dx, dz, dist;
@@ -230,7 +236,7 @@ int projectile_use(int item)
 		if (survival_active) consume_hand_item();
 		return 1;
 	}
-	if (kind < 0 || (kind == PROJ_PEARL && !survival_active)) return 0;
+	if (kind < 0) return 0; /* 1.7.10 keeps pearls from creative players; here they work for them too, as they have since 1.9 */
 	aim = kind == PROJ_XP_BOTTLE || kind == PROJ_POTION ? pitch + PROJ_XP_LIFT : pitch;
 	x = player_x - cosf(yaw) * 0.16f;
 	y = player_y - 0.1f;
@@ -245,12 +251,41 @@ int projectile_use(int item)
 	return 1;
 }
 
-/* Crumbs of the thrown item where it breaks. */
+/* What is seen and heard where a thrown item breaks: a bottle shatters into swirls of its colour, a pearl leaves motes of portal, and snowballs and eggs both crumble to snow. */
 static void proj_burst(const Projectile *p)
 {
-	int i;
-	for (i = 0; i < 8; ++i)
-		spawn_item_crack(proj_item(p->kind), p->x, p->y, p->z, (proj_rand() - 0.5f) * 0.15f, proj_rand() * 0.15f, (proj_rand() - 0.5f) * 0.15f);
+	int i, fx, ticks, amp;
+	if (p->kind == PROJ_POTION || p->kind == PROJ_XP_BOTTLE) {
+		const int potion = p->kind == PROJ_POTION ? p->potion : 0;
+		const int instant = potion_effect(potion, &fx, &ticks, &amp) && (fx == FX_HEAL || fx == FX_HARM);
+		spawn_potion_splash(p->x, p->y, p->z, potion_color(potion), instant);
+		sound_play_smash_at(p->x, p->y, p->z);
+	} else if (p->kind == PROJ_PEARL) {
+		for (i = 0; i < 32; ++i) spawn_portal(p->x, p->y + proj_rand() * 2.0f, p->z, proj_gauss(), 0.0f, proj_gauss());
+	} else if (p->kind == PROJ_EYE) {
+		/* level event 2003: shards, and two rings of motes drawn in from five and seven blocks round */
+		const f32 x = floorf(p->x) + 0.5f, y = floorf(p->y), z = floorf(p->z) + 0.5f;
+		for (i = 0; i < 8; ++i) spawn_item_crack(ITEM_ENDER_EYE, x, y, z, proj_gauss() * 0.15f, proj_rand() * 0.2f, proj_gauss() * 0.15f);
+		for (i = 0; i < 40; ++i) {
+			const f32 c = cosf((f32)i * 0.15707963f), s = sinf((f32)i * 0.15707963f);
+			spawn_portal(x + c * 5.0f, y - 0.4f, z + s * 5.0f, c * -5.0f, 0.0f, s * -5.0f);
+			spawn_portal(x + c * 5.0f, y - 0.4f, z + s * 5.0f, c * -7.0f, 0.0f, s * -7.0f);
+		}
+	} else {
+		for (i = 0; i < 8; ++i) spawn_item_crack(ITEM_SNOWBALL, p->x, p->y, p->z, 0.0f, 0.0f, 0.0f);
+	}
+}
+
+/* World.rayTraceBlocks as EntityThrowable and EntityFireball call it: anything that can be pointed at stops them, plants too. */
+static int proj_blocked(f32 x, f32 y, f32 z)
+{
+	const int bx = floor_to_int(x), by = floor_to_int(y), bz = floor_to_int(z), block = block_at(bx, by, bz);
+	if (block == BLOCK_AIR || is_fluid(block) || block == BLOCK_FIRE) return 0;
+	if (is_solid(block)) return 1;
+	if (is_model(block) && (block_def(block)->flags & BF_COLLIDE)) return block_model_hits(bx, by, bz, x, y - 0.02f, z, 0.02f, 0.04f);
+	if (is_collidable(block)) return 1;
+	if (is_plant(block) || is_cross(block)) return y - (f32)by < 0.8f && fabsf(x - (f32)bx - 0.5f) < 0.4f && fabsf(z - (f32)bz - 0.5f) < 0.4f;
+	return 0;
 }
 
 /* Resistance of a block to an explosion. Vanilla values run about five times the hardness, and fluids hold at 100. */
@@ -276,7 +311,7 @@ static f32 block_blast_resistance(int block)
 	case BLOCK_QUARTZ_SLAB: case BLOCK_QUARTZ_SLAB_TOP: case BLOCK_NETHER_BRICK_FENCE: case BLOCK_COBBLE_WALL: case BLOCK_MOSSY_COBBLE_WALL:
 	case BLOCK_IRON_BARS:
 		return 6.0f;
-	case BLOCK_COAL_ORE: case BLOCK_IRON_ORE: case BLOCK_GOLD_ORE: case BLOCK_DIAMOND_ORE: case BLOCK_REDSTONE_ORE:
+	case BLOCK_COAL_ORE: case BLOCK_IRON_ORE: case BLOCK_GOLD_ORE: case BLOCK_DIAMOND_ORE: case BLOCK_REDSTONE_ORE: case BLOCK_REDSTONE_ORE_LIT:
 	case BLOCK_LAPIS_ORE: case BLOCK_OAK_PLANKS: case BLOCK_SPRUCE_PLANKS: case BLOCK_BIRCH_PLANKS: case BLOCK_JUNGLE_PLANKS:
 	case BLOCK_ACACIA_PLANKS: case BLOCK_DARK_OAK_PLANKS: case BLOCK_LAPIS_BLOCK: case BLOCK_EMERALD_ORE: case BLOCK_QUARTZ_ORE:
 	case BLOCK_OAK_SLAB: case BLOCK_OAK_SLAB_TOP: case BLOCK_SPRUCE_SLAB: case BLOCK_SPRUCE_SLAB_TOP: case BLOCK_BIRCH_SLAB:
@@ -323,7 +358,8 @@ static int blast_exposed(f32 x, f32 y, f32 z, f32 tx, f32 ty, f32 tz)
 	return 1;
 }
 
-static int blast_by_mob;
+static int blast_by_mob, blast_flaming;
+static void blast_things(f32 x, f32 y, f32 z, f32 radius);
 
 /* World.getBlockDensity: the share of points on the box of a target that the blast centre sees along an unobstructed line. The grid is the vanilla one, a point every 1 / (2 * size + 1) of each side, capped at four a side. */
 static f32 blast_density(f32 x, f32 y, f32 z, f32 cx, f32 feet, f32 cz, f32 hw, f32 h)
@@ -349,7 +385,7 @@ static void blast_hit_entity(f32 x, f32 y, f32 z, f32 radius, f32 ex, f32 feet, 
 	len = sqrtf(dx * dx + dy * dy + dz * dz);
 	if (len < 0.0001f) return;
 	share = (1.0f - dist / radius) * blast_density(x, y, z, ex, feet, ez, hw, h);
-	if (share <= 0.0f) return;
+	/* behind cover it is still one point */
 	damage = floorf((share * share + share) * 0.5f * 8.0f * radius + 1.0f);
 	if (mob < 0) {
 		damage_kind = DMG_BLAST;
@@ -471,6 +507,7 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 		t->vy += dy / dist * share;
 		t->vz += dz / dist * share;
 	}
+	blast_things(x, y, z, radius);
 	/* then the blocks go. Vanilla throws a puff from every cell; here an even sample of them does, to spare the particle pool. */
 	stride = cells / PUFFS + 1;
 	for (i = 0; i < REACH * 2; ++i) {
@@ -497,6 +534,12 @@ void explosion(f32 x, f32 y, f32 z, f32 power)
 			}
 		}
 	}
+	if (!blast_flaming) return;
+	/* a ghast's fireball: one in three of the cells left bare over solid ground burns */
+	for (i = 0; i < REACH * 2; ++i)
+		for (j = 0; j < REACH * 2; ++j)
+			for (k = 0; lost[i][j] && k < REACH * 2; ++k)
+				if ((lost[i][j] & 1u << k) && block_at(cx + i, cy + j, cz + k) == BLOCK_AIR && is_opaque(block_at(cx + i, cy + j - 1, cz + k)) && proj_next() % 3u == 0) fire_light(cx + i, cy + j, cz + k);
 }
 
 /* A blast set off by a creeper: its damage source carries the creeper, so each victim is also knocked back from it. */
@@ -513,7 +556,7 @@ static f32 proj_half_size(int kind)
 }
 
 /* Fraction along a to b where the segment enters the box, or -1. */
-static f32 proj_box_hit(const f32 a[3], const f32 b[3], const f32 lo[3], const f32 hi[3])
+f32 segment_box_hit(const f32 a[3], const f32 b[3], const f32 lo[3], const f32 hi[3])
 {
 	f32 t0 = 0.0f, t1 = 1.0f;
 	int k;
@@ -537,6 +580,45 @@ static f32 proj_box_hit(const f32 a[3], const f32 b[3], const f32 lo[3], const f
 	return t0;
 }
 
+#define THING_BOAT 0x100
+#define THING_CART 0x200
+#define THING_HANGING 0x400
+
+int thing_on_path(const f32 a[3], const f32 b[3], f32 margin, f32 *t)
+{
+	int i, found = 0;
+	if ((i = boats_segment_hit(a, b, margin, t)) >= 0) found = THING_BOAT | i;
+	if ((i = carts_segment_hit(a, b, margin, t)) >= 0) found = THING_CART | i;
+	if ((i = relics_segment_hit(a, b, margin, t)) >= 0) found = THING_HANGING | i;
+	return found;
+}
+
+void thing_struck(int thing, f32 amount, int blast)
+{
+	if (thing & THING_BOAT) boats_hurt(thing & 0xFF, amount);
+	else if (thing & THING_CART) carts_hurt(thing & 0xFF, amount, blast);
+	else if (thing & THING_HANGING) relics_knock(thing & 0xFF);
+}
+
+/* What a blast does to the boats, carts and hangings around it. */
+static void blast_things(f32 x, f32 y, f32 z, f32 radius)
+{
+	static const struct { u16 kind, count; f32 hw, h; } sorts[3] = { { THING_BOAT, BOAT_MAX, 0.75f, 0.6f }, { THING_CART, CART_MAX, 0.49f, 0.7f }, { THING_HANGING, HANGING_MAX, 0.25f, 0.5f } };
+	int s, i;
+	for (s = 0; s < 3; ++s)
+		for (i = 0; i < sorts[s].count; ++i) {
+			f32 at[3], dx, dy, dz, dist, share;
+			if (!(s == 0 ? boats_place_of(i, at) : s == 1 ? carts_place_of(i, at) : relics_place_of(i, at))) continue;
+			dx = at[0] - x; dy = at[1] - y; dz = at[2] - z;
+			dist = sqrtf(dx * dx + dy * dy + dz * dz);
+			if (dist > radius || dist < 0.0001f) continue;
+			share = (1.0f - dist / radius) * blast_density(x, y, z, at[0], at[1] - sorts[s].h * 0.5f, at[2], sorts[s].hw, sorts[s].h);
+			if (s == 0) boats_push(i, dx / dist * share, dy / dist * share, dz / dist * share);
+			else if (s == 1) carts_push(i, dx / dist * share, dy / dist * share, dz / dist * share);
+			thing_struck(sorts[s].kind | i, floorf((share * share + share) * 0.5f * 8.0f * radius + 1.0f), 1);
+		}
+}
+
 #define PROJ_SKULL_DAMAGE 8.0f
 
 /* Fire immunity of mobs: blazes, ghasts, magma cubes and pigmen shrug off fireballs. */
@@ -548,22 +630,48 @@ static int mob_fire_immune(int kind)
 /* Applies a hit and ends the projectile. mob is the mob index hit, player says the player was hit. */
 void explosion_soft_cap(f32 cap);
 
+static int proj_on_thing; /* the hit is on a boat, a cart or a hanging */
+
+/* EntityPotion looks for its victims in a box of four blocks each way and two up and down. */
+static f32 potion_reach(const Projectile *p, f32 x, f32 feet, f32 z, f32 hw, f32 h)
+{
+	f32 dx = x - p->x, dy = feet - p->y, dz = z - p->z;
+	if (fabsf(dx) > 4.125f + hw || fabsf(dz) > 4.125f + hw || feet > p->y + 2.25f || feet + h < p->y - 2.0f) return 0.0f;
+	return 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / PROJ_POTION_RADIUS;
+}
+
+/* What a hit costs the player: a mob's shot goes by the difficulty as its blows do, a dispenser's or the player's own does not. */
+static f32 proj_damage(const Projectile *p, f32 amount)
+{
+	return p->shooter == PROJECTILE_NO_SHOOTER ? amount : difficulty_scaled_damage(amount);
+}
+
+void explosion_flaming(f32 x, f32 y, f32 z, f32 power)
+{
+	blast_flaming = 1;
+	explosion(x, y, z, power);
+	blast_flaming = 0;
+}
+
 static void proj_hit(Projectile *p, int mob, int player)
 {
 	p->active = 0;
 	if (p->kind == PROJ_LARGE_FIREBALL) {
 		damage_kind = DMG_PROJECTILE;
-		if (player && hurt_player(PROJ_LARGE_DAMAGE)) player_knockback(p->x - p->vx, p->z - p->vz);
+		if (player && hurt_player(proj_damage(p, PROJ_LARGE_DAMAGE))) player_knockback(p->x - p->vx, p->z - p->vz);
 		if (mob >= 0) {
 			/* EntityLargeFireball.onImpact: one the player sent back does a ghast 1000 */
-			if (p->deflected) mobs_deflected_hit(mob, mobs[mob].kind == MOB_GHAST ? 1000.0f : PROJ_LARGE_DAMAGE);
+			if (p->deflected) {
+				if (mobs[mob].kind == MOB_GHAST && !mobs[mob].dying) achievement_unlock(ACH_GHAST);
+				mobs_deflected_hit(mob, mobs[mob].kind == MOB_GHAST ? 1000.0f : PROJ_LARGE_DAMAGE);
+			}
 			else mobs_arrow_damage(mob, PROJ_LARGE_DAMAGE, p->vx, p->vz);
 		}
-		explosion(p->x, p->y, p->z, 1.0f);
+		explosion_flaming(p->x, p->y, p->z, 1.0f);
 	} else if (p->kind == PROJ_WITHER_SKULL) {
 		/* EntityWitherSkull.onImpact: eight damage, the wither effect on normal and hard, and a small blast */
 		damage_kind = DMG_PROJECTILE;
-		if (player && hurt_player(PROJ_SKULL_DAMAGE)) {
+		if (player && hurt_player(proj_damage(p, PROJ_SKULL_DAMAGE))) {
 			player_knockback(p->x - p->vx, p->z - p->vz);
 			if (world_settings.difficulty >= DIFFICULTY_NORMAL) effect_add(FX_WITHER, world_settings.difficulty == DIFFICULTY_HARD ? 800 : 200, 1);
 		}
@@ -577,12 +685,22 @@ static void proj_hit(Projectile *p, int mob, int player)
 		explosion_soft_cap(0.0f);
 	} else if (p->kind == PROJ_SMALL_FIREBALL) {
 		damage_kind = DMG_PROJECTILE;
-		if (player && hurt_player(PROJ_SMALL_DAMAGE)) player_knockback(p->x - p->vx, p->z - p->vz);
-		if (mob >= 0 && !mob_fire_immune(mobs[mob].kind)) mobs_arrow_damage(mob, PROJ_SMALL_DAMAGE, p->vx, p->vz);
+		if (player && hurt_player(proj_damage(p, PROJ_SMALL_DAMAGE))) {
+			player_knockback(p->x - p->vx, p->z - p->vz);
+			if (survival_active) player_burn_ticks = fmaxf(player_burn_ticks, 100.0f);
+		}
+		if (mob >= 0 && !mob_fire_immune(mobs[mob].kind)) {
+			mobs_arrow_damage(mob, PROJ_SMALL_DAMAGE, p->vx, p->vz);
+			mobs_ignite(mob, 100.0f);
+		}
+		if (mob < 0 && !player && !proj_on_thing) {
+			/* EntitySmallFireball.onImpact: fire in the open cell in front of the block it met */
+			const int x = floor_to_int(p->x), y = floor_to_int(p->y), z = floor_to_int(p->z);
+			if (y >= 0 && y < CHUNK_HEIGHT && block_at(x, y, z) == BLOCK_AIR) fire_light(x, y, z);
+		}
 	} else if (p->kind == PROJ_POTION) {
 		/* EntityPotion.onImpact: everything within four blocks takes the effect, weakened by 1 - distance / 4 */
-		f32 dx = player_x - p->x, dy = player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT * 0.5f - p->y, dz = player_z - p->z;
-		f32 reach = 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / PROJ_POTION_RADIUS;
+		f32 reach = player ? 1.0f : potion_reach(p, player_x, player_y - PLAYER_EYE_HEIGHT, player_z, PLAYER_RADIUS, PLAYER_HEIGHT);
 		int fx, ticks, amp, i;
 		proj_burst(p);
 		if (!potion_effect(p->potion, &fx, &ticks, &amp)) return;
@@ -590,21 +708,26 @@ static void proj_hit(Projectile *p, int mob, int player)
 			f32 power = (f32)((fx == FX_HEAL ? 4 : 6) << amp);
 			if (reach > 0.0f && !spectator_mode) {
 				if (fx == FX_HEAL) { health += floorf(reach * power + 0.5f); if (health > HEALTH_MAX) health = HEALTH_MAX; }
-				else if (hurt_player_raw(floorf(reach * power + 0.5f))) player_knockback(p->x, p->z);
+				else if (hurt_player_raw(proj_damage(p, floorf(reach * power + 0.5f)))) player_knockback(p->x, p->z);
 			}
 			/* on mobs: harming hurts the living and healing the undead, and each mends the other */
 			for (i = 0; i < MOB_MAX; ++i) {
 				const Mob *m = &mobs[i];
-				f32 mx, my, mz, r;
+				f32 mx, mz, r;
 				int undead;
 				if (!m->active || (i == p->shooter && m->kind == MOB_WITCH)) continue; /* its own magic cannot hurt a witch */
-				mx = m->x - p->x; my = m->y + 0.9f - p->y; mz = m->z - p->z;
-				r = 1.0f - sqrtf(mx * mx + my * my + mz * mz) / PROJ_POTION_RADIUS;
-				if (i == mob) r = 1.0f;
+				mx = m->x - p->x; mz = m->z - p->z;
+				r = i == mob ? 1.0f : potion_reach(p, m->x, m->y, m->z, mobs_half_width(i), mobs_height(i));
 				if (r <= 0.0f) continue;
 				undead = m->kind == MOB_ZOMBIE || m->kind == MOB_SKELETON || m->kind == MOB_PIGZOMBIE || m->kind == MOB_WITHER;
 				if (m->kind == MOB_ENDER_DRAGON) continue;
-				if ((fx == FX_HARM) != undead) mobs_arrow_damage(i, floorf(r * power + 0.5f) * (m->kind == MOB_WITCH ? 0.15f : 1.0f), mx, mz); /* a witch shrugs off most magic */
+				if ((fx == FX_HARM) != undead) {
+					f32 harm = floorf(r * power + 0.5f) * (m->kind == MOB_WITCH ? 0.15f : 1.0f); /* a witch shrugs off most magic */
+					damage_kind = DMG_MAGIC;
+					if (p->shooter == PROJECTILE_NO_SHOOTER && m->kind != MOB_ENDERMAN) mobs_hurt_from(i, harm, player_x, player_z, 1);
+					else mobs_arrow_damage(i, harm, mx, mz);
+					damage_kind = DMG_GENERIC;
+				}
 				else mobs_heal(i, floorf(r * power + 0.5f));
 			}
 		} else {
@@ -614,15 +737,15 @@ static void proj_hit(Projectile *p, int mob, int player)
 			}
 			for (i = 0; i < MOB_MAX; ++i) {
 				const Mob *m = &mobs[i];
-				f32 mx = m->x - p->x, my = m->y + 0.9f - p->y, mz = m->z - p->z, r = i == mob ? 1.0f : 1.0f - sqrtf(mx * mx + my * my + mz * mz) / PROJ_POTION_RADIUS;
+				f32 r = !m->active ? 0.0f : i == mob ? 1.0f : potion_reach(p, m->x, m->y, m->z, mobs_half_width(i), mobs_height(i));
 				int t = (int)(r * (f32)(ticks * 3 / 4) + 0.5f);
 				if (m->active && r > 0.0f && t > 20) mobs_effect(i, fx, t, amp);
 			}
 		}
 	} else {
 		/* a thrown item only knocks what it hits, but snow hurts a blaze */
-		/* thrown by the player, so it counts as the player's blow on a dragon */
-		if (mob >= 0 && mobs[mob].kind == MOB_ENDER_DRAGON && p->shooter == PROJECTILE_NO_SHOOTER) mobs_hurt_from(mob, 0.0f, player_x, player_z, 1);
+		/* thrown by the player, so it counts as the player's blow */
+		if (mob >= 0 && mobs[mob].kind != MOB_ENDERMAN && p->shooter == PROJECTILE_NO_SHOOTER) mobs_hurt_from(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, player_x, player_z, 1);
 		else if (mob >= 0) mobs_arrow_damage(mob, p->kind == PROJ_SNOWBALL && mobs[mob].kind == MOB_BLAZE ? PROJ_SNOWBALL_BLAZE_DAMAGE : 0.0f, p->vx, p->vz);
 		proj_burst(p);
 		if (p->kind == PROJ_EGG && (proj_next() >> 8) % 8 == 0) {
@@ -646,7 +769,7 @@ static void proj_step(Projectile *p, f32 s)
 	f32 a[3] = { p->x, p->y, p->z }, b[3];
 	f32 half = proj_half_size(p->kind) + PROJ_HIT_MARGIN, best = 2.0f;
 	f32 d[3], len;
-	int steps, i, hit_mob = -1, hit_player = 0;
+	int steps, i, hit_mob = -1, hit_player = 0, thing;
 	b[0] = a[0] + p->vx * s;
 	b[1] = a[1] + p->vy * s;
 	b[2] = a[2] + p->vz * s;
@@ -657,7 +780,7 @@ static void proj_step(Projectile *p, f32 s)
 	steps = (int)(len / PROJ_STEP) + 1;
 	for (i = 1; i <= steps; ++i) {
 		f32 t = (f32)i / (f32)steps;
-		if (solid_at(floor_to_int(a[0] + d[0] * t), floor_to_int(a[1] + d[1] * t), floor_to_int(a[2] + d[2] * t))) {
+		if (proj_blocked(a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t)) {
 			best = (f32)(i - 1) / (f32)steps;
 			break;
 		}
@@ -686,12 +809,23 @@ static void proj_step(Projectile *p, f32 s)
 	if (p->shooter != PROJECTILE_NO_SHOOTER && !proj_thrown(p->kind) && !spectator_mode) {
 		f32 lo[3] = { player_x - PLAYER_RADIUS - half, player_y - PLAYER_EYE_HEIGHT - half, player_z - PLAYER_RADIUS - half };
 		f32 hi[3] = { player_x + PLAYER_RADIUS + half, player_y - PLAYER_EYE_HEIGHT + PLAYER_HEIGHT + half, player_z + PLAYER_RADIUS + half };
-		f32 t = proj_box_hit(a, b, lo, hi);
+		f32 t = segment_box_hit(a, b, lo, hi);
 		if (t >= 0.0f && t < best) {
 			hit_player = 1;
 			hit_mob = -1;
 			best = t;
 		}
+	}
+	thing = thing_on_path(a, b, half, &best);
+	if (thing) {
+		p->x = a[0] + d[0] * best;
+		p->y = a[1] + d[1] * best;
+		p->z = a[2] + d[2] * best;
+		if (p->kind != PROJ_POTION) thing_struck(thing, p->kind == PROJ_LARGE_FIREBALL ? PROJ_LARGE_DAMAGE : p->kind == PROJ_SMALL_FIREBALL ? PROJ_SMALL_DAMAGE : p->kind == PROJ_WITHER_SKULL ? PROJ_SKULL_DAMAGE : 0.0f, 0);
+		proj_on_thing = 1;
+		proj_hit(p, -1, 0);
+		proj_on_thing = 0;
+		return;
 	}
 	if (hit_mob >= 0 || hit_player) {
 		p->x = a[0] + d[0] * best;
@@ -723,9 +857,12 @@ static void eye_step(Projectile *p, f32 s)
 	}
 	p->vy += ((p->y < p->ay ? 1.0f : -1.0f) - p->vy) * 0.015f * s;
 	p->age += s;
-	/* the purple trail of the portal particle */
-	if (proj_rand() < s)
-		spawn_spark(p->x - p->vx * 0.25f + proj_rand() * 0.6f - 0.3f, p->y - p->vy * 0.25f - 0.5f, p->z - p->vz * 0.25f + proj_rand() * 0.6f - 0.3f, p->vx, p->vy, p->vz, 0x9020c0);
+	/* the purple trail of the portal particle, or bubbles */
+	if (is_fluid(block_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)))) {
+		int k;
+		for (k = 0; k < 4 && proj_rand() < s; ++k) spawn_bubble(p->x - p->vx * 0.25f, p->y - p->vy * 0.25f, p->z - p->vz * 0.25f, p->vx, p->vy, p->vz);
+	} else if (proj_rand() < s)
+		spawn_portal(p->x - p->vx * 0.25f + proj_rand() * 0.6f - 0.3f, p->y - p->vy * 0.25f - 0.5f, p->z - p->vz * 0.25f + proj_rand() * 0.6f - 0.3f, p->vx, p->vy, p->vz);
 	if (p->age <= 80.0f) return;
 	if (p->potion) spawn_entity_item(p->x, p->y, p->z, ITEM_ENDER_EYE, 1);
 	else proj_burst(p);
@@ -748,6 +885,10 @@ void projectiles_update(f32 ticks)
 				continue;
 			}
 			p->age += s;
+			if (wet && proj_rand() < s) {
+				int k;
+				for (k = 0; k < 4; ++k) spawn_bubble(p->x - p->vx * 0.25f, p->y - p->vy * 0.25f, p->z - p->vz * 0.25f, p->vx, p->vy, p->vz);
+			}
 			proj_step(p, s);
 			if (!p->active) break;
 			if (proj_thrown(p->kind) || p->kind == PROJ_POTION) {
@@ -763,25 +904,57 @@ void projectiles_update(f32 ticks)
 				p->vx = (p->vx + p->ax * s) * drag;
 				p->vy = (p->vy + p->ay * s) * drag;
 				p->vz = (p->vz + p->az * s) * drag;
+				if (proj_rand() < s) spawn_smoke(p->x, p->y + 0.5f, p->z, 0.0f, 0.0f, 0.0f, 1.0f);
 			}
 			if (p->age > PROJ_LIFE || p->y < -64.0f) p->active = 0;
 		}
 	}
 }
 
-/* Billboard of an item sprite, as RenderFireball and RenderSnowball: quad facing the camera, a quarter of its size below its centre. */
+/* Billboard of an item sprite, as RenderFireball and RenderSnowball: a quad facing the camera, a quarter of its size below its centre. */
+static void proj_quad(const Projectile *p, int item, f32 size, GXColor light)
+{
+	static const f32 corners[4][2] = { { -0.5f, 0.75f }, { 0.5f, 0.75f }, { 0.5f, -0.25f }, { -0.5f, -0.25f } };
+	const f32 right[3] = { cosf(yaw), 0.0f, -sinf(yaw) };
+	const f32 up[3] = { -sinf(yaw) * sinf(pitch), cosf(pitch), -cosf(yaw) * sinf(pitch) };
+	FlatItem src;
+	f32 u0, u1, v0, v1;
+	int c;
+	flat_item_source(&src, item, light);
+	u0 = atlas_u(src.tile, 0.0f, src.grid);
+	u1 = atlas_u(src.tile, 1.0f, src.grid);
+	v0 = atlas_v(src.tile, 0.0f, src.grid);
+	v1 = atlas_v(src.tile, 1.0f, src.grid);
+	GX_LoadTexObj(src.tex, GX_TEXMAP0);
+	GX_Begin(GX_QUADS, GX_VTXFMT6, 4);
+	for (c = 0; c < 4; ++c) {
+		f32 cx = corners[c][0] * size, cy = corners[c][1] * size;
+		world_vertex(p->x + right[0] * cx + up[0] * cy, p->y + right[1] * cx + up[1] * cy, p->z + right[2] * cx + up[2] * cy);
+		GX_Color4u8(light.r, light.g, light.b, 255);
+		GX_TexCoord2f32(c == 0 || c == 3 ? u0 : u1, c < 2 ? v0 : v1);
+	}
+	GX_End();
+}
+
+/* RenderSnowball for anything else that flies as its item's picture, such as a rocket. */
+void projectile_sprite(int item, f32 x, f32 y, f32 z)
+{
+	Projectile p;
+	memset(&p, 0, sizeof p);
+	p.x = x;
+	p.y = y;
+	p.z = z;
+	setup_mob_pipeline();
+	proj_quad(&p, item, 0.5f, light_color_at(floor_to_int(x), floor_to_int(y), floor_to_int(z)));
+	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+	GX_SetZCompLoc(GX_TRUE);
+}
+
 void projectiles_draw(void)
 {
-	f32 right[3] = { cosf(yaw), 0.0f, -sinf(yaw) };
-	f32 up[3] = { -sinf(yaw) * sinf(pitch), cosf(pitch), -cosf(yaw) * sinf(pitch) };
 	int i, pipeline = 0;
 	for (i = 0; i < PROJECTILE_MAX; ++i) {
 		const Projectile *p = &projectiles[i];
-		FlatItem src;
-		GXColor light;
-		f32 size, u0, u1, v0, v1;
-		int c;
-		static const f32 corners[4][2] = { { -0.5f, 0.75f }, { 0.5f, 0.75f }, { 0.5f, -0.25f }, { -0.5f, -0.25f } };
 		if (!p->active) continue;
 		if (!pipeline) {
 			setup_mob_pipeline();
@@ -791,22 +964,8 @@ void projectiles_draw(void)
 			mobs_draw_wither_skull(p->x, p->y, p->z, p->vx, p->vy, p->vz, p->potion);
 			continue;
 		}
-		size = p->kind == PROJ_LARGE_FIREBALL ? 2.0f : 0.5f;
-		light = proj_thrown(p->kind) || p->kind == PROJ_POTION ? light_color_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)) : (GXColor){ 255, 255, 255, 255 };
-		flat_item_source(&src, proj_item(p->kind), light);
-		u0 = atlas_u(src.tile, 0.0f, src.grid);
-		u1 = atlas_u(src.tile, 1.0f, src.grid);
-		v0 = atlas_v(src.tile, 0.0f, src.grid);
-		v1 = atlas_v(src.tile, 1.0f, src.grid);
-		GX_LoadTexObj(src.tex, GX_TEXMAP0);
-		GX_Begin(GX_QUADS, GX_VTXFMT6, 4);
-		for (c = 0; c < 4; ++c) {
-			f32 cx = corners[c][0] * size, cy = corners[c][1] * size;
-			GX_Position3f32(p->x + right[0] * cx + up[0] * cy, p->y + right[1] * cx + up[1] * cy, p->z + right[2] * cx + up[2] * cy);
-			GX_Color4u8(light.r, light.g, light.b, 255);
-			GX_TexCoord2f32(c == 0 || c == 3 ? u0 : u1, c < 2 ? v0 : v1);
-		}
-		GX_End();
+		proj_quad(p, proj_item(p->kind), p->kind == PROJ_LARGE_FIREBALL ? 2.0f : 0.5f,
+			proj_thrown(p->kind) || p->kind == PROJ_POTION ? light_color_at(floor_to_int(p->x), floor_to_int(p->y), floor_to_int(p->z)) : (GXColor){ 255, 255, 255, 255 });
 	}
 	if (pipeline) {
 		GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);

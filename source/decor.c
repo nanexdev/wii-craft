@@ -1,5 +1,6 @@
 #include "achievements.h"
 #include "decor.h"
+#include "stack_data.h"
 #include "blockdata.h"
 #include "blocks.h"
 #include "container.h"
@@ -9,15 +10,14 @@
 #include "items.h"
 #include "lighting.h"
 #include "mobs.h"
+#include "particles.h"
 #include "sound.h"
 #include "state.h"
 #include "survival.h"
 #include "world.h"
 #include "world_edit.h"
+#include "menu.h"
 #include <stdlib.h>
-
-/* The ender chest's slots are one for the whole world: they live in a block entity at a place no block can be, so they save with the others. */
-#define ENDER_TILE_X (-2000000000)
 
 static f32 random_unit(void) { return (f32)(rand() & 0x7FFF) / 32768.0f; }
 
@@ -32,13 +32,12 @@ static void set_data(int x, int y, int z, int data)
 	mark_neighbourhood_dirty(x, z);
 }
 
-/* The hand item turns into another, as a bucket does when it is emptied. Creative keeps the hand as it is. */
-static void exchange_hand(int item)
+static int pot_plant(int item)
 {
-	if (!survival_active) return;
-	consume_hand_item();
-	if (inventory_give(item, 1)) spawn_entity_item(player_x, player_y - PLAYER_EYE_HEIGHT, player_z, item, 1);
-	selected_block = hand_block();
+	int i;
+	for (i = 0; i < POT_PLANT_COUNT; ++i)
+		if (item == pot_plants[i]) return i + 1;
+	return 0;
 }
 
 int decor_usable(int block)
@@ -46,13 +45,24 @@ int decor_usable(int block)
 	return block == BLOCK_CAKE || block == BLOCK_CAULDRON || block == BLOCK_FLOWER_POT || block == BLOCK_ENDER_CHEST;
 }
 
+/* Whether the block answers a press with the held item: a cauldron and a flower pot leave a press they have no use for to the item. */
+int decor_takes(int block, int x, int y, int z)
+{
+	int item = hand_item(), data;
+	if (!decor_usable(block)) return 0;
+	if (block != BLOCK_CAULDRON && block != BLOCK_FLOWER_POT) return 1;
+	data = bdata_get(x, y, z);
+	if (block == BLOCK_FLOWER_POT) return !data && inventory[hotbar_selection].count && pot_plant(item);
+	return !inventory[hotbar_selection].count || item == ITEM_WATER_BUCKET || (data > 0 && (item == ITEM_GLASS_BOTTLE || is_leather_armor(item)));
+}
+
 void decor_use(int x, int y, int z)
 {
 	int block = block_at(x, y, z), data = bdata_get(x, y, z), item = hand_item();
 	if (block == BLOCK_CAKE) {
 		/* BlockCake: a slice is two points and 0.4 saturation, six slices in all */
-		if (survival_active && food >= FOOD_MAX) return;
-		if (survival_active) {
+		if (!survival_active || food >= FOOD_MAX) return; /* EntityPlayer.canEat: never in creative */
+		{
 			food += 2.0f;
 			if (food > FOOD_MAX) food = FOOD_MAX;
 			saturation += 0.4f;
@@ -62,23 +72,26 @@ void decor_use(int x, int y, int z)
 		else set_data(x, y, z, data + 1);
 	} else if (block == BLOCK_CAULDRON) {
 		if (item == ITEM_WATER_BUCKET && data < 3) {
-			exchange_hand(ITEM_BUCKET);
+			hand_item_becomes(ITEM_BUCKET);
 			set_data(x, y, z, 3);
+		} else if (is_leather_armor(item) && data > 0) {
+			/* BlockCauldron: washing a piece takes a third of the water, dyed or not */
+			inventory[hotbar_selection].tag = 0;
+			set_data(x, y, z, data - 1);
+			hand_swing();
 		} else if (item == ITEM_GLASS_BOTTLE && data > 0) {
-			exchange_hand(ITEM_POTION);
-			if (!survival_active) inventory_give(ITEM_POTION, 1);
+			if (survival_active) {
+				if (inventory_give(ITEM_POTION, 1)) spawn_entity_item((f32)x + 0.5f, (f32)y + 1.5f, (f32)z + 0.5f, ITEM_POTION, 1);
+				consume_hand_item();
+			}
 			set_data(x, y, z, data - 1);
 		}
 	} else if (block == BLOCK_FLOWER_POT) {
-		int i;
-		if (data) return;
-		for (i = 0; i < POT_PLANT_COUNT; ++i)
-			if (item == pot_plants[i]) {
-				set_data(x, y, z, i + 1);
-				hand_swing();
-				if (survival_active) consume_hand_item();
-				return;
-			}
+		int plant = pot_plant(item);
+		if (data || !plant) return;
+		set_data(x, y, z, plant);
+		hand_swing();
+		if (survival_active) consume_hand_item();
 	} else if (block == BLOCK_ENDER_CHEST) {
 		TileEntity *te;
 		if (is_opaque(block_at(x, y + 1, z))) return;
@@ -109,6 +122,7 @@ int decor_use_item(int pressed)
 	} else {
 		return 0;
 	}
+	if (item == ITEM_DYE_WHITE) spawn_bonemeal(target_x, target_y, target_z);
 	hand_swing();
 	if (survival_active) consume_hand_item();
 	return 1;
@@ -123,6 +137,7 @@ static int room_at(int x, int y, int z)
 static void summon_wither(int x, int y, int z)
 {
 	int axis, middle, i;
+	if (world_settings.difficulty == DIFFICULTY_PEACEFUL) return;
 	for (axis = 0; axis < 2; ++axis)
 		for (middle = -1; middle <= 1; ++middle) {
 			int ax = axis == 0, az = axis == 1, cx = x + ax * middle, cz = z + az * middle;
@@ -136,20 +151,20 @@ static void summon_wither(int x, int y, int z)
 			set_block(cx, y - 2, cz, BLOCK_AIR);
 			achievement_unlock(ACH_SPAWN_WITHER);
 			mobs_summon_wither(cx + 0.5f, (f32)(y - 2), cz + 0.5f);
+			mobs_build_puffs(cx, y, cz);
 			return;
 		}
 }
 
-/* ItemSkull: on a floor it faces the placer, on a wall it looks out from it. */
+/* ItemSkull: on a floor it faces the placer, on a wall it looks out from it. It makes no sound. */
 static int place_skull(int item)
 {
 	int block = BLOCK_SKULL_BLOCK_CREEPER + (item - ITEM_SKULL_CREEPER);
 	int dx = place_x - target_x, dz = place_z - target_z;
 	int wall = place_y == target_y && (dx || dz);
-	if (!room_at(place_x, place_y, place_z) || place_y < target_y) return 1;
+	if (!room_at(place_x, place_y, place_z) || place_y < target_y || !is_collidable(block_at(target_x, target_y, target_z))) return 1;
 	set_block(place_x, place_y, place_z, (BlockId)block);
 	set_data(place_x, place_y, place_z, wall ? 8 | (dz == 1 ? 2 : dz == -1 ? 3 : dx == -1 ? 4 : 5) : facing_to_player());
-	sound_play_place(BLOCK_STONE);
 	hand_swing();
 	if (survival_active) consume_hand_item();
 	if (block == BLOCK_SKULL_BLOCK_WITHER) summon_wither(place_x, place_y, place_z);
@@ -176,7 +191,7 @@ int decor_place(int item, int pressed)
 		if ((block == BLOCK_CAKE || block == BLOCK_FLOWER_POT) && !is_collidable(block_at(place_x, place_y - 1, place_z))) return 1;
 	}
 	if (is_double_plant(block)) {
-		if (!room_at(place_x, place_y + 1, place_z) || !plant_ground_ok(block, block_at(place_x, place_y - 1, place_z))) return 1;
+		if (!room_at(place_x, place_y + 1, place_z) || !plant_ground_holds(block, block_at(place_x, place_y - 1, place_z))) return 1;
 		set_block(place_x, place_y, place_z, (BlockId)block);
 		set_block(place_x, place_y + 1, place_z, (BlockId)(block + 1));
 	} else {

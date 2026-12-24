@@ -3,6 +3,7 @@
 #include "brewing.h"
 #include "glint.h"
 #include "items.h"
+#include "stack_data.h"
 #include "lighting.h"
 #include "state.h"
 #include "worldgen.h"
@@ -22,7 +23,7 @@ static void emit_quad(const FlatEmit *em, const f32 p[4][3], const f32 uv[4][2],
 	for (i = 0; i < 4; ++i) {
 		f32 q[3];
 		em->map(em->ctx, p[i], q);
-		GX_Position3f32(q[0], q[1], q[2]);
+		world_vertex(q[0], q[1], q[2]);
 		GX_Color4u8(colour.r, colour.g, colour.b, colour.a);
 		GX_TexCoord2f32(uv[i][0], uv[i][1]);
 	}
@@ -82,10 +83,9 @@ void flat_item_source(FlatItem *src, int item, GXColor light)
 {
 	src->light = light;
 	if (is_block_item(item)) {
-		int tinted = is_tinted_layer(sprite_layer(item));
-		src->tex = tinted ? &tint_texture : &block_atlas_texture;
-		src->grid = tinted ? &tint_grid : &block_grid;
-		src->tile = sprite_tile(item);
+		int art = block_item_art(item, &src->tile), tinted = art == ITEM_ART_TINT;
+		src->tex = art == ITEM_ART_ITEM ? &item_atlas_texture : tinted ? &tint_texture : &block_atlas_texture;
+		src->grid = art == ITEM_ART_ITEM ? &item_grid : tinted ? &tint_grid : &block_grid;
 		src->rgb = tinted ? biome_tint(BIOME_PLAINS, tint_kind(item)) : 0xFFFFFF;
 	} else {
 		src->tex = &item_atlas_texture;
@@ -148,17 +148,26 @@ void flat_item_glint(const FlatItem *src, u8 vtx_fmt, FlatPointFn map, const voi
 	else GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
 }
 
-/* A potion is its liquid, tinted, with the bottle over it; the shimmer goes on both. */
-void flat_item_stack(FlatItem *src, int item, int wear, const u8 *ench, u8 vtx_fmt, FlatPointFn map, const void *ctx, int blending)
+/* A potion is its liquid, tinted, with the bottle over it; leather and firework stars have a second tile over them. The shimmer goes on a potion's both. */
+void flat_item_stack(FlatItem *src, int item, int wear, u8 tag, const u8 *ench, u8 vtx_fmt, FlatPointFn map, const void *ctx, int blending)
 {
-	int potion = item == ITEM_POTION || item == ITEM_SPLASH_POTION, shine = ench && item_glints(item, wear, ench);
-	if (potion) {
+	int shine = ench && item_glints(item, wear, ench);
+	IconLayers l;
+	icon_layers(item, wear, tag, &l);
+	if (l.under >= 0) {
 		FlatItem liquid = *src;
-		liquid.tile = POTION_OVERLAY_ICON;
-		liquid.rgb = potion_color(wear);
+		liquid.tile = l.under;
+		liquid.rgb = l.under_rgb;
 		flat_item_draw(&liquid, vtx_fmt, map, ctx);
 		if (shine) flat_item_glint(&liquid, vtx_fmt, map, ctx, blending);
 	}
+	if (!is_block_item(item)) src->rgb = l.rgb;
 	flat_item_draw(src, vtx_fmt, map, ctx);
 	if (shine) flat_item_glint(src, vtx_fmt, map, ctx, blending);
+	if (l.over >= 0) {
+		FlatItem cover = *src;
+		cover.tile = l.over;
+		cover.rgb = l.over_rgb;
+		flat_item_draw(&cover, vtx_fmt, map, ctx);
+	}
 }

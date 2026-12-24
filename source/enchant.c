@@ -76,6 +76,8 @@ static u32 rnd(void)
 static int rnd_int(int n) { return n > 1 ? (int)((rnd() >> 8) % (u32)n) : 0; }
 static f32 rnd_float(void) { return (f32)(rnd() >> 8) / 16777216.0f; }
 
+int ench_max(int ench) { return defs[ench].max; }
+
 int ench_level(const ItemStack *stack, int ench)
 {
 	int i;

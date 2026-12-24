@@ -177,7 +177,7 @@ static const ModelBox brewing_model[4] = {
 /* Blocks of block2_list.h. */
 SLAB_MODELS(stone_brick, STONEBRICK_TILE, STONEBRICK_TILE, STONEBRICK_TILE)
 SLAB_MODELS(nether_brick, NETHER_BRICK_TILE, NETHER_BRICK_TILE, NETHER_BRICK_TILE)
-SLAB_MODELS(quartz, QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_TOP_TILE)
+SLAB_MODELS(quartz, QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_BOTTOM_TILE)
 STAIR_MODELS(spruce, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE, PLANKS_SPRUCE_TILE)
 STAIR_MODELS(birch, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE, PLANKS_BIRCH_TILE)
 STAIR_MODELS(jungle, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE, PLANKS_JUNGLE_TILE)
@@ -185,7 +185,7 @@ STAIR_MODELS(acacia, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE, PLANKS_ACACIA_TILE)
 STAIR_MODELS(dark_oak, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE, PLANKS_DARK_OAK_TILE)
 STAIR_MODELS(stone_brick, STONEBRICK_TILE, STONEBRICK_TILE, STONEBRICK_TILE)
 STAIR_MODELS(nether_brick, NETHER_BRICK_TILE, NETHER_BRICK_TILE, NETHER_BRICK_TILE)
-STAIR_MODELS(quartz, QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_TOP_TILE)
+STAIR_MODELS(quartz, QUARTZ_TOP_TILE, QUARTZ_SIDE_TILE, QUARTZ_BOTTOM_TILE)
 
 static const ModelBox nether_fence_post_model[1] = { MODEL_BOX(6, 0, 6, 10, 16, 10, NETHER_BRICK_TILE) };
 /* Walls, iron bars and panes take their arms from the code, see model_boxes. */
@@ -205,13 +205,24 @@ static const ModelBox cauldron_model[9] = {
 };
 static const ModelBox flower_pot_model[1] = { MODEL_BOX3(5, 0, 5, 11, 6, 11, FLOWER_POT_TILE, FLOWER_POT_TILE, FLOWER_POT_TILE) };
 static const ModelBox cocoa_model[1] = { MODEL_BOX(6, 7, 1, 10, 12, 5, COCOA_TILE) };
+static const ModelBox pumpkin_model[1] = {
+	{ {0, 0, 0}, {16, 16, 16}, {PUMPKIN_TOP_TILE, PUMPKIN_SIDE_TILE, PUMPKIN_TOP_TILE}, 0, 0, 1u << 2, PUMPKIN_FACE_TILE },
+};
 static const ModelBox jack_model[1] = {
 	{ {0, 0, 0}, {16, 16, 16}, {PUMPKIN_TOP_TILE, PUMPKIN_SIDE_TILE, PUMPKIN_TOP_TILE}, 0, 0, 1u << 2, JACK_FRONT_TILE },
 };
 /* RenderBlocks.renderBlockDragonEgg: eight slabs, narrow at the top and bottom. */
 static const ModelBox end_frame_model[1] = { MODEL_BOX3(0, 0, 0, 16, 13, 16, ENDFRAME_TOP_TILE, ENDFRAME_SIDE_TILE, END_STONE_TILE) };
 /* TileEntityEndPortalRenderer draws one face at three quarters of the cell */
+static const ModelBox portal_model[1] = { MODEL_BOX3(0, 0, 6, 16, 16, 10, OBSIDIAN_TILE, OBSIDIAN_TILE, OBSIDIAN_TILE) };
 static const ModelBox end_portal_model[1] = { MODEL_BOX3(0, 11, 0, 16, 12, 16, END_PORTAL_TILE, END_PORTAL_TILE, END_PORTAL_TILE) };
+
+/* RenderBlocks.renderBlockBeacon: a glass cube, a slab of obsidian in its foot and the core above it */
+static const ModelBox beacon_model[3] = {
+	MODEL_BOX(0, 0, 0, 16, 16, 16, GLASS_TILE),
+	MODEL_BOX(2, 0, 2, 14, 3, 14, OBSIDIAN_TILE),
+	MODEL_BOX(3, 3, 3, 13, 14, 13, BEACON_TILE),
+};
 
 static const ModelBox dragon_egg_model[8] = {
 	{ {6, 15, 6}, {10, 16, 10}, {DRAGON_EGG_TILE, DRAGON_EGG_TILE, DRAGON_EGG_TILE}, 0, 0, 0, 0 },

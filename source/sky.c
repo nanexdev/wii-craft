@@ -4,6 +4,8 @@
 #include "mesh.h"
 #include "state.h"
 #include "world.h"
+#include "end_draw.h"
+#include "portal.h"
 
 static GXColor mix_color(GXColor a, GXColor b, f32 t)
 {
@@ -32,12 +34,12 @@ static void setup_sky_dome_pipeline(void)
 	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
 	GX_SetCullMode(GX_CULL_NONE);
 	GX_SetFog(GX_FOG_NONE, 0.0f, 0.0f, PROJECTION_NEAR, PROJECTION_FAR, frame_sky_color);
-	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_LoadPosMtxImm(world_matrix, GX_PNMTX0);
 }
 
 static void sky_dome_vertex(const f32 *p, GXColor c)
 {
-	GX_Position3f32(p[0], p[1], p[2]);
+	world_vertex(p[0], p[1], p[2]);
 	GX_Color4u8(c.r, c.g, c.b, 255);
 }
 
@@ -110,7 +112,7 @@ static void setup_sky_pipeline(void)
 	GX_SetCullMode(GX_CULL_NONE);
 	GX_SetFog(GX_FOG_NONE, 0.0f, 0.0f, PROJECTION_NEAR, PROJECTION_FAR, frame_sky_color);
 	GX_LoadTexObj(&sky_texture, GX_TEXMAP0);
-	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_LoadPosMtxImm(world_matrix, GX_PNMTX0);
 }
 
 /* One square facing outwards along dir. u0 to u1 picks the sun or moon half of the sprite sheet. */
@@ -136,7 +138,7 @@ static void draw_sky_sprite(const f32 *dir, f32 u0, f32 u1)
 		f32 sx = corners[corner][0] * half_size, sy = corners[corner][1] * half_size;
 		f32 p[3];
 		for (i = 0; i < 3; ++i) p[i] = eye[i] + dir[i] * distance + right[i] * sx + up[i] * sy;
-		GX_Position3f32(p[0], p[1], p[2]);
+		world_vertex(p[0], p[1], p[2]);
 		GX_TexCoord2f32(corners[corner][0] < 0.0f ? u0 : u1, corners[corner][1] < 0.0f ? 1.0f : 0.0f);
 	}
 	GX_End();
@@ -145,13 +147,21 @@ static void draw_sky_sprite(const f32 *dir, f32 u0, f32 u1)
 void draw_sky(void)
 {
 	f32 moon_dir[3] = { -frame_sun_dir[0], -frame_sun_dir[1], -frame_sun_dir[2] };
-	if (frame_underwater || frame_in_lava) return;
+	if (frame_underwater || frame_in_lava || in_nether()) return;
+	if (in_end()) {
+		draw_end_sky();
+		return;
+	}
+	/* given the depth of the furthest thing there is: land can lie further off than the dome */
+	GX_SetViewport(viewport_x, viewport_y, viewport_width, viewport_height, 1, 1);
 	draw_sky_dome();
 	/* cloud cover hides the sun and the moon */
-	if (weather_rain() > 0.5f || (frame_sun_dir[1] <= -0.12f && moon_dir[1] <= -0.12f)) return;
-	setup_sky_pipeline();
-	if (frame_sun_dir[1] > -0.12f) draw_sky_sprite(frame_sun_dir, 0.0f, 0.5f);
-	if (moon_dir[1] > -0.12f) draw_sky_sprite(moon_dir, 0.5f, 1.0f);
+	if (weather_rain() <= 0.5f && (frame_sun_dir[1] > -0.12f || moon_dir[1] > -0.12f)) {
+		setup_sky_pipeline();
+		if (frame_sun_dir[1] > -0.12f) draw_sky_sprite(frame_sun_dir, 0.0f, 0.5f);
+		if (moon_dir[1] > -0.12f) draw_sky_sprite(moon_dir, 0.5f, 1.0f);
+	}
+	GX_SetViewport(viewport_x, viewport_y, viewport_width, viewport_height, 0, 1);
 }
 
 static void setup_cloud_pipeline(void)
@@ -180,77 +190,83 @@ static void setup_cloud_pipeline(void)
 	GX_SetCullMode(GX_CULL_NONE);
 	GX_SetFog(GX_FOG_NONE, 0.0f, 0.0f, PROJECTION_NEAR, PROJECTION_FAR, frame_sky_color);
 	GX_LoadTexObj(&cloud_texture, GX_TEXMAP0);
-	GX_LoadPosMtxImm(view_matrix, GX_PNMTX0);
+	GX_LoadPosMtxImm(world_matrix, GX_PNMTX0);
 }
 
-/* Grid of cloud cells and corners for one frame. CLOUD_GRID_MAX must exceed the cell count plus one. */
+/* Corners of the cloud cells of one frame. CLOUD_GRID_MAX must exceed the cell count plus one. */
 #define CLOUD_GRID_MAX 24
-static u8 cloud_corner_alpha[CLOUD_GRID_MAX][CLOUD_GRID_MAX];
-static u8 cloud_cell_on[CLOUD_GRID_MAX][CLOUD_GRID_MAX];
+#define CLOUD_VIEW_PAD 1.0f /* blocks a cell has to lie outside the view to be left out */
 
-/* Alpha of a cloud vertex at (x, z), fading out toward CLOUD_REACH. */
-static u8 cloud_alpha_at(f32 x, f32 z)
+/*
+ * Drawn after the solid world, depth-tested so terrain hides it. Requires the eye below CLOUD_HEIGHT.
+ * The clouds go as far as the view does. The cells grow with it, so there are never more of them: the picture on them stays as it is.
+ */
+void draw_clouds(const ViewFrustum *frustum)
 {
-	f32 dx = x - player_x, dz = z - player_z;
-	f32 fade = (CLOUD_REACH - sqrtf(dx * dx + dz * dz)) / (CLOUD_REACH - CLOUD_FADE_START);
-	if (fade < 0.0f) fade = 0.0f;
-	if (fade > 1.0f) fade = 1.0f;
-	return (u8)(fade * 255.0f + 0.5f);
-}
-
-static void cloud_vertex(f32 x, f32 z, u8 alpha, f32 drift)
-{
-	GX_Position3f32(x, CLOUD_HEIGHT, z);
-	GX_Color4u8(frame_daylight_color.r, frame_daylight_color.g, frame_daylight_color.b, alpha);
-	GX_TexCoord2f32((x - drift) / CLOUD_TILE, z / CLOUD_TILE);
-}
-
-/* A cell with every corner at or beyond CLOUD_REACH has zero alpha everywhere, so it is not drawn. */
-static int cloud_cell_visible(f32 x, f32 z)
-{
-	const f32 reach_sq = CLOUD_REACH * CLOUD_REACH;
-	int corner;
-	for (corner = 0; corner < 4; ++corner) {
-		f32 dx = x + ((corner & 1) ? CLOUD_CELL : 0.0f) - player_x;
-		f32 dz = z + ((corner & 2) ? CLOUD_CELL : 0.0f) - player_z;
-		if (dx * dx + dz * dz < reach_sq) return 1;
-	}
-	return 0;
-}
-
-/* Drawn after the solid world, depth-tested so terrain hides it. Requires the eye below CLOUD_HEIGHT. */
-void draw_clouds(void)
-{
+	const f32 stretch = fminf(fmaxf(view_fog_end / CLOUD_REACH, 1.0f), CLOUD_STRETCH_MAX);
+	const f32 reach = CLOUD_REACH * stretch, cell = CLOUD_CELL * stretch, fade_start = CLOUD_FADE_START * stretch;
+	const f32 whole_sq = fade_start * fade_start * 0.9999f, none_sq = reach * reach * 1.0001f; /* alpha is all or nothing for certain */
 	const int cells = (int)(2.0f * CLOUD_REACH / CLOUD_CELL) + 1;
-	f32 x0, z0, drift;
-	int i, j, count = 0;
-	if (frame_underwater || frame_in_lava) return;
+	const u32 color = (u32)frame_daylight_color.r << 24 | (u32)frame_daylight_color.g << 16 | (u32)frame_daylight_color.b << 8;
+	const f32 height = CLOUD_HEIGHT - draw_origin[1];
+	f32 along[2][CLOUD_GRID_MAX], away_sq[2][CLOUD_GRID_MAX], texel[2][CLOUD_GRID_MAX]; /* by the corner's place along x and along z */
+	f32 side[4][2][CLOUD_GRID_MAX]; /* how far inside each side of the view a corner is: the sum of its two parts */
+	u8 alpha[CLOUD_GRID_MAX][CLOUD_GRID_MAX], outside[CLOUD_GRID_MAX][CLOUD_GRID_MAX], on[CLOUD_GRID_MAX][CLOUD_GRID_MAX];
+	f32 drift;
+	int i, j, k, count = 0;
+	if (frame_underwater || frame_in_lava || !has_sky()) return;
 	if (cells > CLOUD_GRID_MAX - 1) return;
-	x0 = floorf((player_x - CLOUD_REACH) / CLOUD_CELL) * CLOUD_CELL;
-	z0 = floorf((player_z - CLOUD_REACH) / CLOUD_CELL) * CLOUD_CELL;
 	drift = (f32)video_frames * CLOUD_DRIFT;
-	/* Corner alpha is shared by the four cells that meet there, so it is computed once per corner. */
+	for (k = 0; k < 2; ++k) {
+		const f32 eye = k ? player_z : player_x, first = floorf((eye - reach) / cell) * cell, origin = draw_origin[k * 2];
+		for (i = 0; i <= cells; ++i) {
+			const f32 at = first + (f32)i * cell;
+			along[k][i] = at - origin;
+			away_sq[k][i] = (at - eye) * (at - eye);
+			texel[k][i] = (k ? at : at - drift) / CLOUD_TILE;
+		}
+	}
+	/* the sides of the view as the camera has them, bobbing and all. A portal bends what is seen, so there nothing is left out */
+	for (k = 0; k < 4; ++k) {
+		const f32 *row = world_matrix[k >> 1], *depth = world_matrix[2], wide = k < 2 ? frustum->tan_h : frustum->tan_v, sign = k & 1 ? 1.0f : -1.0f;
+		const f32 nx = sign * row[0] - wide * depth[0], ny = sign * row[1] - wide * depth[1], nz = sign * row[2] - wide * depth[2];
+		const f32 d = sign * row[3] - wide * depth[3] + ny * height + CLOUD_VIEW_PAD * (1.0f + wide) + (portal_view() > 0.0f ? 1e6f : 0.0f);
+		for (i = 0; i <= cells; ++i) {
+			side[k][0][i] = nx * along[0][i] + d;
+			side[k][1][i] = nz * along[1][i];
+		}
+	}
+	/* What the four cells that meet at a corner share is worked out once. */
 	for (i = 0; i <= cells; ++i)
-		for (j = 0; j <= cells; ++j)
-			cloud_corner_alpha[i][j] = cloud_alpha_at(x0 + (f32)i * CLOUD_CELL, z0 + (f32)j * CLOUD_CELL);
+		for (j = 0; j <= cells; ++j) {
+			const f32 sq = away_sq[0][i] + away_sq[1][j];
+			outside[i][j] = (u8)((side[0][0][i] + side[0][1][j] < 0.0f) | (side[1][0][i] + side[1][1][j] < 0.0f) << 1 | (side[2][0][i] + side[2][1][j] < 0.0f) << 2 | (side[3][0][i] + side[3][1][j] < 0.0f) << 3);
+			if (sq <= whole_sq) alpha[i][j] = 255;
+			else if (sq >= none_sq) alpha[i][j] = 0;
+			else {
+				f32 fade = (reach - sqrtf(sq)) / (reach - fade_start);
+				if (fade < 0.0f) fade = 0.0f;
+				if (fade > 1.0f) fade = 1.0f;
+				alpha[i][j] = (u8)(fade * 255.0f + 0.5f);
+			}
+		}
 	for (i = 0; i < cells; ++i)
 		for (j = 0; j < cells; ++j) {
-			cloud_cell_on[i][j] = (u8)cloud_cell_visible(x0 + (f32)i * CLOUD_CELL, z0 + (f32)j * CLOUD_CELL);
-			count += cloud_cell_on[i][j];
+			on[i][j] = (alpha[i][j] | alpha[i + 1][j] | alpha[i][j + 1] | alpha[i + 1][j + 1]) && !(outside[i][j] & outside[i + 1][j] & outside[i][j + 1] & outside[i + 1][j + 1]);
+			count += on[i][j];
 		}
 	if (!count) return;
 	setup_cloud_pipeline();
 	GX_Begin(GX_QUADS, GX_VTXFMT3, (u16)(count * 4));
+#define CORNER(a, b) GX_Position3f32(along[0][a], height, along[1][b]); GX_Color1u32(color | alpha[a][b]); GX_TexCoord2f32(texel[0][a], texel[1][b])
 	for (i = 0; i < cells; ++i)
 		for (j = 0; j < cells; ++j) {
-			f32 x, z;
-			if (!cloud_cell_on[i][j]) continue;
-			x = x0 + (f32)i * CLOUD_CELL;
-			z = z0 + (f32)j * CLOUD_CELL;
-			cloud_vertex(x, z, cloud_corner_alpha[i][j], drift);
-			cloud_vertex(x + CLOUD_CELL, z, cloud_corner_alpha[i + 1][j], drift);
-			cloud_vertex(x + CLOUD_CELL, z + CLOUD_CELL, cloud_corner_alpha[i + 1][j + 1], drift);
-			cloud_vertex(x, z + CLOUD_CELL, cloud_corner_alpha[i][j + 1], drift);
+			if (!on[i][j]) continue;
+			CORNER(i, j);
+			CORNER(i + 1, j);
+			CORNER(i + 1, j + 1);
+			CORNER(i, j + 1);
 		}
+#undef CORNER
 	GX_End();
 }

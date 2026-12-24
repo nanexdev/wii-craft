@@ -13,6 +13,8 @@ Copy that folder to the root of the SD card, so the layout matches the game's pa
 	sd:/wii-blocks/sounds/mob/<mob>/<event><n>.ogg mob ambient, hurt, death and step sounds (mono)
   sd:/wii-blocks/music/survival/<track>.ogg    survival in-game music (stereo)
   sd:/wii-blocks/music/creative/<track>.ogg    creative in-game music (stereo)
+  sd:/wii-blocks/music/nether/<track>.ogg      music of the Nether (stereo)
+  sd:/wii-blocks/music/end/<track>.ogg         music of the End and of its dragon (stereo)
 
 Requires ffmpeg with the libvorbis encoder.
 
@@ -26,6 +28,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -38,6 +41,8 @@ GROUPS = ["cloth", "grass", "gravel", "sand", "snow", "stone", "wood", "glass", 
 MAX_VARIANTS = 9
 SURVIVAL_TRACKS = ["calm1", "calm2", "calm3", "hal1", "hal2", "hal3", "hal4",
 	"nuance1", "nuance2", "piano1", "piano2", "piano3"]
+NETHER_TRACKS = ["nether1", "nether2", "nether3", "nether4"]
+END_TRACKS = ["end", "boss"]
 CREATIVE_TRACKS = ["creative1", "creative2", "creative3", "creative4", "creative5", "creative6"]
 # Liquid sounds: index name -> output name. Variants are numbered so the game loads each set the same way.
 LIQUID_SOUNDS = [
@@ -54,7 +59,7 @@ MOB_SOUND_EVENTS = {
 	"cow": {"ambient": ["mob.cow.say"], "hurt": ["mob.cow.hurt"], "death": ["mob.cow.hurt"], "step": ["mob.cow.step"]},
 	"sheep": {"ambient": ["mob.sheep.say"], "hurt": ["mob.sheep.say"], "death": ["mob.sheep.say"], "step": ["mob.sheep.step"], "special": ["mob.sheep.shear"]},
 	"chicken": {"ambient": ["mob.chicken.say"], "hurt": ["mob.chicken.hurt"], "death": ["mob.chicken.hurt"], "step": ["mob.chicken.step"], "special": ["mob.chicken.plop"]},
-	"zombie": {"ambient": ["mob.zombie.say"], "hurt": ["mob.zombie.hurt"], "death": ["mob.zombie.death"], "step": ["mob.zombie.step"]},
+	"zombie": {"ambient": ["mob.zombie.say"], "hurt": ["mob.zombie.hurt"], "death": ["mob.zombie.death"], "step": ["mob.zombie.step"], "attack": ["mob.zombie.wood"], "special": ["mob.zombie.remedy"], "hurt_big": ["mob.zombie.unfect"], "death_big": ["mob.zombie.woodbreak"], "special_big": ["mob.zombie.infect"]},
 	"skeleton": {"ambient": ["mob.skeleton.say"], "hurt": ["mob.skeleton.hurt"], "death": ["mob.skeleton.death"], "step": ["mob.skeleton.step"]},
 	"creeper": {"hurt": ["mob.creeper.say"], "death": ["mob.creeper.death"]},
 	"spider": {"ambient": ["mob.spider.say"], "hurt": ["mob.spider.say"], "death": ["mob.spider.death"], "step": ["mob.spider.step"]},
@@ -66,28 +71,30 @@ MOB_SOUND_EVENTS = {
 	"squid": {},
 	"mooshroom": {"ambient": ["mob.cow.say"], "hurt": ["mob.cow.hurt"], "death": ["mob.cow.hurt"], "step": ["mob.cow.step"], "special": ["mob.sheep.shear"]},
 	"bat": {"ambient": ["mob.bat.idle"], "hurt": ["mob.bat.hurt"], "death": ["mob.bat.death"], "step": ["mob.bat.takeoff"]},
-	"slime": {"hurt": ["mob.slime.small"], "death": ["mob.slime.small"], "special": ["mob.slime.small"], "hurt_big": ["mob.slime.big"], "death_big": ["mob.slime.big"], "special_big": ["mob.slime.big"], "attack": ["mob.slime.attack"]},
-	"magma_cube": {"hurt": ["mob.magmacube.small"], "death": ["mob.magmacube.small"], "special": ["mob.magmacube.small"], "hurt_big": ["mob.magmacube.big"], "death_big": ["mob.magmacube.big"], "special_big": ["mob.magmacube.big"], "attack": ["mob.magmacube.jump"]},
+	"slime": {"hurt": ["mob.slime.small"], "death": ["mob.slime.small"], "special": ["mob.slime.small"], "hurt_big": ["mob.slime.big"], "death_big": ["mob.slime.big"], "special_big": ["mob.slime.big"]},
+	"magma_cube": {"hurt": ["mob.magmacube.small"], "death": ["mob.magmacube.small"], "special": ["mob.magmacube.small"], "hurt_big": ["mob.magmacube.big"], "death_big": ["mob.magmacube.big"], "special_big": ["mob.magmacube.big"]},
 	"ghast": {"ambient": ["mob.ghast.moan"], "hurt": ["mob.ghast.scream"], "death": ["mob.ghast.death"], "step": ["mob.ghast.charge"], "attack": ["mob.ghast.fireball"]},
 	"blaze": {"ambient": ["mob.blaze.breathe"], "hurt": ["mob.blaze.hit"], "death": ["mob.blaze.death"], "attack": ["mob.ghast.fireball"]},
 	"snow_golem": {"hurt": ["game.neutral.hurt"], "death": ["game.neutral.die"]},
-	"villager": {"ambient": ["mob.villager.idle"], "hurt": ["mob.villager.hit"], "death": ["mob.villager.death"]},
+	"villager": {"ambient": ["mob.villager.idle"], "hurt": ["mob.villager.hit"], "death": ["mob.villager.death"], "attack": ["mob.villager.haggle"], "special": ["mob.villager.yes"], "special_big": ["mob.villager.no"]},
 	"iron_golem": {"hurt": ["mob.irongolem.hit"], "death": ["mob.irongolem.death"], "step": ["mob.irongolem.walk"], "attack": ["mob.irongolem.throw"]},
-	"donkey": {"ambient": ["mob.horse.donkey.idle"], "hurt": ["mob.horse.donkey.hit"], "death": ["mob.horse.donkey.death"], "step": ["mob.horse.soft"], "attack": ["mob.horse.donkey.angry"], "special": ["mob.horse.leather"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"]},
-	"skeleton_horse": {"ambient": ["mob.horse.skeleton.idle"], "hurt": ["mob.horse.skeleton.hit"], "death": ["mob.horse.skeleton.death"], "step": ["mob.horse.soft"], "special": ["mob.horse.leather"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"]},
-	"zombie_horse": {"ambient": ["mob.horse.zombie.idle"], "hurt": ["mob.horse.zombie.hit"], "death": ["mob.horse.zombie.death"], "step": ["mob.horse.soft"], "special": ["mob.horse.leather"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"]},
-	"horse": {"ambient": ["mob.horse.idle"], "hurt": ["mob.horse.hit"], "death": ["mob.horse.death"], "step": ["mob.horse.soft"], "attack": ["mob.horse.angry"], "special": ["mob.horse.leather"], "special_big": ["mob.horse.armor"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"]},
+	"donkey": {"ambient": ["mob.horse.donkey.idle"], "hurt": ["mob.horse.donkey.hit"], "death": ["mob.horse.donkey.death"], "step": ["mob.horse.soft"], "attack": ["mob.horse.donkey.angry"], "special": ["mob.horse.leather"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"], "wood": ["mob.horse.wood"]},
+	"skeleton_horse": {"ambient": ["mob.horse.skeleton.idle"], "hurt": ["mob.horse.skeleton.hit"], "death": ["mob.horse.skeleton.death"], "step": ["mob.horse.soft"], "special": ["mob.horse.leather"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"], "wood": ["mob.horse.wood"]},
+	"zombie_horse": {"ambient": ["mob.horse.zombie.idle"], "hurt": ["mob.horse.zombie.hit"], "death": ["mob.horse.zombie.death"], "step": ["mob.horse.soft"], "special": ["mob.horse.leather"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"], "wood": ["mob.horse.wood"]},
+	"horse": {"ambient": ["mob.horse.idle"], "hurt": ["mob.horse.hit"], "death": ["mob.horse.death"], "step": ["mob.horse.soft"], "attack": ["mob.horse.angry"], "special": ["mob.horse.leather"], "special_big": ["mob.horse.armor"], "hurt_big": ["mob.horse.jump"], "death_big": ["mob.horse.land"], "gallop": ["mob.horse.gallop"], "wood": ["mob.horse.wood"], "breathe": ["mob.horse.breathe"]},
 	"witch": {"hurt": ["game.hostile.hurt"], "death": ["game.hostile.die"]},
 	"giant": {"hurt": ["game.hostile.hurt"], "death": ["game.hostile.die"]},
-	"wither": {"ambient": ["mob.wither.idle"], "hurt": ["mob.wither.hurt"], "death": ["mob.wither.death"], "attack": ["mob.wither.shoot"]},
-	"ender_dragon": {"ambient": ["mob.enderdragon.growl"], "hurt": ["mob.enderdragon.hit"], "death": ["mob.enderdragon.end"]},
+	"wither": {"ambient": ["mob.wither.idle"], "hurt": ["mob.wither.hurt"], "death": ["mob.wither.death"], "attack": ["mob.wither.shoot"], "special": ["mob.wither.spawn"]},
+	"ender_dragon": {"ambient": ["mob.enderdragon.growl"], "hurt": ["mob.enderdragon.hit"], "death": ["mob.enderdragon.end"], "special": ["mob.enderdragon.wings"]},
 	"ender_crystal": {},
+	"firework": {"ambient": ["fireworks.launch"], "hurt": ["fireworks.blast"], "death": ["fireworks.largeBlast"], "attack": ["fireworks.twinkle"], "hurt_big": ["fireworks.blast_far"], "death_big": ["fireworks.largeBlast_far"], "special_big": ["fireworks.twinkle_far"]}, # not a mob: loaded the same way
+	"portal": {"ambient": ["portal.portal"], "special": ["portal.trigger"]}, # not a mob either
 	"silverfish": {"ambient": ["mob.silverfish.say"], "hurt": ["mob.silverfish.hit"], "death": ["mob.silverfish.kill"], "step": ["mob.silverfish.step"]},
 }
-MOB_VARIANT_CAP = 2
+MOB_VARIANT_CAP = 4 # as MOB_SFX_VARIANTS in source/sound.c
 
 # random.bow and random.bowhit, staged as numbered variants like the other sets.
-RANDOM_SOUNDS = [("explode1", "explode1"), ("explode2", "explode2"), ("explode3", "explode3"), ("explode4", "explode4"), ("bow", "bow1"), ("bowhit1", "bowhit1"), ("bowhit2", "bowhit2"), ("bowhit3", "bowhit3"), ("bowhit4", "bowhit4"), ("pop", "pop1"), ("orb", "orb1"), ("fizz", "fizz1"), ("fuse", "fuse1"), ("anvil_land", "anvil1"), ("anvil_use", "anvil_use1"), ("anvil_break", "anvil_break1"), ("eat1", "eat1"), ("eat2", "eat2"), ("eat3", "eat3"), ("burp", "burp1"), ("break", "break1"), ("chestopen", "chestopen1"), ("chestclosed", "chestclosed1"), ("drink", "drink1")]
+RANDOM_SOUNDS = [("explode1", "explode1"), ("explode2", "explode2"), ("explode3", "explode3"), ("explode4", "explode4"), ("bow", "bow1"), ("bowhit1", "bowhit1"), ("bowhit2", "bowhit2"), ("bowhit3", "bowhit3"), ("bowhit4", "bowhit4"), ("pop", "pop1"), ("splash", "splash1"), ("orb", "orb1"), ("fizz", "fizz1"), ("fuse", "fuse1"), ("anvil_land", "anvil1"), ("anvil_use", "anvil_use1"), ("anvil_break", "anvil_break1"), ("eat1", "eat1"), ("eat2", "eat2"), ("eat3", "eat3"), ("burp", "burp1"), ("break", "break1"), ("chestopen", "chestopen1"), ("chestclosed", "chestclosed1"), ("drink", "drink1")]
 
 # The jukebox discs, in the order of the ITEM_RECORD_* items
 RECORDS = ["11", "13", "blocks", "cat", "chirp", "far", "mall", "mellohi", "stal", "strad", "wait", "ward"]
@@ -126,7 +133,7 @@ def build_mob_sound_jobs(assets, objects):
 			if len(names) > 1:
 				pools = [events[name] for name in names]
 				ids = [pool[n] for n in range(max(len(p) for p in pools)) for pool in pools if n < len(pool)]
-			for variant, sound in enumerate(ids[:2 if event == "step" else MOB_VARIANT_CAP], 1):
+			for variant, sound in enumerate(ids[:MOB_VARIANT_CAP], 1):
 				jobs.append(("minecraft/sounds/%s.ogg" % sound, "sounds/mob/%s/%s%d.ogg" % (mob, event, variant), 1, SFX_QUALITY, SFX_RATE))
 	return jobs
 
@@ -141,13 +148,17 @@ def build_random_sound_jobs(objects):
 	jobs.append(("minecraft/sounds/damage/fallsmall.ogg", "sounds/random/fallsmall1.ogg", 1, SFX_QUALITY, SFX_RATE))
 	for name in ("door_open", "door_close", "levelup"): # BlockDoor (level event 1003) and EntityPlayer.addExperienceLevel
 		jobs.append(("minecraft/sounds/random/%s.ogg" % name, "sounds/random/%s1.ogg" % name, 1, SFX_QUALITY, SFX_RATE))
+	for name in ("out", "in"): # tile.piston
+		jobs.append(("minecraft/sounds/tile/piston/%s.ogg" % name, "sounds/random/piston_%s1.ogg" % name, 1, SFX_QUALITY, SFX_RATE))
 	for name in ("harp", "bd", "snare", "hat", "bassattack"): # the five note block instruments
 		jobs.append(("minecraft/sounds/note/%s.ogg" % name, "sounds/note/%s1.ogg" % name, 1, SFX_QUALITY, SFX_RATE))
-	for out_n, n in ((1, 1), (2, 4)): # ambient.cave.cave: two of the thirteen, as each costs decoded PCM
+	for out_n, n in enumerate((1, 4, 6, 9, 13), 1): # ambient.cave.cave: five of the thirteen, as each costs memory
 		jobs.append(("minecraft/sounds/ambient/cave/cave%d.ogg" % n, "sounds/ambient/cave%d.ogg" % out_n, 1, SFX_QUALITY, SFX_RATE))
-	for name, count in (("rain", 2), ("thunder", 1)): # ambient.weather
+	for name, count in (("rain", 4), ("thunder", 2)): # ambient.weather
 		for n in range(1, count + 1):
 			jobs.append(("minecraft/sounds/ambient/weather/%s%d.ogg" % (name, n), "sounds/ambient/%s%d.ogg" % (name, n), 1, SFX_QUALITY, SFX_RATE))
+	jobs.append(("minecraft/sounds/minecart/base.ogg", "sounds/random/minecart1.ogg", 1, SFX_QUALITY, SFX_RATE)) # minecart.base
+	jobs.append(("minecraft/sounds/minecart/inside.ogg", "sounds/random/minecart_inside1.ogg", 1, SFX_QUALITY, SFX_RATE)) # minecart.inside, for who rides it
 	jobs.append(("minecraft/sounds/fire/fire.ogg", "sounds/random/fire1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.fire, played as a crackle
 	jobs.append(("minecraft/sounds/fire/ignite.ogg", "sounds/random/ignite1.ogg", 1, SFX_QUALITY, SFX_RATE)) # fire.ignite, flint and steel
 	return jobs
@@ -176,6 +187,10 @@ def build_jobs(assets, objects, mobs_only=False):
 		jobs.append(("minecraft/sounds/music/game/%s.ogg" % track, "music/survival/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
 	for track in CREATIVE_TRACKS:
 		jobs.append(("minecraft/sounds/music/game/creative/%s.ogg" % track, "music/creative/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
+	for track in NETHER_TRACKS:
+		jobs.append(("minecraft/sounds/music/game/nether/%s.ogg" % track, "music/nether/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
+	for track in END_TRACKS:
+		jobs.append(("minecraft/sounds/music/game/end/%s.ogg" % track, "music/end/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
 	for record in RECORDS:
 		jobs.append(("minecraft/sounds/records/%s.ogg" % record, "music/records/%s.ogg" % record, 2, MUSIC_QUALITY, MUSIC_RATE))
 	return jobs + build_mob_sound_jobs(assets, objects) + build_random_sound_jobs(objects)
@@ -212,7 +227,7 @@ def main():
 
 	jobs = build_jobs(assets, objects, args.mobs_only)
 	if args.sfx_only: jobs = [j for j in jobs if not j[1].startswith("music/")]
-	done = 0
+	work = []
 	missing = []
 	for key, rel, channels, quality, rate in jobs:
 		if key not in objects:
@@ -222,8 +237,10 @@ def main():
 		src = os.path.join(assets, "objects", digest[:2], digest)
 		dst = os.path.join(out, rel)
 		os.makedirs(os.path.dirname(dst), exist_ok=True)
-		transcode(src, dst, channels, quality, rate, 1.5 if rel.startswith("sounds/mob/") else None) # long clips such as the dragon's death are cut to a second and a half to bound decoded PCM
-		done += 1
+		work.append((src, dst, channels, quality, rate, None if rel.startswith("sounds/mob/firework/") else 4 if rel.startswith("sounds/mob/") else None)) # only the longest, such as the dragon's death, are cut
+
+	with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+		done = len(list(pool.map(lambda job: transcode(*job), work)))
 
 	for key in missing:
 		print("missing in index: %s" % key)

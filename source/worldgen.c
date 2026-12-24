@@ -7,6 +7,7 @@
 #include "world.h"
 #include "world_edit.h"
 #include "javarand.h"
+#include "mem2.h"
 
 u32 noise_hash(int x, int z)
 {
@@ -19,6 +20,8 @@ u32 noise_hash(int x, int z)
 	return hash;
 }
 
+static int tree_is_plant(int block);
+
 void apply_block_edits(WorldChunk *chunk)
 {
 	int i;
@@ -28,13 +31,22 @@ void apply_block_edits(WorldChunk *chunk)
 		int local_x = edit->x - min_x, local_z = edit->z - min_z;
 		if (local_x < 0 || local_x >= CHUNK_SIZE || local_z < 0 || local_z >= CHUNK_SIZE) continue;
 		chunk_set_block(chunk, local_x, edit->y, local_z, edit->block);
+		/* a plant the world put here since would hang over ground that was changed before it grew */
+		if (edit->y + 1 < CHUNK_HEIGHT) {
+			int above = chunk_block(chunk, local_x, edit->y + 1, local_z), tall = above >= BLOCK_SUNFLOWER && above <= BLOCK_PEONY_TOP;
+			if (tall && above != edit->block + 1 && (above - BLOCK_SUNFLOWER) % 2) chunk_set_block(chunk, local_x, edit->y + 1, local_z, BLOCK_AIR);
+			else if ((tree_is_plant(above) || tall) && above != edit->block + 1 && !plant_ground_holds(above, edit->block)) {
+				chunk_set_block(chunk, local_x, edit->y + 1, local_z, BLOCK_AIR);
+				if (tall && edit->y + 2 < CHUNK_HEIGHT && chunk_block(chunk, local_x, edit->y + 2, local_z) == above + 1) chunk_set_block(chunk, local_x, edit->y + 2, local_z, BLOCK_AIR);
+			}
+		}
 		if (edit->block == BLOCK_WATER_SOURCE || edit->block == BLOCK_LAVA_SOURCE) queue_fluid_neighbors(fluid_kind(edit->block), edit->x, edit->y, edit->z);
 	}
 }
 
 /* Biome table, one entry per biome in biome_list.h order. Unset fields are zero. */
 /* Universal 1.7.10 counts, overridden per biome: sand 3, gravel 1, clay 1, reeds 10, pumpkin 2 of 256 per 8x8 cell (1 in 32 chunks). */
-#define BIOME_DEF(...) { .sand_patches = 3, .gravel_patches = 1, .clay_patches = 1, .pumpkin = 2, __VA_ARGS__ }
+#define BIOME_DEF(...) { .sand_patches = 3, .gravel_patches = 1, .clay_patches = 1, .flower = 2, .tall_grass = 1, __VA_ARGS__ }
 #define BIOME_ENTRY(id, def) [BIOME_##id] = def,
 
 static const BiomeDef biome_defs[BIOME_COUNT] = {
@@ -65,8 +77,6 @@ const BiomeDef *biome_def(int biome)
 /* Worm length cap: 1.7.10 uses range * 16 - 16 = 112 steps, minus nextInt(28). */
 #define CARVE_END_SPAN (MAPGEN_RANGE * CHUNK_SIZE - CHUNK_SIZE)
 #define CARVE_MAX_Y (CHUNK_HEIGHT - 1)
-/* Cuts below this y are filled with lava, as in 1.7.10. */
-#define CARVE_LAVA_Y 10
 
 /* Java Random.nextFloat: 24 bit draw over 2^24. Callers draw into separate variables, since C leaves the order of two calls in one
  * expression unspecified. */
@@ -99,33 +109,62 @@ static CarveBox carve_box(const WorldChunk *chunk, f64 x, f64 y, f64 z, f64 hr, 
 	if (box.max_x > CHUNK_SIZE) box.max_x = CHUNK_SIZE;
 	if (box.min_y < 1) box.min_y = 1;
 	if (box.max_y > CARVE_MAX_Y) box.max_y = CARVE_MAX_Y;
+	if (in_nether() && box.max_y > 120) box.max_y = 120;
 	if (box.min_z < 0) box.min_z = 0;
 	if (box.max_z > CHUNK_SIZE) box.max_z = CHUNK_SIZE;
 	return box;
 }
 
-static int carve_is_water(int block) { return is_fluid(block) && fluid_kind(block) == FLUID_WATER; }
-
-/* 1.7.10 pre-scan: a carve is skipped when water touches its box. The shell is checked fully, but interior columns are only checked
+/* 1.7.10 pre-scan: a carve is skipped when water, or in the Nether lava, touches its box. The shell is checked fully, but interior columns are only checked
  * at their top and bottom, as in vanilla. */
-static int carve_box_has_water(WorldChunk *chunk, const CarveBox *box)
+static int carve_box_has_liquid(WorldChunk *chunk, const CarveBox *box)
 {
-	int x, y, z;
+	const int liquid = in_nether() ? BLOCK_LAVA_SOURCE : BLOCK_WATER_SOURCE; /* nothing flows yet */
+	int x, y, z, last = box->max_y + 1 < CHUNK_HEIGHT ? box->max_y + 1 : CHUNK_HEIGHT - 1;
+	for (y = box->min_y - 1; y <= last && !(chunk->carve_wet[y >> 5] >> (y & 31) & 1); ++y) {}
+	if (y > last) return 0; /* none at any of these heights in the whole chunk */
 	for (x = box->min_x; x < box->max_x; ++x)
 		for (z = box->min_z; z < box->max_z; ++z)
 			for (y = box->max_y + 1; y >= box->min_y - 1; --y) {
-				if (y >= 0 && y < CHUNK_HEIGHT && carve_is_water(chunk_block(chunk, x, y, z))) return 1;
+				if (y >= 0 && y < CHUNK_HEIGHT && chunk->blocks[x][y][z] == liquid) return 1;
 				if (y != box->min_y - 1 && x != box->min_x && x != box->max_x - 1 && z != box->min_z && z != box->max_z - 1) y = box->min_y;
 			}
 	return 0;
 }
 
+/* Notes the heights that carve_box_has_liquid has to look at. Carving itself adds nothing to them. */
+static void carve_find_liquid(WorldChunk *chunk)
+{
+	const u32 liquid = (in_nether() ? BLOCK_LAVA_SOURCE : BLOCK_WATER_SOURCE) * 0x01010101u;
+	const int levels = in_nether() ? CHUNK_HEIGHT : SEA_LEVEL;
+	int x, y, i;
+	memset(chunk->carve_wet, 0, sizeof(chunk->carve_wet));
+	for (y = 0; y < levels; ++y)
+		for (x = 0; x < CHUNK_SIZE; ++x) {
+			u32 found = 0;
+			for (i = 0; i < CHUNK_SIZE; i += 4) {
+				u32 four;
+				memcpy(&four, &chunk->blocks[x][y][i], 4);
+				four ^= liquid;
+				found |= (four - 0x01010101u) & ~four & 0x80808080u;
+			}
+			if (!found) continue;
+			chunk->carve_wet[y >> 5] |= 1u << (y & 31);
+			break;
+		}
+	chunk->carve_begun = 1;
+}
+
 /* Cuts one block for loop height y. 1.7.10 indexes one block above its height counter, so the block at y + 1 is the one cut.
  * Grass seen above marks the column, and the dirt below the cut then takes the biome top block. Cuts below CARVE_LAVA_Y fill with lava. */
-static void carve_cut_block(WorldChunk *chunk, int local_x, int y, int local_z, int *top)
+static inline void carve_cut_block(WorldChunk *chunk, int local_x, int y, int local_z, int *top)
 {
 	int above = y + 1;
 	int block = chunk_block(chunk, local_x, above, local_z);
+	if (in_nether()) {
+		if (block == BLOCK_NETHERRACK) chunk->blocks[local_x][above][local_z] = BLOCK_AIR;
+		return;
+	}
 	if (block == BLOCK_GRASS || block == BLOCK_SNOWY_GRASS) *top = 1;
 	if (block != BLOCK_STONE && block != BLOCK_DIRT && block != BLOCK_GRASS && block != BLOCK_SNOWY_GRASS) return;
 	if (y < CARVE_LAVA_Y) {
@@ -152,22 +191,30 @@ static void cut_height_range(f64 cy, f64 d_lo, f64 d_hi, const CarveBox *box, in
 static void carve_cave_cut(WorldChunk *chunk, f64 cx, f64 cy, f64 cz, f64 hr, f64 vr, const CarveBox *box)
 {
 	f64 base_x = (f64)(chunk->chunk_x * CHUNK_SIZE), base_z = (f64)(chunk->chunk_z * CHUNK_SIZE);
-	int x, z;
+	f64 up[CHUNK_HEIGHT], across[CHUNK_SIZE]; /* the squares of ny and nz, which every column and every row share */
+	int x, y, z;
+	if (box->min_x >= box->max_x || box->min_z >= box->max_z) return;
+	for (y = box->min_y; y < box->max_y; ++y) {
+		f64 ny = ((f64)y + 0.5 - cy) / vr;
+		up[y] = ny > -0.7 ? ny * ny : 4.0;
+	}
+	for (z = box->min_z; z < box->max_z; ++z) {
+		f64 nz = ((f64)z + base_z + 0.5 - cz) / hr;
+		across[z] = nz * nz;
+	}
 	for (x = box->min_x; x < box->max_x; ++x) {
 		f64 nx = ((f64)x + base_x + 0.5 - cx) / hr;
+		nx *= nx;
 		for (z = box->min_z; z < box->max_z; ++z) {
-			f64 nz = ((f64)z + base_z + 0.5 - cz) / hr;
-			f64 r2 = nx * nx + nz * nz;
+			f64 r2 = nx + across[z];
 			f64 span, lower;
-			int top = 0, y, first, last;
+			int top = 0, first, last;
 			if (r2 >= 1.0) continue;
-			span = sqrt(1.0 - r2) * vr;
+			span = (f64)sqrtf((f32)(1.0 - r2)) * vr; /* roughly will do, the range has a cell to spare */
 			lower = 0.7 * vr < span ? 0.7 * vr : span;
 			cut_height_range(cy, -lower, span, box, &first, &last);
-			for (y = last; y >= first; --y) {
-				f64 ny = ((f64)y + 0.5 - cy) / vr;
-				if (ny > -0.7 && nx * nx + ny * ny + nz * nz < 1.0) carve_cut_block(chunk, x, y, z, &top);
-			}
+			for (y = last; y >= first; --y)
+				if (nx + up[y] + across[z] < 1.0) carve_cut_block(chunk, x, y, z, &top);
 		}
 	}
 }
@@ -176,20 +223,29 @@ static void carve_cave_cut(WorldChunk *chunk, f64 cx, f64 cy, f64 cz, f64 hr, f6
 static void carve_ravine_cut(WorldChunk *chunk, f64 cx, f64 cy, f64 cz, f64 hr, f64 vr, const f32 *width, const CarveBox *box)
 {
 	f64 base_x = (f64)(chunk->chunk_x * CHUNK_SIZE), base_z = (f64)(chunk->chunk_z * CHUNK_SIZE);
-	int x, z;
+	f64 up[CHUNK_HEIGHT], across[CHUNK_SIZE]; /* as for a cave */
+	int x, y, z;
+	if (box->min_x >= box->max_x || box->min_z >= box->max_z) return;
+	for (y = box->min_y; y < box->max_y; ++y) {
+		f64 ny = ((f64)y + 0.5 - cy) / vr;
+		up[y] = ny * ny / 6.0;
+	}
+	for (z = box->min_z; z < box->max_z; ++z) {
+		f64 nz = ((f64)z + base_z + 0.5 - cz) / hr;
+		across[z] = nz * nz;
+	}
 	for (x = box->min_x; x < box->max_x; ++x) {
 		f64 nx = ((f64)x + base_x + 0.5 - cx) / hr;
+		nx *= nx;
 		for (z = box->min_z; z < box->max_z; ++z) {
-			f64 nz = ((f64)z + base_z + 0.5 - cz) / hr;
-			f64 r2 = nx * nx + nz * nz;
-			int top = 0, y, first, last;
+			f64 r2 = nx + across[z], span;
+			int top = 0, first, last;
 			if (r2 >= 1.0) continue;
 			/* Widths are at least 1, so this span is never smaller than the exact test needs. */
-			cut_height_range(cy, -sqrt(6.0 * (1.0 - r2)) * vr, sqrt(6.0 * (1.0 - r2)) * vr, box, &first, &last);
-			for (y = last; y >= first; --y) {
-				f64 ny = ((f64)y + 0.5 - cy) / vr;
-				if (r2 * (f64)width[y] + ny * ny / 6.0 < 1.0) carve_cut_block(chunk, x, y, z, &top);
-			}
+			span = (f64)sqrtf((f32)(6.0 * (1.0 - r2))) * vr;
+			cut_height_range(cy, -span, span, box, &first, &last);
+			for (y = last; y >= first; --y)
+				if (r2 * (f64)width[y] + up[y] < 1.0) carve_cut_block(chunk, x, y, z, &top);
 		}
 	}
 }
@@ -253,25 +309,32 @@ static void carve_push(WorldChunk *chunk, const CarveWorm *worm)
 	if (chunk->carve_depth < CARVE_STACK_MAX) chunk->carve_stack[chunk->carve_depth++] = *worm;
 }
 
-/* One path step of a cave worm, the top of the stack. Returns WORM_DONE when the worm ends, WORM_FORKED when it split. */
-static int carve_cave_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
+/* The game's sine: 65536 steps to a turn. A worm adds hundreds of them up, so the Nether, which matches the game block for block, takes the same
+ * steps. The Overworld keeps the exact sine it was always made with. */
+static f32 carve_sin(f32 angle)
+{
+	if (in_nether()) angle = (f32)((s32)(angle * 10430.378f) & 65535) * (2.0f * PI / 65536.0f);
+	return sinf(angle);
+}
+
+static f32 carve_cos(f32 angle)
+{
+	return in_nether() ? sinf((f32)((s32)(angle * 10430.378f + 16384.0f) & 65535) * (2.0f * PI / 65536.0f)) : cosf(angle);
+}
+
+/* The part of a cave worm's step that is the same whichever chunk it is for: where it goes, how wide it is there and whether it cuts. At its fork it ends and leaves two others. */
+static int carve_cave_move(CarveWorm *worm, f64 *wide, int *cuts, CarveWorm *first, CarveWorm *second)
 {
 	JavaRandom rand;
-	f64 mid_x = (f64)(chunk->chunk_x * CHUNK_SIZE + 8), mid_z = (f64)(chunk->chunk_z * CHUNK_SIZE + 8);
-	f64 hr, vr;
 	f32 cos_pitch, sin_pitch, a, b, c;
-	CarveBox box;
-	int step = worm->step, cut = 1;
-	if (step >= worm->end) return WORM_DONE;
-	*work -= 1;
+	int step = worm->step;
 	rand.seed = worm->rng;
-	hr = 1.5 + (f64)(sinf((f32)step * PI / (f32)worm->end) * worm->radius);
-	vr = hr * worm->y_scale;
-	cos_pitch = cosf(worm->pitch);
-	sin_pitch = sinf(worm->pitch);
-	worm->x += (f64)(cosf(worm->yaw) * cos_pitch);
+	*wide = 1.5 + (f64)(carve_sin((f32)step * PI / (f32)worm->end) * worm->radius);
+	cos_pitch = carve_cos(worm->pitch);
+	sin_pitch = carve_sin(worm->pitch);
+	worm->x += (f64)(carve_cos(worm->yaw) * cos_pitch);
 	worm->y += (f64)sin_pitch;
-	worm->z += (f64)(sinf(worm->yaw) * cos_pitch);
+	worm->z += (f64)(carve_sin(worm->yaw) * cos_pitch);
 	if (worm->wobbly) worm->pitch *= 0.92f;
 	else worm->pitch *= 0.7f;
 	worm->pitch += worm->pitch_rate * 0.1f;
@@ -287,19 +350,35 @@ static int carve_cave_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
 	c = rand_float(&rand);
 	worm->yaw_rate += (a - b) * c * 4.0f;
 	if (!worm->room && step == worm->fork && worm->radius > 1.0f) {
-		CarveWorm first, second;
 		s64 first_seed = rand_long(&rand);
 		f32 first_radius = rand_float(&rand) * 0.5f + 0.5f;
 		s64 second_seed = rand_long(&rand);
 		f32 second_radius = rand_float(&rand) * 0.5f + 0.5f;
-		first = carve_cave_init(first_seed, worm->x, worm->y, worm->z, first_radius, worm->yaw - 1.5707964f, worm->pitch / 3.0f, step, worm->end, 1.0);
-		second = carve_cave_init(second_seed, worm->x, worm->y, worm->z, second_radius, worm->yaw + 1.5707964f, worm->pitch / 3.0f, step, worm->end, 1.0);
+		*first = carve_cave_init(first_seed, worm->x, worm->y, worm->z, first_radius, worm->yaw - 1.5707964f, worm->pitch / 3.0f, step, worm->end, 1.0);
+		*second = carve_cave_init(second_seed, worm->x, worm->y, worm->z, second_radius, worm->yaw + 1.5707964f, worm->pitch / 3.0f, step, worm->end, 1.0);
+		return WORM_FORKED;
+	}
+	*cuts = worm->room || jrand_next_int(&rand, 4) != 0;
+	worm->rng = rand.seed;
+	return WORM_MORE;
+}
+
+/* One path step of a cave worm for a chunk. Returns WORM_DONE when the worm ends, WORM_FORKED when it split: the second branch is then in its place and the first on the stack. */
+static int carve_cave_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
+{
+	f64 mid_x = (f64)(chunk->chunk_x * CHUNK_SIZE + 8), mid_z = (f64)(chunk->chunk_z * CHUNK_SIZE + 8);
+	f64 hr, vr;
+	CarveBox box;
+	CarveWorm first, second;
+	int step = worm->step, cut;
+	if (step >= worm->end) return WORM_DONE;
+	*work -= 1;
+	if (carve_cave_move(worm, &hr, &cut, &first, &second) == WORM_FORKED) {
 		*worm = second;
 		carve_push(chunk, &first);
 		return WORM_FORKED;
 	}
-	if (!worm->room && jrand_next_int(&rand, 4) == 0) cut = 0;
-	worm->rng = rand.seed;
+	vr = hr * worm->y_scale;
 	if (cut) {
 		f64 dx = worm->x - mid_x, dz = worm->z - mid_z, ds = (f64)(worm->end - step);
 		f64 reach = (f64)(worm->radius + 2.0f + 16.0f);
@@ -310,7 +389,11 @@ static int carve_cave_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
 	if (cut) {
 		box = carve_box(chunk, worm->x, worm->y, worm->z, hr, vr);
 		*work -= carve_box_cells(&box);
-		if (!carve_box_has_water(chunk, &box)) carve_cave_cut(chunk, worm->x, worm->y, worm->z, hr, vr, &box);
+		if (!carve_box_has_liquid(chunk, &box)) {
+			carve_cave_cut(chunk, worm->x, worm->y, worm->z, hr, vr, &box);
+			/* A room is one cut in the game. In the Overworld here it runs on, and has to: worlds have been built in those caves. */
+			if (worm->room && in_nether()) return WORM_DONE;
+		}
 	}
 	worm->step = step + 1;
 	return WORM_MORE;
@@ -368,22 +451,71 @@ static int carve_cave_origin(int src_x, int src_z, s64 origin_seed, int which, C
 }
 
 
-/* MapGenRavine.a, canyon worm setup. The width table is rebuilt for every ravine into the chunk, so walls change width down the canyon. */
-static void carve_ravine_init(WorldChunk *chunk, CarveWorm *worm, s64 seed, f64 x, f64 y, f64 z, f32 radius, f32 yaw, f32 pitch)
+/* MapGenCavesHell.a for one origin chunk, as above: 1 in 5 of them up to ten worms, wider and flatter than the Overworld's, at any height. */
+static int carve_nether_origin(int src_x, int src_z, s64 origin_seed, int which, CarveWorm *out)
+{
+	JavaRandom rand;
+	int count, i, worm = 0;
+	jrand_set_seed(&rand, (u64)origin_seed);
+	count = jrand_next_int(&rand, 10) + 1;
+	count = jrand_next_int(&rand, count) + 1;
+	count = jrand_next_int(&rand, count);
+	if (jrand_next_int(&rand, 5) != 0) return 0;
+	for (i = 0; i < count; ++i) {
+		f64 x, y, z;
+		int rooms = 1, j;
+		x = (f64)(src_x * CHUNK_SIZE + jrand_next_int(&rand, 16));
+		y = (f64)jrand_next_int(&rand, 128);
+		z = (f64)(src_z * CHUNK_SIZE + jrand_next_int(&rand, 16));
+		if (jrand_next_int(&rand, 4) == 0) {
+			s64 room_seed = rand_long(&rand);
+			f32 room_radius = 1.0f + rand_float(&rand) * 6.0f;
+			if (worm++ == which) {
+				*out = carve_cave_init(room_seed, x, y, z, room_radius, 0.0f, 0.0f, -1, -1, 0.5);
+				return 1;
+			}
+			rooms += jrand_next_int(&rand, 4);
+		}
+		for (j = 0; j < rooms; ++j) {
+			f32 yaw = rand_float(&rand) * PI * 2.0f;
+			f32 pitch = (rand_float(&rand) - 0.5f) * 2.0f / 8.0f;
+			f32 a = rand_float(&rand);
+			f32 b = rand_float(&rand);
+			s64 worm_seed = rand_long(&rand);
+			if (worm++ == which) {
+				*out = carve_cave_init(worm_seed, x, y, z, (a * 2.0f + b) * 2.0f, yaw, pitch, 0, 0, 0.5);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+/* The width table of a ravine, drawn from its worm's random stream before the first step. Without a chunk only the stream goes on. */
+static void carve_ravine_widths(WorldChunk *chunk, CarveWorm *worm)
 {
 	JavaRandom rand;
 	f32 f = 1.0f;
-	int end, i;
-	jrand_set_seed(&rand, (u64)seed);
-	end = CARVE_END_SPAN - jrand_next_int(&rand, CARVE_END_SPAN / 4);
+	int i;
+	rand.seed = worm->rng;
 	for (i = 0; i < CARVE_WIDTH_COUNT; ++i) {
 		if (i == 0 || jrand_next_int(&rand, 3) == 0) {
 			f32 a = rand_float(&rand);
 			f32 b = rand_float(&rand);
 			f = 1.0f + a * b * 1.0f;
 		}
-		chunk->carve_width[i] = f * f;
+		if (chunk) chunk->carve_width[i] = f * f;
 	}
+	worm->rng = rand.seed;
+}
+
+/* MapGenRavine.a, canyon worm setup. The width table is rebuilt for every ravine into the chunk, so walls change width down the canyon. */
+static void carve_ravine_init(CarveWorm *worm, s64 seed, f64 x, f64 y, f64 z, f32 radius, f32 yaw, f32 pitch)
+{
+	JavaRandom rand;
+	int end;
+	jrand_set_seed(&rand, (u64)seed);
+	end = CARVE_END_SPAN - jrand_next_int(&rand, CARVE_END_SPAN / 4);
 	worm->rng = rand.seed;
 	worm->x = x;
 	worm->y = y;
@@ -402,25 +534,20 @@ static void carve_ravine_init(WorldChunk *chunk, CarveWorm *worm, s64 seed, f64 
 	worm->ravine = 1;
 }
 
-/* One path step of a canyon worm, the top of the stack. Each step carves a disc, and the heading and pitch drift by the same random
- * rates as the caves, but with 0.7 and 0.8 decay. */
-static int carve_ravine_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
+/* The part of a canyon worm's step that is the same for every chunk. The heading and pitch drift by the same random rates as the caves, but with 0.7 and 0.8 decay. */
+static void carve_ravine_move(CarveWorm *worm, f64 *wide, f64 *high, int *cuts)
 {
 	JavaRandom rand;
-	f64 mid_x = (f64)(chunk->chunk_x * CHUNK_SIZE + 8), mid_z = (f64)(chunk->chunk_z * CHUNK_SIZE + 8);
-	f64 hr0, vr0, hr, vr;
+	f64 hr0, vr0;
 	f32 cos_pitch, sin_pitch, a, b, c;
-	CarveBox box;
-	int step = worm->step, cut = 1;
-	if (step >= worm->end) return WORM_DONE;
-	*work -= 1;
+	int step = worm->step;
 	rand.seed = worm->rng;
 	hr0 = 1.5 + (f64)(sinf((f32)step * PI / (f32)worm->end) * worm->radius);
 	vr0 = hr0 * worm->y_scale;
 	a = rand_float(&rand);
-	hr = hr0 * ((f64)a * 0.25 + 0.75);
+	*wide = hr0 * ((f64)a * 0.25 + 0.75);
 	a = rand_float(&rand);
-	vr = vr0 * ((f64)a * 0.25 + 0.75);
+	*high = vr0 * ((f64)a * 0.25 + 0.75);
 	cos_pitch = cosf(worm->pitch);
 	sin_pitch = sinf(worm->pitch);
 	worm->x += (f64)(cosf(worm->yaw) * cos_pitch);
@@ -439,8 +566,20 @@ static int carve_ravine_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
 	b = rand_float(&rand);
 	c = rand_float(&rand);
 	worm->yaw_rate += (a - b) * c * 4.0f;
-	if (jrand_next_int(&rand, 4) == 0) cut = 0;
+	*cuts = jrand_next_int(&rand, 4) != 0;
 	worm->rng = rand.seed;
+}
+
+/* One path step of a canyon worm for a chunk. Each step carves a disc. */
+static int carve_ravine_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
+{
+	f64 mid_x = (f64)(chunk->chunk_x * CHUNK_SIZE + 8), mid_z = (f64)(chunk->chunk_z * CHUNK_SIZE + 8);
+	f64 hr, vr;
+	CarveBox box;
+	int step = worm->step, cut;
+	if (step >= worm->end) return WORM_DONE;
+	*work -= 1;
+	carve_ravine_move(worm, &hr, &vr, &cut);
 	if (cut) {
 		f64 dx = worm->x - mid_x, dz = worm->z - mid_z, ds = (f64)(worm->end - step);
 		f64 reach = (f64)(worm->radius + 2.0f + 16.0f);
@@ -451,14 +590,14 @@ static int carve_ravine_path_step(WorldChunk *chunk, CarveWorm *worm, int *work)
 	if (cut) {
 		box = carve_box(chunk, worm->x, worm->y, worm->z, hr, vr);
 		*work -= carve_box_cells(&box);
-		if (!carve_box_has_water(chunk, &box)) carve_ravine_cut(chunk, worm->x, worm->y, worm->z, hr, vr, chunk->carve_width, &box);
+		if (!carve_box_has_liquid(chunk, &box)) carve_ravine_cut(chunk, worm->x, worm->y, worm->z, hr, vr, chunk->carve_width, &box);
 	}
 	worm->step = step + 1;
 	return WORM_MORE;
 }
 
-/* MapGenRavine.a for one origin chunk: a 1 in 50 gate, then one worm starting at y 20 to 59. Returns 1 when the origin has a worm. */
-static int carve_ravine_origin(WorldChunk *chunk, int src_x, int src_z, s64 origin_seed, CarveWorm *out)
+/* MapGenRavine.a for one origin chunk: a 1 in 50 gate, then one worm starting at y 20 to 59. Returns 1 when the origin has a worm, whose widths come next. */
+static int carve_ravine_origin(int src_x, int src_z, s64 origin_seed, CarveWorm *out)
 {
 	JavaRandom rand;
 	f64 x, y, z;
@@ -477,7 +616,7 @@ static int carve_ravine_origin(WorldChunk *chunk, int src_x, int src_z, s64 orig
 	b = rand_float(&rand);
 	radius = (a * 2.0f + b) * 2.0f;
 	worm_seed = rand_long(&rand);
-	carve_ravine_init(chunk, out, worm_seed, x, y, z, radius, yaw, pitch);
+	carve_ravine_init(out, worm_seed, x, y, z, radius, yaw, pitch);
 	return 1;
 }
 
@@ -504,11 +643,12 @@ static void carve_plan_next(WorldChunk *chunk)
 	zs = rand_long(&base);
 	origin_seed = carve_origin_seed(src_x, src_z, xs, zs);
 	if (step < CARVE_ORIGIN_COUNT) {
-		found = carve_cave_origin(src_x, src_z, origin_seed, chunk->carve_worm, &worm);
+		found = (in_nether() ? carve_nether_origin : carve_cave_origin)(src_x, src_z, origin_seed, chunk->carve_worm, &worm);
 		if (found) ++chunk->carve_worm;
 	} else if (chunk->carve_worm == 0) {
 		chunk->carve_worm = 1;
-		found = carve_ravine_origin(chunk, src_x, src_z, origin_seed, &worm);
+		found = carve_ravine_origin(src_x, src_z, origin_seed, &worm);
+		if (found) carve_ravine_widths(chunk, &worm);
 	}
 	if (found) {
 		carve_push(chunk, &worm);
@@ -518,13 +658,356 @@ static void carve_plan_next(WorldChunk *chunk)
 	chunk->carve_worm = 0;
 }
 
-/* Carving visits every origin in the MAPGEN_RANGE window, caves first and then ravines. Each call runs path steps of the pending worms
+/*
+ * The paths of the worms, walked once for all the chunks they pass. Every chunk has to know the worms of the 289 origins around it, but only one step
+ * in about a hundred of them comes near it, and each step costs five sines and seven draws. So a path is kept in legs of eight steps: where the worm
+ * stood before the leg, and which columns the leg can cut. A chunk goes over the legs and takes the steps again only of those that reach it.
+ * An origin is its worms in the order they are carved, each a unit of its own and then its legs. The units go round in a ring, and an origin that was
+ * written over is simply walked again.
+ */
+#define PATH_LEG 8
+#define PATH_UNITS 16384 /* 1 MB: twice what the origins of the widest view take */
+#define PATH_TABLE 32 /* origins kept each way */
+#define PATH_WALK_COST 12 /* a step of walking, in cells cut */
+
+typedef struct {
+	s16 min_x, max_x, min_z, max_z; /* blocks from the origin's corner */
+} PathBounds;
+
+typedef union {
+	struct {
+		f64 y_scale;
+		s64 width_seed; /* of a ravine */
+		f32 radius;
+		PathBounds own, all; /* of its legs, and with those of its two branches */
+		u8 end, fork, wobbly, room, ravine;
+		u8 branch; /* one of the two that a worm split into, which stands before it */
+		u8 split; /* the two worms after this one are its branches */
+		u8 legs;
+	} worm;
+	struct {
+		u64 rng;
+		f64 x, y, z;
+		f32 yaw, pitch, yaw_rate, pitch_rate;
+		PathBounds own;
+		u8 step, count;
+		u8 cuts; /* any of the steps does */
+	} leg;
+	u8 room[64];
+} PathUnit;
+_Static_assert(sizeof(PathUnit) == 64, "a path unit is two cache lines");
+
+typedef struct {
+	int x, z;
+	u32 start; /* unit, counted on without end */
+	u16 ravine, count; /* units before the ravine, and all */
+	PathBounds all;
+	u8 made;
+} PathOrigin;
+
+static PathOrigin path_origins[PATH_TABLE][PATH_TABLE];
+static PathUnit *path_units;
+static u32 path_head; /* the next unit to be written */
+static u32 path_seed;
+static u8 path_dimension, path_refused;
+
+/* The origin being walked. */
+static struct {
+	int x, z;
+	int which; /* next worm of the origin */
+	u8 active, ravines, walking, branches;
+	PathOrigin out;
+	CarveWorm worm, branch[2];
+	u32 unit; /* of the worm */
+	u32 parent; /* unit of the worm that split last */
+} path_walk;
+
+static PathUnit *path_unit(u32 at) { return &path_units[at & (PATH_UNITS - 1)]; }
+
+static const PathBounds path_nowhere = { 32767, -32768, 32767, -32768 };
+
+static void path_widen(PathBounds *to, const PathBounds *by)
+{
+	if (by->min_x < to->min_x) to->min_x = by->min_x;
+	if (by->max_x > to->max_x) to->max_x = by->max_x;
+	if (by->min_z < to->min_z) to->min_z = by->min_z;
+	if (by->max_z > to->max_z) to->max_z = by->max_z;
+}
+
+static int path_reaches(const PathBounds *bounds, int x, int z)
+{
+	return bounds->min_x < x + CHUNK_SIZE && bounds->max_x >= x && bounds->min_z < z + CHUNK_SIZE && bounds->max_z >= z;
+}
+
+/* Whether there is a store of paths, cleared for this world. */
+static int paths_ready(void)
+{
+	if (!path_units) {
+		if (path_refused) return 0;
+		path_units = mem2_alloc(PATH_UNITS * sizeof(PathUnit));
+		if (!path_units) {
+			path_refused = 1;
+			return 0;
+		}
+	} else if (path_seed == world_seed && path_dimension == world_dimension) return 1;
+	memset(path_origins, 0, sizeof(path_origins));
+	path_walk.active = 0;
+	path_head = 0;
+	path_seed = world_seed;
+	path_dimension = world_dimension;
+	return 1;
+}
+
+static PathOrigin *path_origin(int x, int z)
+{
+	PathOrigin *origin = &path_origins[x & (PATH_TABLE - 1)][z & (PATH_TABLE - 1)];
+	return origin->made && origin->x == x && origin->z == z && path_head - origin->start <= PATH_UNITS ? origin : NULL;
+}
+
+/* The next worm of the origin being walked. 0 when there is none left. */
+static int path_next_worm(void)
+{
+	JavaRandom base;
+	s64 xs, zs, origin_seed;
+	PathUnit *unit;
+	s64 width_seed = 0;
+	int branch = 0;
+	if (path_walk.branches) {
+		path_walk.worm = path_walk.branch[--path_walk.branches];
+		branch = 1;
+	} else {
+		jrand_set_seed(&base, (u64)world_seed);
+		xs = rand_long(&base);
+		zs = rand_long(&base);
+		origin_seed = carve_origin_seed(path_walk.x, path_walk.z, xs, zs);
+		if (!path_walk.ravines) {
+			if (!(in_nether() ? carve_nether_origin : carve_cave_origin)(path_walk.x, path_walk.z, origin_seed, path_walk.which++, &path_walk.worm)) {
+				path_walk.ravines = 1;
+				path_walk.out.ravine = (u16)(path_head - path_walk.out.start);
+				if (in_nether() || !carve_ravine_origin(path_walk.x, path_walk.z, origin_seed, &path_walk.worm)) return 0;
+				width_seed = (s64)path_walk.worm.rng;
+				carve_ravine_widths(NULL, &path_walk.worm);
+			}
+		} else return 0;
+	}
+	path_walk.unit = path_head++;
+	unit = path_unit(path_walk.unit);
+	memset(unit, 0, sizeof(*unit));
+	unit->worm.y_scale = path_walk.worm.y_scale;
+	unit->worm.width_seed = width_seed;
+	unit->worm.radius = path_walk.worm.radius;
+	unit->worm.own = unit->worm.all = path_nowhere;
+	unit->worm.end = (u8)path_walk.worm.end;
+	unit->worm.fork = (u8)path_walk.worm.fork;
+	unit->worm.wobbly = (u8)path_walk.worm.wobbly;
+	unit->worm.room = (u8)path_walk.worm.room;
+	unit->worm.ravine = (u8)path_walk.worm.ravine;
+	unit->worm.branch = (u8)branch;
+	path_walk.walking = 1;
+	return 1;
+}
+
+/* Walks a leg of the worm. Ends the worm at its last step or its fork. */
+static void path_walk_leg(int *work)
+{
+	CarveWorm *worm = &path_walk.worm;
+	PathUnit *unit = path_unit(path_head), *head = path_unit(path_walk.unit);
+	const f64 corner_x = (f64)(path_walk.x * CHUNK_SIZE), corner_z = (f64)(path_walk.z * CHUNK_SIZE);
+	unit->leg.rng = worm->rng;
+	unit->leg.x = worm->x;
+	unit->leg.y = worm->y;
+	unit->leg.z = worm->z;
+	unit->leg.yaw = worm->yaw;
+	unit->leg.pitch = worm->pitch;
+	unit->leg.yaw_rate = worm->yaw_rate;
+	unit->leg.pitch_rate = worm->pitch_rate;
+	unit->leg.own = path_nowhere;
+	unit->leg.step = (u8)worm->step;
+	unit->leg.count = unit->leg.cuts = 0;
+	while (unit->leg.count < PATH_LEG && worm->step < worm->end) {
+		f64 wide, high;
+		int cuts;
+		*work -= PATH_WALK_COST;
+		if (worm->ravine) carve_ravine_move(worm, &wide, &high, &cuts);
+		else if (carve_cave_move(worm, &wide, &cuts, &path_walk.branch[1], &path_walk.branch[0]) == WORM_FORKED) {
+			path_walk.branches = 2; /* the first is carved first */
+			path_walk.parent = path_walk.unit;
+			head->worm.split = 1;
+			worm->step = worm->end;
+			break;
+		}
+		if (cuts) {
+			/* the columns of carve_box. A room of the Nether ends at its first step this side of the wider bounds in carve_cave_path_step, so those count for it. */
+			const int side = (int)(worm->room && in_nether() ? wide * 2.0 + 10.0 : wide) + 3;
+			const int at_x = floor_to_int((f32)(worm->x - corner_x)), at_z = floor_to_int((f32)(worm->z - corner_z));
+			PathBounds step;
+			step.min_x = (s16)(at_x - side);
+			step.max_x = (s16)(at_x + side);
+			step.min_z = (s16)(at_z - side);
+			step.max_z = (s16)(at_z + side);
+			path_widen(&unit->leg.own, &step);
+			unit->leg.cuts = 1;
+		}
+		++worm->step;
+		++unit->leg.count;
+	}
+	if (unit->leg.count) {
+		path_widen(&head->worm.own, &unit->leg.own);
+		++head->worm.legs;
+		++path_head;
+	}
+	if (worm->step < worm->end) return;
+	/* the worm is walked to its end */
+	path_widen(&head->worm.all, &head->worm.own);
+	if (head->worm.branch) path_widen(&path_unit(path_walk.parent)->worm.all, &head->worm.own);
+	path_widen(&path_walk.out.all, &head->worm.own);
+	path_walk.walking = 0;
+}
+
+/* Walks the paths of an origin, or first those of the one begun before, until the work is used up. */
+static void path_make(int x, int z, int *work)
+{
+	if (!path_walk.active) {
+		memset(&path_walk, 0, sizeof(path_walk));
+		path_walk.active = 1;
+		path_walk.x = path_walk.out.x = x;
+		path_walk.z = path_walk.out.z = z;
+		path_walk.out.start = path_head;
+		path_walk.out.all = path_nowhere;
+		path_walk.out.made = 1;
+		*work -= CARVE_PLAN_COST;
+	}
+	while (*work > 0) {
+		if (path_walk.walking) {
+			path_walk_leg(work);
+			continue;
+		}
+		*work -= CARVE_PLAN_COST;
+		if (path_next_worm()) continue;
+		path_walk.out.count = (u16)(path_head - path_walk.out.start);
+		path_origins[path_walk.x & (PATH_TABLE - 1)][path_walk.z & (PATH_TABLE - 1)] = path_walk.out;
+		path_walk.active = 0;
+		return;
+	}
+}
+
+/*
+ * Whether a worm gives up on a chunk during a leg: carve_cave_path_step and its like end it at a cutting step too far off to come back, going by
+ * squares, and a worm ended that way sometimes could have come back. So this has to be right to the step. A step is at most one block long, which
+ * settles nearly every leg from where it began. 0 it does not, 1 it does before it cuts anything here, -1 the steps have to be taken.
+ */
+static int path_gives_up(const PathUnit *worm, const PathUnit *leg, f64 mid_x, f64 mid_z)
+{
+	const f32 dx = (f32)(leg->leg.x - mid_x), dz = (f32)(leg->leg.z - mid_z), reach = worm->worm.radius + 2.0f + 16.0f;
+	const f32 dist = sqrtf(dx * dx + dz * dz), stray = (f32)leg->leg.count + 0.1f;
+	const f32 left_most = (f32)(worm->worm.end - leg->leg.step), left_least = left_most - (f32)(leg->leg.count - 1);
+	if (!leg->leg.cuts || (dist + stray) * (dist + stray) - left_least * left_least < reach * reach - 1.0f) return 0;
+	if (dist > stray && (dist - stray) * (dist - stray) - left_most * left_most > reach * reach + 1.0f) return 1;
+	return -1;
+}
+
+/* Takes the steps of a leg again, for a chunk. */
+static int path_take_leg(WorldChunk *chunk, const PathUnit *head, const PathUnit *unit, int *work)
+{
+	CarveWorm worm;
+	int i;
+	worm.rng = unit->leg.rng;
+	worm.x = unit->leg.x;
+	worm.y = unit->leg.y;
+	worm.z = unit->leg.z;
+	worm.y_scale = head->worm.y_scale;
+	worm.radius = head->worm.radius;
+	worm.yaw = unit->leg.yaw;
+	worm.pitch = unit->leg.pitch;
+	worm.yaw_rate = unit->leg.yaw_rate;
+	worm.pitch_rate = unit->leg.pitch_rate;
+	worm.step = unit->leg.step;
+	worm.end = head->worm.end;
+	worm.fork = head->worm.fork;
+	worm.wobbly = head->worm.wobbly;
+	worm.room = head->worm.room;
+	worm.ravine = head->worm.ravine;
+	for (i = 0; i < unit->leg.count; ++i)
+		if ((worm.ravine ? carve_ravine_path_step : carve_cave_path_step)(chunk, &worm, work) == WORM_DONE) return WORM_DONE;
+	return WORM_MORE;
+}
+
+/* Carves what an origin's worms leave in a chunk, the caves or the ravine. Returns 0 when the work is used up before the end; the chunk keeps the place. */
+static int path_carve(WorldChunk *chunk, const PathOrigin *origin, int ravine, int *work)
+{
+	const int x = (chunk->chunk_x - origin->x) * CHUNK_SIZE, z = (chunk->chunk_z - origin->z) * CHUNK_SIZE;
+	const f64 mid_x = (f64)(chunk->chunk_x * CHUNK_SIZE + 8), mid_z = (f64)(chunk->chunk_z * CHUNK_SIZE + 8);
+	const int end = ravine ? origin->count : origin->ravine;
+	if (!path_reaches(&origin->all, x, z)) return 1;
+	if (ravine && chunk->carve_worm < origin->ravine) chunk->carve_worm = origin->ravine;
+	while (chunk->carve_worm < end) {
+		const u32 at = origin->start + (u32)chunk->carve_worm;
+		const PathUnit *head = path_unit(at);
+		int last = -1, i;
+		if (!head->worm.branch && !chunk->carve_leg) chunk->carve_lost = 0;
+		if (path_reaches(&head->worm.all, x, z) && !(head->worm.branch && chunk->carve_lost)) {
+			/* a branch that comes here needs its whole trunk looked at, in case the trunk ended before the fork */
+			for (i = head->worm.legs - 1; last < 0 && i >= 0; --i)
+				if (path_reaches(&path_unit(at + 1 + (u32)i)->leg.own, x, z)) last = i;
+			if (head->worm.split) {
+				const PathUnit *first = path_unit(at + 1 + head->worm.legs), *second = path_unit(at + 2 + head->worm.legs + first->worm.legs);
+				if (path_reaches(&first->worm.own, x, z) || path_reaches(&second->worm.own, x, z)) last = head->worm.legs - 1;
+			}
+			if (ravine && !chunk->carve_leg) {
+				CarveWorm widths;
+				widths.rng = (u64)head->worm.width_seed;
+				carve_ravine_widths(chunk, &widths);
+			}
+		}
+		for (i = chunk->carve_leg; i <= last; ++i) {
+			const PathUnit *leg = path_unit(at + 1 + (u32)i);
+			const int gives_up = path_gives_up(head, leg, mid_x, mid_z);
+			if (gives_up == 1) {
+				if (!head->worm.branch) chunk->carve_lost = 1;
+				break;
+			}
+			if (!gives_up && !path_reaches(&leg->leg.own, x, z)) continue;
+			if (*work <= 0) {
+				chunk->carve_leg = i;
+				return 0;
+			}
+			if (path_take_leg(chunk, head, leg, work) == WORM_DONE) {
+				if (!head->worm.branch) chunk->carve_lost = 1;
+				break;
+			}
+		}
+		chunk->carve_leg = 0;
+		chunk->carve_worm += 1 + head->worm.legs;
+	}
+	return 1;
+}
+
+/* Carving visits every origin in the MAPGEN_RANGE window, caves first and then ravines. Each call goes on
  * until CARVE_WORK_BUDGET cells are used, so one call stays short however large a worm is. The state lives on the chunk, so chunks can
  * interleave. Returns 1 while origins remain. */
 int carve_chunk_step(WorldChunk *chunk)
 {
+	const int steps = in_nether() ? CARVE_ORIGIN_COUNT : CARVE_STEP_COUNT; /* no ravines there */
 	int work = CARVE_WORK_BUDGET;
-	while (chunk->carve_cursor < CARVE_STEP_COUNT) {
+	if (!chunk->carve_begun) carve_find_liquid(chunk);
+	if (paths_ready()) {
+		while (chunk->carve_cursor < steps && work > 0) {
+			const int ravine = chunk->carve_cursor >= CARVE_ORIGIN_COUNT, index = chunk->carve_cursor - (ravine ? CARVE_ORIGIN_COUNT : 0);
+			const int x = chunk->chunk_x + index / MAPGEN_SIDE - MAPGEN_RANGE, z = chunk->chunk_z + index % MAPGEN_SIDE - MAPGEN_RANGE;
+			const PathOrigin *origin = path_origin(x, z);
+			if (!origin) {
+				path_make(x, z, &work);
+				continue;
+			}
+			--work;
+			if (!path_carve(chunk, origin, ravine, &work)) break;
+			++chunk->carve_cursor;
+			chunk->carve_worm = 0;
+		}
+		return chunk->carve_cursor < steps;
+	}
+	/* without room for the paths, every worm is walked for this chunk alone */
+	while (chunk->carve_cursor < steps) {
 		CarveWorm *top;
 		int result;
 		if (work <= 0) break;
@@ -538,7 +1021,7 @@ int carve_chunk_step(WorldChunk *chunk)
 		else result = carve_cave_path_step(chunk, top, &work);
 		if (result == WORM_DONE) --chunk->carve_depth;
 	}
-	return chunk->carve_cursor < CARVE_STEP_COUNT;
+	return chunk->carve_cursor < steps;
 }
 
 
@@ -555,53 +1038,98 @@ static const OreSpec ore_specs[] = {
 	{ BLOCK_LAPIS_ORE, 1, 0, 32, 6, 1 },
 };
 
+/* floor() of a number that fits an int. The library's is slow. */
+static int floor_int(f64 v)
+{
+	const int whole = (int)v;
+	return whole - (v < (f64)whole);
+}
+
+/* How far along its line each part of a vein lies and how much wider than its ends it is there, for each size of vein. */
+#define VEIN_MAX 32
+typedef struct {
+	int size;
+	f64 along[VEIN_MAX], wide[VEIN_MAX];
+} VeinShape;
+
+static const VeinShape *vein_shape(int size)
+{
+	static VeinShape shapes[8];
+	int i, k;
+	for (i = 0; i < 7 && shapes[i].size && shapes[i].size != size; ++i) {}
+	if (shapes[i].size == size) return &shapes[i];
+	for (k = 0; k < size; ++k) {
+		f32 t = (f32)k / (f32)size;
+		shapes[i].along[k] = (f64)t;
+		shapes[i].wide[k] = (f64)(sinf(PI * t) + 1.0f);
+	}
+	shapes[i].size = size;
+	return &shapes[i];
+}
+
 /* WorldGenMinable.generate: a vein is `size` overlapping ellipsoids laid along a random diagonal through the attempt point.
- * Each ellipsoid replaces stone only. The line is laid 8 blocks on from the attempt point, so it lands across the chunk it was tried in and
+ * Each ellipsoid replaces its host rock only. The line is laid 8 blocks on from the attempt point, so it lands across the chunk it was tried in and
  * the next one each way; local_x and local_z are counted from the chunk being filled, and only the part inside it is written. */
-static void place_vein(WorldChunk *chunk, BlockId block, int size, int local_x, int y, int local_z, JavaRandom *rand)
+static void place_vein(WorldChunk *chunk, BlockId block, BlockId host, int size, int local_x, int y, int local_z, JavaRandom *rand)
 {
 	/* most of a neighbour's veins never come near this chunk, and are dropped before any of the work */
 	f32 reach = (f32)size * (1.0f / 8.0f + 1.0f / 16.0f) + 0.5f, mid_x = (f32)(local_x + 8), mid_z = (f32)(local_z + 8);
-	f32 angle;
+	f32 angle, along_x, along_z;
+	const VeinShape *shape;
 	if (mid_x + reach < 0.0f || mid_x - reach >= (f32)CHUNK_SIZE || mid_z + reach < 0.0f || mid_z - reach >= (f32)CHUNK_SIZE || y - size / 16 - 3 >= CHUNK_HEIGHT) return;
 	angle = rand_float(rand) * PI;
-	f64 x0 = (f64)((f32)(local_x + 8) + sinf(angle) * (f32)size / 8.0f);
-	f64 x1 = (f64)((f32)(local_x + 8) - sinf(angle) * (f32)size / 8.0f);
-	f64 z0 = (f64)((f32)(local_z + 8) + cosf(angle) * (f32)size / 8.0f);
-	f64 z1 = (f64)((f32)(local_z + 8) - cosf(angle) * (f32)size / 8.0f);
+	along_x = sinf(angle) * (f32)size / 8.0f;
+	along_z = cosf(angle) * (f32)size / 8.0f;
+	f64 x0 = (f64)((f32)(local_x + 8) + along_x);
+	f64 x1 = (f64)((f32)(local_x + 8) - along_x);
+	f64 z0 = (f64)((f32)(local_z + 8) + along_z);
+	f64 z1 = (f64)((f32)(local_z + 8) - along_z);
 	f64 y0, y1;
 	int i;
 	y0 = (f64)(y + jrand_next_int(rand, 3) - 2);
 	y1 = (f64)(y + jrand_next_int(rand, 3) - 2);
+	shape = vein_shape(size);
 	for (i = 0; i < size; ++i) {
-		f32 t = (f32)i / (f32)size;
-		f64 cx = x0 + (x1 - x0) * (f64)t;
-		f64 cy = y0 + (y1 - y0) * (f64)t;
-		f64 cz = z0 + (z1 - z0) * (f64)t;
+		f64 t = shape->along[i];
+		f64 cx = x0 + (x1 - x0) * t;
+		f64 cy = y0 + (y1 - y0) * t;
+		f64 cz = z0 + (z1 - z0) * t;
 		f64 spread = jrand_next_double(rand) * (f64)size / 16.0;
-		f64 half = ((f64)(sinf(PI * t) + 1.0f) * spread + 1.0) / 2.0;
-		int min_x = (int)floor(cx - half), max_x = (int)floor(cx + half);
-		int min_y = (int)floor(cy - half), max_y = (int)floor(cy + half);
-		int min_z = (int)floor(cz - half), max_z = (int)floor(cz + half);
+		f64 half = (shape->wide[i] * spread + 1.0) / 2.0;
+		int min_x = floor_int(cx - half), max_x = floor_int(cx + half);
+		int min_y = floor_int(cy - half), max_y = floor_int(cy + half);
+		int min_z = floor_int(cz - half), max_z = floor_int(cz + half);
+		f64 inside, outside;
 		int kx, ky, kz;
 		if (min_x < 0) min_x = 0;
 		if (max_x > CHUNK_SIZE - 1) max_x = CHUNK_SIZE - 1;
-		if (min_y < 0) min_y = 0;
-		if (max_y > CHUNK_HEIGHT - 1) max_y = CHUNK_HEIGHT - 1;
 		if (min_z < 0) min_z = 0;
 		if (max_z > CHUNK_SIZE - 1) max_z = CHUNK_SIZE - 1;
+		if (min_x > max_x || min_z > max_z) continue;
+		if (min_y < 0) min_y = 0;
+		if (max_y > CHUNK_HEIGHT - 1) max_y = CHUNK_HEIGHT - 1;
+		/* the game divides each offset by half and asks whether their squares come to less than 1: the same without a division, but for a hair's breadth about the edge */
+		inside = half * half;
+		outside = inside * (1.0 + 1e-9);
+		inside *= 1.0 - 1e-9;
 		for (kx = min_x; kx <= max_x; ++kx) {
-			f64 nx = ((f64)kx + 0.5 - cx) / half;
-			if (nx * nx >= 1.0) continue;
+			const f64 dx = (f64)kx + 0.5 - cx, dx2 = dx * dx;
+			if (dx2 >= outside) continue;
 			for (ky = min_y; ky <= max_y; ++ky) {
-				f64 ny = ((f64)ky + 0.5 - cy) / half;
-				if (nx * nx + ny * ny >= 1.0) continue;
+				const f64 dy = (f64)ky + 0.5 - cy, dxy2 = dx2 + dy * dy;
+				u8 *row = chunk->blocks[kx][ky];
+				if (dxy2 >= outside) continue;
 				for (kz = min_z; kz <= max_z; ++kz) {
-					f64 nz;
-					if (chunk_block(chunk, kx, ky, kz) != BLOCK_STONE) continue;
-					nz = ((f64)kz + 0.5 - cz) / half;
-					if (nx * nx + ny * ny + nz * nz < 1.0)
-						chunk_set_block(chunk, kx, ky, kz, block);
+					f64 dz, all;
+					if (row[kz] != host) continue;
+					dz = (f64)kz + 0.5 - cz;
+					all = dxy2 + dz * dz;
+					if (all >= outside) continue;
+					if (all > inside) {
+						const f64 nx = dx / half, ny = dy / half, nz = dz / half;
+						if (!(nx * nx + ny * ny + nz * nz < 1.0)) continue;
+					}
+					chunk_set_block(chunk, kx, ky, kz, block);
 				}
 			}
 		}
@@ -611,12 +1139,47 @@ static void place_vein(WorldChunk *chunk, BlockId block, int size, int local_x, 
 /* A chunk's veins reach into it from the four chunks that try them there: itself, and the ones before it along x, z and both. */
 #define ORE_SOURCES 4
 
+/* ChunkProviderHell.populate: sixteen veins of thirteen in netherrack, at 10 to 117. */
+void place_nether_quartz(WorldChunk *chunk)
+{
+	int source, attempt;
+	for (source = 0; source < ORE_SOURCES; ++source) {
+		const int back_x = source & 1, back_z = source >> 1, cx = chunk->chunk_x - back_x, cz = chunk->chunk_z - back_z;
+		for (attempt = 0; attempt < 16; ++attempt) {
+			JavaRandom rand;
+			int x, y, z;
+			jrand_set_seed(&rand, ((u64)hash3(cx, attempt, cz, 130) << 32) | (u64)hash3(cz, attempt, cx, 330));
+			x = jrand_next_int(&rand, CHUNK_SIZE);
+			y = jrand_next_int(&rand, 108) + 10;
+			z = jrand_next_int(&rand, CHUNK_SIZE);
+			place_vein(chunk, BLOCK_QUARTZ_ORE, BLOCK_NETHERRACK, 13, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
+		}
+	}
+}
+
+/* No stone lies above this height. */
+static int highest_stone(const WorldChunk *chunk)
+{
+	int x, y, i;
+	for (y = CHUNK_HEIGHT - 1; y > 0; --y)
+		for (x = 0; x < CHUNK_SIZE; ++x)
+			for (i = 0; i < CHUNK_SIZE; i += 4) {
+				u32 four;
+				memcpy(&four, &chunk->blocks[x][y][i], 4);
+				four ^= BLOCK_STONE * 0x01010101u;
+				if ((four - 0x01010101u) & ~four & 0x80808080u) return y;
+			}
+	return 0;
+}
+
 /* One ore spec per decorate step. Each attempt has its own JavaRandom, seeded from the chunk that tries it, the attempt and the spec, so every
  * chunk a vein crosses lays the same one. Draw order per attempt: x, then y (one draw, or two for triangular), then z. */
 void place_ore_spec(WorldChunk *chunk, int spec)
 {
 	const OreSpec *ore = &ore_specs[spec];
-	int source, attempt;
+	int source, attempt, above;
+	if (!spec) chunk->rock_top = (u8)highest_stone(chunk);
+	above = chunk->rock_top + ore->size / 16 + 5; /* a vein tried from here up is in the air: it lies up to two lower and is size / 16 + 1/2 thick each way */
 	for (source = 0; source < ORE_SOURCES; ++source) {
 		int back_x = source & 1, back_z = source >> 1, cx = chunk->chunk_x - back_x, cz = chunk->chunk_z - back_z;
 		for (attempt = 0; attempt < ore->count; ++attempt) {
@@ -634,8 +1197,9 @@ void place_ore_spec(WorldChunk *chunk, int spec)
 			} else {
 				y = ore->min_y + jrand_next_int(&rand, ore->max_y - ore->min_y);
 			}
+			if (y >= above) continue;
 			z = jrand_next_int(&rand, CHUNK_SIZE);
-			place_vein(chunk, ore->block, ore->size, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
+			place_vein(chunk, ore->block, BLOCK_STONE, ore->size, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
 		}
 	}
 }
@@ -664,47 +1228,93 @@ static void place_hills(WorldChunk *chunk, int source)
 		x = jrand_next_int(&rand, CHUNK_SIZE);
 		y = jrand_next_int(&rand, 64);
 		z = jrand_next_int(&rand, CHUNK_SIZE);
-		place_vein(chunk, BLOCK_STONE_MONSTER_EGG, 8, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
+		place_vein(chunk, BLOCK_STONE_MONSTER_EGG, BLOCK_STONE, 8, x - back_x * CHUNK_SIZE, y, z - back_z * CHUNK_SIZE, &rand);
 	}
 }
 
-/* Water bed patch from 1.7.10 WorldGenSand and WorldGenClay: a disc of radius nextInt(size-2)+2 around a water surface centre, replacing dirt and `other` within `reach` of the surface.
- * Each attempt has its own JavaRandom, seeded from the chunk, the attempt and the kind. Centres stay in this chunk, a documented deviation: vanilla centres reach into neighbours. */
-static void place_water_bed(WorldChunk *chunk, u8 block, u8 other, int size, int reach, u32 kind, int count)
+/* The beds of water, WorldGenSand and WorldGenClay: discs of sand, clay or gravel round a spot of the bed itself (the topmost solid block, where that is
+ * under water), taking the place of dirt and grass a little above and below it. The biome at the chunk's centre gives the counts. Like ore, a disc is laid
+ * 8 blocks on from the chunk that tries it and reaches into the next one each way, so every chunk works out those of the four that can touch it. */
+#define BED_KINDS 3
+
+typedef struct { int x, y, z, radius; } BedDisc;
+
+static const struct { u8 block, size, reach; } bed_kinds[BED_KINDS] = { { BLOCK_SAND, 7, 2 }, { BLOCK_CLAY, 4, 1 }, { BLOCK_GRAVEL, 6, 2 } };
+
+static int tree_column_top(const WorldChunk *owner, int x, int z);
+
+static int bed_count(const WorldChunk *source, int kind)
 {
-	const int surface = SEA_LEVEL - 1;
-	int attempt;
-	for (attempt = 0; attempt < count; ++attempt) {
-		JavaRandom rand;
-		u32 hi = hash3(chunk->chunk_x, attempt, chunk->chunk_z, 400 + kind);
-		u32 lo = hash3(chunk->chunk_z, attempt, chunk->chunk_x, 410 + kind);
-		int x, z, radius, dx, dz, dy;
-		jrand_set_seed(&rand, ((u64)hi << 32) | (u64)lo);
-		x = jrand_next_int(&rand, CHUNK_SIZE);
-		z = jrand_next_int(&rand, CHUNK_SIZE);
-		if (chunk_block(chunk, x, surface, z) != BLOCK_WATER_SOURCE) continue;
-		radius = jrand_next_int(&rand, size - 2) + 2;
-		for (dx = -radius; dx <= radius; ++dx) {
-			for (dz = -radius; dz <= radius; ++dz) {
-				int lx = x + dx, lz = z + dz;
-				if (dx * dx + dz * dz > radius * radius || lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) continue;
-				for (dy = -reach; dy <= reach; ++dy) {
-					int ly = surface + dy;
-					BlockId cur = chunk_block(chunk, lx, ly, lz);
-					if (cur == BLOCK_DIRT || cur == other) chunk_set_block(chunk, lx, ly, lz, block);
-				}
+	const BiomeDef *rule = biome_def(source->biome[8][8]);
+	return kind == 0 ? rule->sand_patches : kind == 1 ? rule->clay_patches : rule->gravel_patches;
+}
+
+/* The middle column and the size of one disc, in owner-local cells. */
+static void bed_middle(const WorldChunk *owner, const WorldChunk *source, int kind, int attempt, BedDisc *d)
+{
+	JavaRandom rand;
+	jrand_set_seed(&rand, ((u64)hash3(source->chunk_x, attempt, source->chunk_z, 400 + (u32)kind) << 32) | (u64)hash3(source->chunk_z, attempt, source->chunk_x, 410 + (u32)kind));
+	d->x = (source->chunk_x - owner->chunk_x) * CHUNK_SIZE + jrand_next_int(&rand, CHUNK_SIZE) + 8;
+	d->z = (source->chunk_z - owner->chunk_z) * CHUNK_SIZE + jrand_next_int(&rand, CHUNK_SIZE) + 8;
+	d->radius = jrand_next_int(&rand, bed_kinds[kind].size - 2) + 2;
+}
+
+/* One disc under the sea or a river. Returns 0 when there is no water over its middle. */
+static int bed_disc(const WorldChunk *owner, const WorldChunk *source, int kind, int attempt, BedDisc *d)
+{
+	int top;
+	bed_middle(owner, source, kind, attempt, d);
+	top = tree_column_top(owner, d->x, d->z);
+	d->y = top + 1;
+	return top >= 0 && top + 1 < SEA_LEVEL;
+}
+
+/* Lays the part of a disc that is in this chunk. */
+static void bed_lay(WorldChunk *chunk, int kind, const BedDisc *d)
+{
+	const int reach = bed_kinds[kind].reach;
+	int x, y, z;
+	for (x = d->x - d->radius < 0 ? 0 : d->x - d->radius; x <= d->x + d->radius && x < CHUNK_SIZE; ++x)
+		for (z = d->z - d->radius < 0 ? 0 : d->z - d->radius; z <= d->z + d->radius && z < CHUNK_SIZE; ++z) {
+			if ((x - d->x) * (x - d->x) + (z - d->z) * (z - d->z) > d->radius * d->radius) continue;
+			for (y = d->y - reach < 1 ? 1 : d->y - reach; y <= d->y + reach && y < CHUNK_HEIGHT; ++y) {
+				int cur = chunk_block(chunk, x, y, z);
+				if (cur == BLOCK_DIRT || (kind != 1 && (cur == BLOCK_GRASS || cur == BLOCK_SNOWY_GRASS))) chunk_set_block(chunk, x, y, z, bed_kinds[kind].block);
 			}
+		}
+}
+
+/* Runs one kind for this chunk. */
+static void place_water_bed_step(WorldChunk *chunk, int kind)
+{
+	int from, attempt;
+	for (from = 0; from < 4; ++from) {
+		const WorldChunk *source = find_loaded_chunk(chunk->chunk_x - (from & 1), chunk->chunk_z - (from >> 1));
+		int count;
+		if (!source || !source->terrain_ready) continue;
+		count = bed_count(source, kind);
+		for (attempt = 0; attempt < count; ++attempt) {
+			BedDisc d;
+			if (bed_disc(chunk, source, kind, attempt, &d)) bed_lay(chunk, kind, &d);
 		}
 	}
 }
 
-/* Runs one water bed kind for this chunk: 0 sand (size 7, reach 2), 1 clay (size 4, reach 1), 2 gravel (size 6, reach 2). Counts come from the biome at the chunk centre. */
-static void place_water_bed_step(WorldChunk *chunk, int kind)
+/* Whether a disc took the ground at an owner-local cell. Trees ask this, as their roots go by the ground from before the discs, which is the same for every chunk. */
+static int bed_covers(const WorldChunk *owner, int x, int y, int z)
 {
-	const BiomeDef *rule = biome_def(chunk->biome[8][8]);
-	if (kind == 0) place_water_bed(chunk, BLOCK_SAND, BLOCK_GRASS, 7, 2, 0, rule->sand_patches);
-	else if (kind == 1) place_water_bed(chunk, BLOCK_CLAY, BLOCK_CLAY, 4, 1, 1, rule->clay_patches);
-	else place_water_bed(chunk, BLOCK_GRAVEL, BLOCK_GRASS, 6, 2, 2, rule->gravel_patches);
+	int cx = x >> 4, cz = z >> 4, from, kind, attempt;
+	if (y > SEA_LEVEL + 1) return 0; /* the highest a disc under the water reaches */
+	for (from = 0; from < 4; ++from) {
+		const WorldChunk *source = find_loaded_chunk(owner->chunk_x + cx - (from & 1), owner->chunk_z + cz - (from >> 1));
+		if (!source || !source->terrain_ready) continue;
+		for (kind = 0; kind < BED_KINDS; ++kind)
+			for (attempt = bed_count(source, kind) - 1; attempt >= 0; --attempt) {
+				BedDisc d;
+				if (bed_disc(owner, source, kind, attempt, &d) && abs(y - d.y) <= bed_kinds[kind].reach && (x - d.x) * (x - d.x) + (z - d.z) * (z - d.z) <= d.radius * d.radius) return 1;
+			}
+	}
+	return 0;
 }
 
 /* Tree generators, one per TREE_* kind. They follow the 1.7.10 generators the biome pickers use: WorldGenTrees (oak and small jungle),
@@ -758,7 +1368,7 @@ static int tree_is_air_or_leaf(int block) { return block == BLOCK_AIR || tree_is
 /* Ground cover that a trunk or leaf may take the place of. Vanilla grows trees before the plants, so it never meets these; the replay that completes a tree cut by the load edge runs after the plants are down, and without this a tall grass or fern in a trunk's cell kept the trunk out. */
 static int tree_is_plant(int block)
 {
-	return block == BLOCK_TALL_GRASS || block == BLOCK_FERN || block == BLOCK_DEAD_BUSH || block == BLOCK_ROSE || block == BLOCK_DANDELION || block == BLOCK_RED_MUSHROOM || block == BLOCK_BROWN_MUSHROOM || block == BLOCK_SNOW_LAYER;
+	return block == BLOCK_TALL_GRASS || block == BLOCK_FERN || block == BLOCK_DEAD_BUSH || block == BLOCK_ROSE || block == BLOCK_DANDELION || (block >= BLOCK_BLUE_ORCHID && block <= BLOCK_OXEYE_DAISY) || block == BLOCK_RED_MUSHROOM || block == BLOCK_BROWN_MUSHROOM || block == BLOCK_SNOW_LAYER;
 }
 static int tree_is_water(int block) { return is_fluid(block) && fluid_kind(block) == FLUID_WATER; }
 
@@ -931,7 +1541,7 @@ static int tree_root_ground(const WorldChunk *owner, int x, int z)
 	const WorldChunk *c;
 	if (tree_growing) return tree_is_ground(tree_live(owner, x, tree_root_y - 1, z));
 	c = tree_column(owner, x, z, &lx, &lz);
-	return c && c->carve_ready && tree_is_ground(c->root_block[lx][lz]);
+	return c && c->carve_ready && tree_is_ground(c->root_block[lx][lz]) && !bed_covers(owner, x, c->tops[lx][lz], z);
 }
 
 /* Whether the root column's top is snow, where 1.7.10 spikes and ice paths root. Reads the carve snapshot. */
@@ -1641,6 +2251,236 @@ static void place_tree_kind(WorldChunk *chunk, JavaRandom *rng, int kind, int x,
 	}
 }
 
+/*
+ * The trees of land that is drawn far off, see farland.c. Where a tree stands and how it grows is drawn from the chunk's place alone, so a wood in the
+ * distance is made of the trees that will be there. What is left out is what only the finished ground can tell: a neighbour, a cave or a house in the way.
+ */
+void far_tree_site(int chunk_x, int chunk_z, int cell, int *local_x, int *local_z)
+{
+	const u32 r = hash3(chunk_x, cell, chunk_z, 201);
+	*local_x = (cell & 3) * 4 + (int)(r & 1);
+	*local_z = (cell >> 2) * 4 + (int)((r >> 1) & 1);
+}
+
+static void far_clump(FarTree *tree, int x0, int z0, int x1, int z1, int low, int high, int nearest, int furthest)
+{
+	if (tree->count == FAR_CLUMP_MAX || low >= high) return;
+	tree->clump[tree->count++] = (FarClump){ (s8)x0, (s8)z0, (s8)x1, (s8)z1, (u8)(low < 0 ? 0 : low), (u8)high, (u8)nearest, (u8)furthest };
+}
+
+/* Leaves r blocks out from a trunk of this width. */
+static void far_ring(FarTree *tree, int r, int width, int low, int high, int nearest, int furthest)
+{
+	far_clump(tree, -r, -r, width + r, width + r, low, high, nearest, furthest);
+}
+
+/* The same without its corners: two boxes across each other where the detail shows it, one a little smaller further off. */
+static void far_round(FarTree *tree, int x, int z, int r, int cut, int width, int low, int high, int furthest)
+{
+	far_clump(tree, x - r, z - r + cut, x + width + r, z + width + r - cut, low, high, 0, 1);
+	far_clump(tree, x - r + cut, z - r, x + width + r - cut, z + width + r, low, high, 0, 1);
+	r -= cut > 1;
+	far_clump(tree, x - r, z - r, x + width + r, z + width + r, low, high, 2, furthest);
+}
+
+#define FAR_ALL 255
+
+int far_tree_grows(int chunk_x, int chunk_z, int cell, int biome)
+{
+	const BiomeDef *rule = biome_def(biome);
+	int tries = rule->tree_attempts;
+	if (rule->tree_extra && hash3(chunk_x, 0, chunk_z, 220) % 10 == 0) ++tries;
+	if (tries > TREE_CELLS) tries = TREE_CELLS;
+	return ((hash3(chunk_x, cell, chunk_z, 201) >> 8) & 255) < rule->tree_chance * tries / TREE_CELLS;
+}
+
+int far_tree_at(int chunk_x, int chunk_z, int cell, int biome, int base, FarTree *tree)
+{
+	const BiomeDef *rule = biome_def(biome);
+	const u32 r = hash3(chunk_x, cell, chunk_z, 201);
+	int kind, h, a, b, i, d;
+	JavaRandom rng;
+	kind = pick_tree_kind(rule, (int)((((r >> 16) & 0xFFFF) * TREE_MIX_BASE) >> 16));
+	if (kind == TREE_NONE || base < (kind == TREE_SWAMP ? SEA_LEVEL - 3 : SEA_LEVEL - 1) || base + TREE_MAX_HEIGHT >= CHUNK_HEIGHT) return 0;
+	jrand_set_seed(&rng, ((u64)r << 32) | hash3(chunk_x, cell + 97, chunk_z, 230));
+	tree->count = 0;
+	tree->width = 1;
+	tree->log = BLOCK_LOG;
+	tree->leaves = BLOCK_LEAVES;
+	/* the draws of each generator, in its order */
+	switch (kind) {
+	case TREE_BIRCH: case TREE_OAK: case TREE_JUNGLE:
+		a = kind == TREE_JUNGLE ? 4 + jrand_next_int(&rng, 7) : kind == TREE_BIRCH ? 5 : 4;
+		h = jrand_next_int(&rng, 3) + a;
+		tree->trunk = (u8)(h - 3);
+		far_ring(tree, 2, 1, h - 3, h - 1, 0, 1);
+		far_ring(tree, 1, 1, h - 1, h + 1, 0, 1);
+		far_ring(tree, 2, 1, h - 3, h, 2, FAR_ALL);
+		if (kind == TREE_BIRCH) { tree->log = BLOCK_BIRCH_LOG; tree->leaves = BLOCK_BIRCH_LEAVES; }
+		if (kind == TREE_JUNGLE) { tree->log = BLOCK_JUNGLE_LOG; tree->leaves = BLOCK_JUNGLE_LEAVES; }
+		break;
+	case TREE_SWAMP:
+		h = jrand_next_int(&rng, 4) + 5;
+		if (base + 1 < SEA_LEVEL && h < SEA_LEVEL + 5 - (base + 1)) h = SEA_LEVEL + 5 - (base + 1);
+		tree->trunk = (u8)(h - 3);
+		far_round(tree, 0, 0, 3, 1, 1, h - 3, h - 1, FAR_ALL);
+		far_ring(tree, 2, 1, h - 1, h + 1, 0, 2);
+		break;
+	case TREE_SPRUCE: /* one layer a radius from the top down, and the last a little less */
+		h = jrand_next_int(&rng, 5) + 7;
+		a = h - jrand_next_int(&rng, 2) - 3;
+		b = 1 + jrand_next_int(&rng, h - a + 1);
+		if (b > 3) b = 3;
+		tree->trunk = (u8)a;
+		if (b > 1) far_ring(tree, 1, 1, h - 1, h, 0, 1);
+		far_ring(tree, b, 1, a, b > 1 ? h - 1 : h, 0, 1);
+		far_ring(tree, 0, 1, h, h + 1, 0, 1);
+		far_ring(tree, b > 2 ? 2 : b, 1, a, h, 2, FAR_ALL);
+		tree->log = BLOCK_SPRUCE_LOG;
+		tree->leaves = BLOCK_SPRUCE_LEAVES;
+		break;
+	case TREE_TAIGA_TALL: /* tiers that each narrow upward: three steps have its outline */
+		h = jrand_next_int(&rng, 4) + 6;
+		a = 1 + jrand_next_int(&rng, 2);
+		b = 2 + jrand_next_int(&rng, 2);
+		d = (h - a) / 3;
+		tree->trunk = (u8)a;
+		far_ring(tree, b, 1, a, a + d, 0, 2);
+		far_ring(tree, 2, 1, b > 2 ? a + d : a, h - d, 0, 1);
+		far_ring(tree, 1, 1, h - d, h, 0, 2);
+		far_ring(tree, 0, 1, h, h + 1, 0, 1);
+		far_ring(tree, 2, 1, a + d, h - d, 2, 2);
+		far_ring(tree, 2, 1, a, h - d, 3, FAR_ALL);
+		far_ring(tree, 1, 1, h - d, h + 1, 3, FAR_ALL);
+		tree->log = BLOCK_SPRUCE_LOG;
+		tree->leaves = BLOCK_SPRUCE_LEAVES;
+		break;
+	case TREE_ACACIA: {
+		int first, top, lean, second, begin, length;
+		h = jrand_next_int(&rng, 3);
+		h += jrand_next_int(&rng, 3) + 5;
+		first = jrand_next_int(&rng, 4);
+		top = h - jrand_next_int(&rng, 4) - 1;
+		lean = 3 - jrand_next_int(&rng, 3);
+		if (lean > h - top) lean = h - top;
+		tree->trunk = (u8)(h - 1);
+		a = tree_dir_x[first] * lean;
+		b = tree_dir_z[first] * lean;
+		far_round(tree, a, b, 3, 1, 1, h - 1, h, FAR_ALL);
+		far_clump(tree, a - 1, b - 1, a + 2, b + 2, h, h + 1, 0, 1);
+		second = jrand_next_int(&rng, 4);
+		if (second != first) {
+			begin = top - jrand_next_int(&rng, 2) - 1;
+			length = 1 + jrand_next_int(&rng, 3);
+			if (begin < 1) begin = 1;
+			if (length > h - begin) length = h - begin;
+			if (length > 0) {
+				a = tree_dir_x[second] * length;
+				b = tree_dir_z[second] * length;
+				far_clump(tree, a - 2, b - 2, a + 3, b + 3, begin + length - 1, begin + length, 0, 2);
+				far_clump(tree, a - 1, b - 1, a + 2, b + 2, begin + length, begin + length + 1, 0, 0);
+			}
+		}
+		tree->log = BLOCK_ACACIA_LOG;
+		tree->leaves = BLOCK_ACACIA_LEAVES;
+		break;
+	}
+	case TREE_DARK_OAK: {
+		int lean, top;
+		h = jrand_next_int(&rng, 3);
+		h += jrand_next_int(&rng, 2) + 6;
+		d = jrand_next_int(&rng, 4);
+		top = h - jrand_next_int(&rng, 4);
+		lean = 2 - jrand_next_int(&rng, 3);
+		if (lean > h - top) lean = h - top;
+		a = tree_dir_x[d] * lean;
+		b = tree_dir_z[d] * lean;
+		tree->trunk = (u8)(h - 2);
+		tree->width = 2;
+		far_round(tree, a, b, 3, 1, 2, h - 2, h, FAR_ALL);
+		far_clump(tree, a - 2, b - 2, a + 4, b + 4, h, h + 1, 0, 2);
+		tree->log = BLOCK_DARK_OAK_LOG;
+		tree->leaves = BLOCK_DARK_OAK_LEAVES;
+		break;
+	}
+	case TREE_BIG_OAK: { /* a ball of leaves at the end of every branch. Those that lie in one another are left out */
+		int spot[FAR_CLUMP_MAX][3], spots = 1, layers;
+		h = 5 + jrand_next_int(&rng, 12);
+		layers = (int)(1.382 + (h / 13.0) * (h / 13.0));
+		if (layers < 1) layers = 1;
+		spot[0][0] = spot[0][2] = 0;
+		spot[0][1] = h - 5;
+		for (a = h - 5; a >= 0; --a) {
+			const double out = big_oak_layer(h, a);
+			if (out < 0.0) continue;
+			for (b = 0; b < layers; ++b) {
+				const double away = out * (tree_rand_float(&rng) + 0.328), turn = tree_rand_float(&rng) * 2.0 * 3.14159;
+				const int x = (int)floor(away * sin(turn) + 0.5), z = (int)floor(away * cos(turn) + 0.5);
+				for (i = 0; i < spots; ++i)
+					if (abs(spot[i][0] - x) + abs(spot[i][1] - a) + abs(spot[i][2] - z) < 4) break;
+				if (i < spots || spots >= FAR_CLUMP_MAX - 4) continue;
+				spot[spots][0] = x;
+				spot[spots][1] = a;
+				spot[spots++][2] = z;
+			}
+		}
+		a = h;
+		for (i = 0; i < spots; ++i) {
+			far_clump(tree, spot[i][0] - 2, spot[i][2] - 2, spot[i][0] + 3, spot[i][2] + 3, spot[i][1], spot[i][1] + (i ? 5 : 4), 0, i < 4);
+			if (spot[i][1] < a) a = spot[i][1];
+		}
+		far_ring(tree, 1, 1, h - 1, h, 0, 1);
+		far_ring(tree, h > 9 ? 3 : 2, 1, a, h - 2, 2, FAR_ALL);
+		far_ring(tree, 2, 1, h - 2, h, 2, 2);
+		tree->trunk = (u8)(a > 0 ? a : 0);
+		break;
+	}
+	case TREE_SHRUB:
+		tree->trunk = 0;
+		far_ring(tree, 2, 1, 0, 1, 0, 1);
+		far_ring(tree, 1, 1, 1, 2, 0, 1);
+		far_ring(tree, 2, 1, 0, 2, 2, 2); /* past that the ground itself is as uneven */
+		tree->log = BLOCK_JUNGLE_LOG;
+		break;
+	case TREE_MEGA_JUNGLE:
+		h = 10 + jrand_next_int(&rng, 3);
+		h += jrand_next_int(&rng, 20);
+		tree->trunk = (u8)(h - 2);
+		tree->width = 2;
+		far_round(tree, 0, 0, 5, 2, 2, h - 2, h, FAR_ALL);
+		far_ring(tree, 3, 2, h, h + 1, 0, 2);
+		a = h - 2 - jrand_next_int(&rng, 4);
+		while (a > h / 2) {
+			const double turn = tree_rand_float(&rng) * 2.0 * 3.14159;
+			const int x = (int)(1.5 + cos(turn) * 4), z = (int)(1.5 + sin(turn) * 4);
+			d = 1 + jrand_next_int(&rng, 2);
+			far_clump(tree, x - d, z - d, x + d + 1, z + d + 1, a - d, a, 0, 2);
+			far_clump(tree, x - 1, z - 1, x + 2, z + 2, a, a + 1, 0, 0);
+			a -= 2 + jrand_next_int(&rng, 4);
+		}
+		tree->log = BLOCK_JUNGLE_LOG;
+		tree->leaves = BLOCK_JUNGLE_LEAVES;
+		break;
+	default: /* the two mega pines: a cone three blocks out at its foot */
+		h = 13 + jrand_next_int(&rng, 3);
+		h += jrand_next_int(&rng, 15);
+		a = jrand_next_int(&rng, 5) + (kind == TREE_MEGA_PINE_BIG ? 13 : 3);
+		if (a > h - 1) a = h - 1;
+		tree->trunk = (u8)(h - a);
+		tree->width = 2;
+		far_ring(tree, 3, 2, h - a, h - a * 6 / 7 + 1, 0, 1);
+		far_ring(tree, 2, 2, h - a * 6 / 7 + 1, h - a * 4 / 7, 0, 1);
+		far_ring(tree, 1, 2, h - a * 4 / 7, h - a * 2 / 7, 0, 1);
+		far_ring(tree, 0, 2, h - a * 2 / 7, h + 1, 0, 1);
+		far_ring(tree, 3, 2, h - a, h - a / 2, 2, FAR_ALL);
+		far_ring(tree, 1, 2, h - a / 2, h + 1, 2, FAR_ALL);
+		tree->log = BLOCK_SPRUCE_LOG;
+		tree->leaves = BLOCK_SPRUCE_LEAVES;
+		break;
+	}
+	return 1;
+}
+
 /* One candidate cell on a source column: tries out of TREE_CELLS scale the chance, then ground, then the biome mix picks the generator. */
 static void place_tree_attempt(WorldChunk *owner, WorldChunk *source, int local_x, int local_z, int cell, int extra, u32 r)
 {
@@ -1658,6 +2498,8 @@ static void place_tree_attempt(WorldChunk *owner, WorldChunk *source, int local_
 	root_x = (source->chunk_x - owner->chunk_x) * CHUNK_SIZE + local_x;
 	root_z = (source->chunk_z - owner->chunk_z) * CHUNK_SIZE + local_z;
 	if (!tree_root_ground(owner, root_x, root_z)) return;
+	/* houses and temples stand before the trees grow, and keep them off by the reach of their leaves */
+	if (structure_footprint_hits(owner->chunk_x * CHUNK_SIZE + root_x, owner->chunk_z * CHUNK_SIZE + root_z, kind == TREE_BIG_OAK || kind == TREE_ACACIA || kind == TREE_DARK_OAK || kind >= TREE_MEGA_JUNGLE ? 5 : 3)) return;
 	jrand_set_seed(&rng, ((u64)r << 32) | hash3(source->chunk_x, cell + 97, source->chunk_z, 230));
 	tree_begin(root_x, base + 1, root_z);
 	place_tree_kind(owner, &rng, kind, root_x, base + 1, root_z);
@@ -1740,7 +2582,7 @@ static void tree_big_mushroom(WorldChunk *owner, JavaRandom *rng, int x, int z)
 	int h = jrand_next_int(rng, 3) + 4;
 	int base, y, yy, i, dx, dz, r, cap_start, top_layer, edge_x, edge_z;
 	base = tree_column_top(owner, x, z);
-	if (base < 0 || !mushroom_root_ground(owner, x, z)) return;
+	if (base < 0 || !mushroom_root_ground(owner, x, z) || structure_footprint_hits(owner->chunk_x * CHUNK_SIZE + x, owner->chunk_z * CHUNK_SIZE + z, 4)) return;
 	y = base + 1;
 	if (y < SEA_LEVEL || y + h + 1 >= CHUNK_HEIGHT) return;
 	for (yy = y; yy <= y + h + 1; ++yy) {
@@ -1795,12 +2637,42 @@ static void place_big_mushroom_source(WorldChunk *owner, const WorldChunk *sourc
 }
 
 /* Tree decorate sub-step for owner: the trees rooted in the chunk at index (0 to 8) of its 3x3, in row order, then its big mushrooms. Only owner's cells are written. */
+/* WorldGenBlockBlob: up to two heaps of mossy cobblestone a chunk in the mega taiga, each of three balls. */
+static void place_boulders(WorldChunk *owner, const WorldChunk *source)
+{
+	JavaRandom rng;
+	int n, i, x, y, z, bx, by, bz;
+	if (source->biome[8][8] != BIOME_MEGA_TAIGA && source->biome[8][8] != BIOME_MEGA_TAIGA_HILLS) return;
+	jrand_set_seed(&rng, ((u64)hash3(source->chunk_x, 0, source->chunk_z, 744) << 32) | hash3(source->chunk_z, 0, source->chunk_x, 754));
+	for (n = jrand_next_int(&rng, 3); n > 0; --n) {
+		x = (source->chunk_x - owner->chunk_x) * CHUNK_SIZE + jrand_next_int(&rng, CHUNK_SIZE);
+		z = (source->chunk_z - owner->chunk_z) * CHUNK_SIZE + jrand_next_int(&rng, CHUNK_SIZE);
+		y = tree_column_top(owner, x, z);
+		if (y < SEA_LEVEL - 1 || !tree_root_ground(owner, x, z)) continue;
+		++y;
+		tree_begin(x, y, z);
+		for (i = 0; i < 3; ++i) {
+			const int rx = jrand_next_int(&rng, 2), ry = jrand_next_int(&rng, 2), rz = jrand_next_int(&rng, 2);
+			const f32 reach = (rx + ry + rz) * 0.333f + 0.5f;
+			for (bx = -rx; bx <= rx; ++bx)
+				for (by = -ry; by <= ry; ++by)
+					for (bz = -rz; bz <= rz; ++bz)
+						if (bx * bx + by * by + bz * bz <= reach * reach) tree_put(owner, x + bx, y + by, z + bz, BLOCK_MOSSY_COBBLESTONE);
+			x += jrand_next_int(&rng, 2) - 1;
+			z += jrand_next_int(&rng, 2) - 1;
+			y -= jrand_next_int(&rng, 2);
+		}
+		tree_flush(owner);
+	}
+}
+
 static void place_tree_source(WorldChunk *owner, int index)
 {
 	WorldChunk *source = find_loaded_chunk(owner->chunk_x + index % 3 - 1, owner->chunk_z + index / 3 - 1);
 	int cell, extra, local_x, local_z;
 	u32 r;
 	if (!source || !source->terrain_ready) return;
+	place_boulders(owner, source);
 	extra = hash3(source->chunk_x, 0, source->chunk_z, 220) % 10 == 0;
 	for (cell = 0; cell < TREE_CELLS; ++cell) {
 		r = hash3(source->chunk_x, cell, source->chunk_z, 201);
@@ -1918,103 +2790,6 @@ static void place_column(WorldChunk *chunk, int local_x, int y, int local_z, int
 		if (chunk_block(chunk, local_x, y + i, local_z) == BLOCK_AIR) chunk_set_block(chunk, local_x, y + i, local_z, (BlockId)block);
 }
 
-/* Pumpkin patches: each 8x8 cell may hold one plus-shaped patch centred inside it, so patches never cross cells. */
-static int pumpkin_patch_at(int world_x, int world_z, int chance)
-{
-	u32 cell = hash3(world_x >> 3, 3, world_z >> 3, 600);
-	int mx, mz, dx, dz;
-	if ((cell & 255) >= chance) return 0;
-	mx = 1 + (int)((cell >> 8) % 6);
-	mz = 1 + (int)((cell >> 12) % 6);
-	dx = (world_x & 7) - mx;
-	dz = (world_z & 7) - mz;
-	if (abs(dx) + abs(dz) > 1) return 0;
-	return (hash3(world_x, 4, world_z, 601) & 255) < 200;
-}
-
-#define CACTUS_CHANCE_DENOM 1536 /* biome cactus values are out of this, 6x rarer than out of 256 */
-
-/* Heights are column tops, so a side column is solid at y exactly when its top reaches y. */
-static int cactus_side_free(const int heights[RING_SIDE][RING_SIDE], int rx, int rz, int y)
-{
-	return heights[rx - 1][rz] < y && heights[rx + 1][rz] < y && heights[rx][rz - 1] < y && heights[rx][rz + 1] < y;
-}
-
-/* Vanilla heightmaps sit 15 above ours, so reed Y draws use the vanilla range and shift back by this offset. */
-
-/* Heightmap as 1.7.10 reports it: the column top plus one, or the water surface when the column is lower. */
-static int column_heightmap(int top)
-{
-	return top + 1 > SEA_LEVEL ? top + 1 : SEA_LEVEL;
-}
-
-/* Reed water test: water sits at level below sea level and above a neighbour column's top. */
-static int reed_water_beside(const int heights[RING_SIDE][RING_SIDE], int local_x, int local_z, int level)
-{
-	int rx = local_x + HEIGHT_RING, rz = local_z + HEIGHT_RING;
-	if (level >= SEA_LEVEL) return 0;
-	return heights[rx - 1][rz] < level || heights[rx + 1][rz] < level || heights[rx][rz - 1] < level || heights[rx][rz + 1] < level;
-}
-
-/* One 1.7.10 WorldGenReed call: 20 tries scattered around a random column. A try needs air above grass, dirt or sand with water beside it, then stacks 2 to 4 reeds. Writes stay in this chunk, a documented deviation. */
-static void place_reed_call(WorldChunk *chunk, JavaRandom *rand)
-{
-	int x = jrand_next_int(rand, CHUNK_SIZE), z = jrand_next_int(rand, CHUNK_SIZE);
-	int y = jrand_next_int(rand, 2 * (column_heightmap(chunk->tops[x][z]) + VANILLA_Y_OFFSET)) - VANILLA_Y_OFFSET;
-	int attempt;
-	for (attempt = 0; attempt < 20; ++attempt) {
-		int tx = x + jrand_next_int(rand, 4) - jrand_next_int(rand, 4);
-		int tz = z + jrand_next_int(rand, 4) - jrand_next_int(rand, 4);
-		int ground;
-		if (tx < 0 || tx >= CHUNK_SIZE || tz < 0 || tz >= CHUNK_SIZE || y < 1 || y >= CHUNK_HEIGHT) continue;
-		if (chunk_block(chunk, tx, y, tz) != BLOCK_AIR) continue;
-		ground = chunk_block(chunk, tx, y - 1, tz);
-		if (ground != BLOCK_GRASS && ground != BLOCK_DIRT && ground != BLOCK_SAND) continue;
-		if (!reed_water_beside(chunk->heights, tx, tz, y - 1)) continue;
-		place_column(chunk, tx, y, tz, BLOCK_SUGAR_CANE, 2 + jrand_next_int(rand, jrand_next_int(rand, 3) + 1));
-	}
-}
-
-/* Reed step: 10 fixed calls plus one per reed count of the biome at the chunk centre. */
-static void place_reed_step(WorldChunk *chunk)
-{
-	const BiomeDef *rule = biome_def(chunk->biome[8][8]);
-	int call;
-	for (call = 0; call < 10 + rule->reeds; ++call) {
-		JavaRandom rand;
-		jrand_set_seed(&rand, ((u64)hash3(chunk->chunk_x, call, chunk->chunk_z, 700) << 32) | hash3(chunk->chunk_z, call, chunk->chunk_x, 710));
-		place_reed_call(chunk, &rand);
-	}
-}
-
-/* 1.7.10 WorldGenFlowers for mushrooms: 64 tries scattered around a centre on the heightmap, each placing on air above valid ground. Writes stay in this chunk. */
-static void place_mushroom_patch(WorldChunk *chunk, JavaRandom *rand, u8 block)
-{
-	int x = jrand_next_int(rand, CHUNK_SIZE), z = jrand_next_int(rand, CHUNK_SIZE);
-	int y = column_heightmap(chunk->tops[x][z]);
-	int attempt;
-	for (attempt = 0; attempt < 64; ++attempt) {
-		int tx = x + jrand_next_int(rand, 8) - jrand_next_int(rand, 8);
-		int ty = y + jrand_next_int(rand, 4) - jrand_next_int(rand, 4);
-		int tz = z + jrand_next_int(rand, 8) - jrand_next_int(rand, 8);
-		if (tx < 0 || tx >= CHUNK_SIZE || tz < 0 || tz >= CHUNK_SIZE || ty < 1 || ty >= CHUNK_HEIGHT) continue;
-		if (chunk_block(chunk, tx, ty, tz) == BLOCK_AIR && plant_ground_ok(block, chunk_block(chunk, tx, ty - 1, tz))) chunk_set_block(chunk, tx, ty, tz, block);
-	}
-}
-
-/* Mushroom step: each biome patch roll places a brown patch with chance 1 in 4 and a red patch with chance 1 in 8. Counts come from the biome at the chunk centre. */
-static void place_mushroom_step(WorldChunk *chunk)
-{
-	const BiomeDef *rule = biome_def(chunk->biome[8][8]);
-	int i;
-	for (i = 0; i < rule->mushroom_patches; ++i) {
-		JavaRandom rand;
-		jrand_set_seed(&rand, ((u64)hash3(chunk->chunk_x, i, chunk->chunk_z, 720) << 32) | hash3(chunk->chunk_z, i, chunk->chunk_x, 730));
-		if (jrand_next_int(&rand, 4) == 0) place_mushroom_patch(chunk, &rand, BLOCK_BROWN_MUSHROOM);
-		if (jrand_next_int(&rand, 8) == 0) place_mushroom_patch(chunk, &rand, BLOCK_RED_MUSHROOM);
-	}
-}
-
 /* Lake volume of 16 by 8 by 16 cells as in 1.7.10 WorldGenLakes, indexed by LAKE_INDEX(k, l, i). */
 #define LAKE_X 16
 #define LAKE_Y 8
@@ -2042,6 +2817,32 @@ static WorldChunk *lake_source(WorldChunk *owner, int index)
 	return source && source->terrain_ready ? source : NULL;
 }
 
+/* The discs of the beds whose middle is in the lake just dug. A lake below ground, or one whose roof held, has none. */
+static void lake_beds(WorldChunk *owner, int base_x, int y, int base_z)
+{
+	const int cx = base_x >> 4, cz = base_z >> 4;
+	int kind, sx, sz, attempt, i;
+	for (kind = 0; kind < BED_KINDS; ++kind)
+		for (sx = cx - 1; sx <= cx + 1; ++sx)
+			for (sz = cz - 1; sz <= cz + 1; ++sz) {
+				const WorldChunk *source = find_loaded_chunk(owner->chunk_x + sx, owner->chunk_z + sz);
+				if (!source || !source->terrain_ready) continue;
+				for (attempt = bed_count(source, kind) - 1; attempt >= 0; --attempt) {
+					BedDisc d;
+					int k, l, top;
+					bed_middle(owner, source, kind, attempt, &d);
+					k = d.x - base_x;
+					l = d.z - base_z;
+					if ((unsigned)k >= LAKE_X || (unsigned)l >= LAKE_Z) continue;
+					for (i = 0; i < 4 && !lake_filled[LAKE_INDEX(k, l, i)]; ++i) {}
+					top = tree_column_top(owner, d.x, d.z);
+					if (i == 4 || top < y + 3 || top > y + 7) continue;
+					d.y = y + i;
+					bed_lay(owner, kind, &d);
+				}
+			}
+}
+
 /* 1.7.10 WorldGenLakes from a source-local origin, written into owner. Cells of unloaded chunks are skipped in the tests, a documented deviation. */
 static void place_lake(WorldChunk *owner, WorldChunk *source, JavaRandom *rand, u8 liquid, int x0, int y, int z0)
 {
@@ -2050,6 +2851,8 @@ static void place_lake(WorldChunk *owner, WorldChunk *source, JavaRandom *rand, 
 	int block, base_x, base_z;
 	base_x = (source->chunk_x - owner->chunk_x) * CHUNK_SIZE + x0;
 	base_z = (source->chunk_z - owner->chunk_z) * CHUNK_SIZE + z0;
+	/* ChunkProviderGenerate.populate: none where a village stands */
+	if (structure_village_hits(owner->chunk_x * CHUNK_SIZE + base_x, owner->chunk_z * CHUNK_SIZE + base_z, CHUNK_SIZE)) return;
 	while (y > 0 && tree_live(owner, base_x, y, base_z) == BLOCK_AIR) --y;
 	if (y + VANILLA_Y_OFFSET <= 4) return;
 	y -= 4;
@@ -2112,6 +2915,7 @@ static void place_lake(WorldChunk *owner, WorldChunk *source, JavaRandom *rand, 
 		}
 	}
 	tree_flush(owner);
+	if (liquid == BLOCK_WATER_SOURCE) lake_beds(owner, base_x, y, base_z);
 }
 
 /* Water lake sub-step for one source chunk: 1 in 4 sources, origin in the source, height over the vanilla range. */
@@ -2123,6 +2927,9 @@ static void place_water_lake_source(WorldChunk *owner, int index)
 	if (!source) return;
 	jrand_set_seed(&rand, ((u64)hash3(source->chunk_x, 0, source->chunk_z, 760) << 32) | hash3(source->chunk_z, 0, source->chunk_x, 770));
 	if (jrand_next_int(&rand, 4) != 0) return;
+	/* nor any water in a desert, by the biome at the chunk's far corner */
+	x = source->biome[CHUNK_SIZE - 1][CHUNK_SIZE - 1];
+	if (x == BIOME_DESERT || x == BIOME_DESERT_HILLS) return;
 	x = jrand_next_int(&rand, CHUNK_SIZE);
 	y = jrand_next_int(&rand, CHUNK_HEIGHT) - VANILLA_Y_OFFSET;
 	z = jrand_next_int(&rand, CHUNK_SIZE);
@@ -2145,116 +2952,453 @@ static void place_lava_lake_source(WorldChunk *owner, int index)
 	place_lake(owner, source, &rand, BLOCK_LAVA_SOURCE, x, vanilla_y - VANILLA_Y_OFFSET, z);
 }
 
-/* The two block high plants of a column, from the biome decorators of 1.7.10: sunflowers and tall grass on open ground, and in forests a patch or two of one kind of tall flower in a chunk. */
-static int tall_plant_at(int biome, int chunk_x, int chunk_z, int local_x, int local_z, int world_x, int world_z)
+/* BiomeGenBase.func_150572_a and those over it: the flower that belongs at a spot. roll is any number, evenly spread over 36. */
+static f64 flower_noise(f64 x, f64 z)
 {
-	u32 roll = hash3(world_x, 0, world_z, 783) & 255u;
-	int patches, i;
-	switch (biome) {
-	case BIOME_SUNFLOWER_PLAINS: return roll < 40 ? BLOCK_SUNFLOWER : roll < 60 ? BLOCK_DOUBLE_TALLGRASS : BLOCK_AIR;
-	case BIOME_PLAINS: return roll < 6 ? BLOCK_DOUBLE_TALLGRASS : BLOCK_AIR;
-	case BIOME_SAVANNA: case BIOME_SAVANNA_PLATEAU: return roll < 45 ? BLOCK_DOUBLE_TALLGRASS : BLOCK_AIR;
-	case BIOME_MEGA_TAIGA: case BIOME_MEGA_TAIGA_HILLS: return roll < 45 ? BLOCK_LARGE_FERN : BLOCK_AIR;
-	case BIOME_FOREST: case BIOME_FOREST_HILLS: case BIOME_FLOWER_FOREST: break;
-	default: return BLOCK_AIR;
+	static PerlinNoise spread; /* the noise plains and flower forests part their flowers by, from the seed 2345 */
+	if (!spread.count) {
+		JavaRandom rand;
+		jrand_set_seed(&rand, 2345);
+		perlin_init(&spread, &rand, 1);
 	}
-	/* BiomeGenForest: nextInt(5) - 3 patches, two more in the flower forest */
-	patches = (int)(hash3(chunk_x, 1, chunk_z, 784) % 5u) - 3 + (biome == BIOME_FLOWER_FOREST ? 2 : 0);
-	for (i = 0; i < patches; ++i) {
-		u32 r = hash3(chunk_x, 2 + i, chunk_z, 785);
-		int dx = local_x - (int)(r & 15u), dz = local_z - (int)((r >> 4) & 15u);
-		if (dx * dx + dz * dz <= 36 && roll < 56) return ((r >> 8) % 3u) == 0 ? BLOCK_LILAC : ((r >> 8) % 3u) == 1 ? BLOCK_ROSE_BUSH : BLOCK_PEONY;
-	}
-	return BLOCK_AIR;
+	return perlin_point(&spread, x, z);
 }
 
-/* Surface decorations, at most one per column. Cacti on sand, plants and gourds on land. Cane is placed by place_reed_step. One local x column per decorate step. */
-static void place_plant_row(WorldChunk *chunk, const u8 biomes[CHUNK_SIZE][CHUNK_SIZE], const int tops[CHUNK_SIZE][CHUNK_SIZE], const int heights[RING_SIDE][RING_SIDE], int local_x)
+/* The parts of a plain with tulips, many flowers and little grass. */
+static int plains_thick(int x, int z) { return flower_noise(x / 200.0, z / 200.0) < -0.8; }
+
+int biome_freezes(int biome, int x, int y, int z)
 {
-	int local_z;
-	for (local_z = 0; local_z < CHUNK_SIZE; ++local_z) {
-		const BiomeDef *rule = biome_def(biomes[local_x][local_z]);
-		int top = tops[local_x][local_z];
-		int y = top + 1;
-		int world_x = chunk->chunk_x * CHUNK_SIZE + local_x, world_z = chunk->chunk_z * CHUNK_SIZE + local_z;
-		u32 r = hash3(world_x, 0, world_z, 300);
-		u32 roll = r & 255;
-		int ground, block = BLOCK_AIR, height = 1;
-		int rx = local_x + HEIGHT_RING, rz = local_z + HEIGHT_RING;
-		if (top < SEA_LEVEL - 1) {
-			/* Lily pad floats on the water surface, in the air cell above sea level (1.7.10 waterlily). */
-			if (roll < rule->lily_pad && chunk_block(chunk, local_x, SEA_LEVEL, local_z) == BLOCK_AIR) chunk_set_block(chunk, local_x, SEA_LEVEL, local_z, (u8)BLOCK_LILY_PAD);
-			continue;
-		}
-		if (y >= CHUNK_HEIGHT - 4) continue;
-		if (chunk_block(chunk, local_x, y, local_z) != BLOCK_AIR) continue;
-		ground = chunk_block(chunk, local_x, top, local_z);
-		if (ground == BLOCK_GRASS && chunk_block(chunk, local_x, y + 1, local_z) == BLOCK_AIR) {
-			int tall = tall_plant_at(biomes[local_x][local_z], chunk->chunk_x, chunk->chunk_z, local_x, local_z, world_x, world_z);
-			if (tall != BLOCK_AIR) {
-				chunk_set_block(chunk, local_x, y, local_z, (BlockId)tall);
-				chunk_set_block(chunk, local_x, y + 1, local_z, (BlockId)(tall + 1));
-				continue;
-			}
-		}
-		if (ground == BLOCK_SNOWY_GRASS && roll >= rule->tall_grass + rule->fern) {
-			/* snowy grass gets a partial snow layer on top, as in 1.7.10 (not a full snow block) */
-			chunk_set_block(chunk, local_x, y, local_z, (u8)BLOCK_SNOW_LAYER);
-			continue;
-		}
-		if (top >= SEA_LEVEL - 1) {
-			if (ground == BLOCK_SAND || ground == BLOCK_RED_SAND) {
-				if (hash3(world_x, 5, world_z, 302) % CACTUS_CHANCE_DENOM < rule->cactus) {
-					if (cactus_side_free(heights, rx, rz, y)) {
-						block = BLOCK_CACTUS;
-						height = 1 + (int)((r >> 20) % 3);
-					}
-				} else if (roll < rule->dead_bush) {
-					block = BLOCK_DEAD_BUSH;
-				}
-			} else if (ground == BLOCK_GRASS || ground == BLOCK_PODZOL || ground == BLOCK_SNOWY_GRASS) {
-				int tall = rule->tall_grass, fern = tall + rule->fern, flower = fern + rule->flower, mush = flower + rule->mushroom;
-				if (rule->pumpkin && pumpkin_patch_at(world_x, world_z, rule->pumpkin)) block = BLOCK_PUMPKIN;
-				else if (roll < tall) block = BLOCK_TALL_GRASS;
-				else if (roll < fern) block = BLOCK_FERN;
-				else if (roll < flower) block = ((r >> 28) & 1) ? BLOCK_ROSE : BLOCK_DANDELION;
-				else if (roll < mush) block = ((r >> 29) & 1) ? BLOCK_RED_MUSHROOM : BLOCK_BROWN_MUSHROOM;
-				else if (((r >> 20) & 255) < rule->melon) block = BLOCK_MELON;
-			}
-		}
-		if (block != BLOCK_AIR && !plant_ground_ok(block, ground)) block = BLOCK_AIR;
-		if (block != BLOCK_AIR) place_column(chunk, local_x, y, local_z, block, height);
+	static PerlinNoise ripple; /* seed 1234 */
+	const f32 base = biome_def(biome)->temperature;
+	const int over = y + VANILLA_Y_OFFSET - 64;
+	if (over <= 0 || base < 0.1f) return base < 0.15f;
+	if (base - (over + 4) * 0.05f / 30.0f >= 0.15f) return 0;
+	if (!ripple.count) {
+		JavaRandom rand;
+		jrand_set_seed(&rand, 1234);
+		perlin_init(&ripple, &rand, 1);
 	}
+	return base - ((f32)perlin_point(&ripple, x / 8.0, z / 8.0) * 4.0f + over) * 0.05f / 30.0f < 0.15f;
+}
+
+int biome_flower(int biome, int x, int z, u32 roll)
+{
+	roll %= 36u;
+	if (biome == BIOME_SWAMPLAND) return BLOCK_BLUE_ORCHID;
+	if (biome == BIOME_PLAINS || biome == BIOME_SUNFLOWER_PLAINS || biome == BIOME_FLOWER_FOREST) {
+		static const u8 kinds[9] = { BLOCK_ROSE, BLOCK_BLUE_ORCHID, BLOCK_ALLIUM, BLOCK_HOUSTONIA, BLOCK_RED_TULIP, BLOCK_ORANGE_TULIP, BLOCK_WHITE_TULIP, BLOCK_PINK_TULIP, BLOCK_OXEYE_DAISY };
+		if (biome == BIOME_FLOWER_FOREST) {
+			f64 at = (1.0 + flower_noise(x / 48.0, z / 48.0)) / 2.0;
+			int k = (int)((at < 0.0 ? 0.0 : at > 0.9999 ? 0.9999 : at) * 9.0);
+			return kinds[k == 1 ? 0 : k];
+		}
+		if (plains_thick(x, z)) return kinds[4 + roll % 4u];
+		if (roll % 3u == 0) return BLOCK_DANDELION;
+		roll = roll / 3u % 3u;
+		return roll == 0 ? BLOCK_ROSE : roll == 1 ? BLOCK_HOUSTONIA : BLOCK_OXEYE_DAISY;
+	}
+	return roll % 3u ? BLOCK_DANDELION : BLOCK_ROSE;
 }
 
 /*
- * Decorate steps: eight lake sub-steps (water then lava, one per source chunk in the 2x2) first, then one per ore spec, three water bed steps (sand, clay, gravel), nine ice sub-steps and nine tree sub-steps (one per source chunk in the 3x3, trees then big mushrooms), one reed step, one mushroom step, one plant row per local x, the structure steps, then block edits.
+ * What grows on the ground, from BiomeDecorator and the biomes' own additions to it. Everything comes in patches: a middle somewhere in the chunk, 8 blocks on
+ * from its corner, and a number of tries round it, each of which takes when the cell is free and the ground right. A patch reaches into the next chunk each way, so
+ * every chunk works out those of the four that can touch it. The draws of a patch come from its own number, so all four agree on it.
+ */
+#define PATCH_SOURCES FAR_PLANT_SOURCES
+#define PATCH_KINDS 4 /* flowers and tall plants; two halves of the grass; the rest */
+
+typedef struct { int x, y, z, top; u32 r; } Patch;
+
+/* Where patches go: a chunk, or a tile of distant land, of which only the ground is known. */
+typedef struct {
+	WorldChunk *chunk;
+	FarPlants *far; /* or this */
+	int chunk_x, chunk_z;
+	int source_x, source_z, biome; /* the chunk whose patches they are, and its middle's biome */
+	int low, high; /* no plant that wants daylight finds ground under it below the one and above the other */
+} Garden;
+
+static inline u32 patch_next(u32 *r)
+{
+	u32 v = *r;
+	v ^= v << 13;
+	v ^= v >> 17;
+	v ^= v << 5;
+	return *r = v;
+}
+static inline int patch_roll(u32 *r, int n) { return (int)(((u64)patch_next(r) * (u32)n) >> 32); }
+
+/* A patch's middle: a column and a height, evenly drawn from zero to spare above the height map, or to twice the height map when spare is negative. */
+static int patch_middle(const Garden *g, u32 salt, int spare, Patch *p)
+{
+	int map;
+	p->r = hash3(g->source_x, (int)salt, g->source_z, 700) | 1u;
+	patch_next(&p->r);
+	p->x = (g->source_x - g->chunk_x) * CHUNK_SIZE + 8 + patch_roll(&p->r, CHUNK_SIZE);
+	p->z = (g->source_z - g->chunk_z) * CHUNK_SIZE + 8 + patch_roll(&p->r, CHUNK_SIZE);
+	p->top = g->far ? g->far->top(g->chunk_x, g->chunk_z, p->x, p->z) : tree_column_top(g->chunk, p->x, p->z);
+	if (p->top < 0) return 0;
+	map = (p->top + 1 > SEA_LEVEL ? p->top + 1 : SEA_LEVEL) + VANILLA_Y_OFFSET;
+	p->y = patch_roll(&p->r, spare < 0 ? map * 2 : map + spare) - VANILLA_Y_OFFSET;
+	return 1;
+}
+
+/* Lets a patch fall through the air on to the ground or the water. */
+static void patch_fall(Patch *p)
+{
+	int ground = p->top > SEA_LEVEL - 1 ? p->top : SEA_LEVEL - 1;
+	if (p->y > ground) p->y = ground;
+}
+
+/* The next try of a patch, as a cell of this chunk. 0 when it lands outside. */
+static inline int patch_try(const Patch *p, u32 *r, int *x, int *y, int *z)
+{
+	u32 v = patch_next(r) >> 7;
+	*x = p->x + (int)(v & 7u) - (int)(v >> 3 & 7u);
+	*z = p->z + (int)(v >> 6 & 7u) - (int)(v >> 9 & 7u);
+	*y = p->y + (int)(v >> 12 & 3u) - (int)(v >> 14 & 3u);
+	return (unsigned)*x < CHUNK_SIZE && (unsigned)*z < CHUNK_SIZE && *y > 0 && *y < CHUNK_HEIGHT - 4;
+}
+
+/* Whether any try of a patch can land where there is ground in daylight: half of the patches of grass and most of the others lie too deep or too high. */
+static int patch_reaches(const Garden *g, const Patch *p)
+{
+	return p->y + 3 >= g->low && p->y - 3 <= g->high && p->x > -8 && p->x < CHUNK_SIZE + 7 && p->z > -8 && p->z < CHUNK_SIZE + 7;
+}
+
+/* One plant of distant land. */
+static void far_plant(FarPlants *far, int x, int y, int z, int block, int high)
+{
+	if (y != far->base[x][z] || far->plant[x][z] != BLOCK_AIR || !plant_ground_holds(block, far->ground[x][z])) return;
+	far->plant[x][z] = (BlockId)block;
+	far->tall[x][z] = (u8)high;
+}
+
+/* Tries for one plant. Grass and flowers want daylight, which below the ground there is none of. */
+static void patch_scatter(const Garden *g, Patch *p, int block, int tries)
+{
+	WorldChunk *chunk = g->chunk;
+	int x, y, z;
+	if (!patch_reaches(g, p)) return;
+	while (tries--) {
+		if (!patch_try(p, &p->r, &x, &y, &z)) continue;
+		if (g->far) {
+			far_plant(g->far, x, y, z, block, 1);
+			continue;
+		}
+		if (y < chunk->tops[x][z] || chunk_block(chunk, x, y, z) != BLOCK_AIR) continue;
+		if (plant_ground_holds(block, chunk_block(chunk, x, y - 1, z))) chunk_set_block(chunk, x, y, z, (BlockId)block);
+	}
+}
+
+/* WorldGenDoublePlant. */
+static void patch_double(const Garden *g, u32 salt, int block)
+{
+	WorldChunk *chunk = g->chunk;
+	Patch p;
+	int tries, x, y, z;
+	if (!patch_middle(g, salt, 32, &p) || !patch_reaches(g, &p)) return;
+	for (tries = 0; tries < 64; ++tries) {
+		if (!patch_try(&p, &p.r, &x, &y, &z)) continue;
+		if (g->far) {
+			far_plant(g->far, x, y, z, block, 2);
+			continue;
+		}
+		if (y < chunk->tops[x][z] || chunk_block(chunk, x, y, z) != BLOCK_AIR || chunk_block(chunk, x, y + 1, z) != BLOCK_AIR) continue;
+		if (!plant_ground_holds(block, chunk_block(chunk, x, y - 1, z))) continue;
+		chunk_set_block(chunk, x, y, z, (BlockId)block);
+		chunk_set_block(chunk, x, y + 1, z, (BlockId)(block + 1));
+	}
+}
+
+static int garden_thick(const Garden *g) { return plains_thick(g->source_x * CHUNK_SIZE + 8, g->source_z * CHUNK_SIZE + 8); }
+
+static void place_doubles(const Garden *g)
+{
+	static const u16 forest[3] = { BLOCK_LILAC, BLOCK_ROSE_BUSH, BLOCK_PEONY };
+	int i, n;
+	switch (g->biome) {
+	case BIOME_SUNFLOWER_PLAINS: case BIOME_PLAINS:
+		if (!garden_thick(g)) for (i = 0; i < 7; ++i) patch_double(g, 100 + i, BLOCK_DOUBLE_TALLGRASS);
+		if (g->biome == BIOME_SUNFLOWER_PLAINS) for (i = 0; i < 10; ++i) patch_double(g, 110 + i, BLOCK_SUNFLOWER);
+		break;
+	case BIOME_SAVANNA: case BIOME_SAVANNA_PLATEAU:
+		for (i = 0; i < 7; ++i) patch_double(g, 100 + i, BLOCK_DOUBLE_TALLGRASS);
+		break;
+	case BIOME_TAIGA: case BIOME_TAIGA_HILLS: case BIOME_COLD_TAIGA: case BIOME_COLD_TAIGA_HILLS: case BIOME_MEGA_TAIGA: case BIOME_MEGA_TAIGA_HILLS:
+		for (i = 0; i < 7; ++i) patch_double(g, 100 + i, BLOCK_LARGE_FERN);
+		break;
+	case BIOME_FOREST: case BIOME_FOREST_HILLS: case BIOME_FLOWER_FOREST: case BIOME_BIRCH_FOREST: case BIOME_BIRCH_FOREST_HILLS: case BIOME_ROOFED_FOREST:
+		n = (int)(hash3(g->source_x, 1, g->source_z, 784) % 5u) - 3 + (g->biome == BIOME_FLOWER_FOREST ? 2 : 0);
+		for (i = 0; i < n; ++i) patch_double(g, 100 + i, forest[hash3(g->source_x, 2 + i, g->source_z, 785) % 3u]);
+		break;
+	default: break;
+	}
+}
+
+static void place_flowers(const Garden *g)
+{
+	int n = biome_def(g->biome)->flower, i;
+	const int wx = g->chunk_x * CHUNK_SIZE, wz = g->chunk_z * CHUNK_SIZE;
+	Patch p;
+	if (g->biome == BIOME_PLAINS || g->biome == BIOME_SUNFLOWER_PLAINS) n = garden_thick(g) ? 15 : 4;
+	for (i = 0; i < n; ++i)
+		if (patch_middle(g, 200 + i, 32, &p) && patch_reaches(g, &p)) patch_scatter(g, &p, biome_flower(g->biome, wx + p.x, wz + p.z, patch_next(&p.r) >> 8), 64);
+}
+
+static void place_grass(const Garden *g, int half)
+{
+	const BiomeDef *rule = biome_def(g->biome);
+	int n = rule->tall_grass, i;
+	Patch p;
+	if (g->biome == BIOME_PLAINS || g->biome == BIOME_SUNFLOWER_PLAINS) n = garden_thick(g) ? 5 : 10;
+	for (i = half; i < n; i += 2) {
+		if (!patch_middle(g, 300 + i, -1, &p)) continue;
+		patch_fall(&p);
+		patch_scatter(g, &p, patch_roll(&p.r, 20) < rule->fern ? BLOCK_FERN : BLOCK_TALL_GRASS, 128);
+	}
+}
+
+static void place_dead_bushes(const Garden *g)
+{
+	int i;
+	Patch p;
+	for (i = 0; i < biome_def(g->biome)->dead_bush; ++i)
+		if (patch_middle(g, 400 + i, -1, &p)) {
+			patch_fall(&p);
+			patch_scatter(g, &p, BLOCK_DEAD_BUSH, 4);
+		}
+}
+
+/* Mushrooms grow where the light is under 13: beneath the trees and in caves. */
+static void place_mushrooms(const Garden *g, u32 salt, int block, int fall)
+{
+	WorldChunk *chunk = g->chunk;
+	Patch p;
+	int x, y, z, tries, above;
+	if (!patch_middle(g, salt, -1, &p)) return;
+	if (fall) p.y = p.top + 1;
+	for (tries = 0; tries < 64; ++tries) {
+		if (!patch_try(&p, &p.r, &x, &y, &z) || chunk_block(chunk, x, y, z) != BLOCK_AIR || !plant_ground_holds(block, chunk_block(chunk, x, y - 1, z))) continue;
+		if (y > chunk->tops[x][z] && chunk_block(chunk, x, y - 1, z) != BLOCK_MYCELIUM && chunk_block(chunk, x, y - 1, z) != BLOCK_PODZOL) {
+			for (above = y + 1; above < y + 24 && above < CHUNK_HEIGHT && chunk_block(chunk, x, above, z) == BLOCK_AIR; ++above) {}
+			if (above == y + 24 || above == CHUNK_HEIGHT) continue; /* open sky */
+		}
+		chunk_set_block(chunk, x, y, z, (BlockId)block);
+	}
+}
+
+static int reed_water(const WorldChunk *chunk, int x, int y, int z) { int block = tree_live(chunk, x, y, z); return is_fluid(block) && fluid_kind(block) == FLUID_WATER; }
+
+static void place_reeds(const Garden *g, int i)
+{
+	WorldChunk *chunk = g->chunk;
+	Patch p;
+	int tries;
+	if (!patch_middle(g, 500 + i, -1, &p) || p.y < SEA_LEVEL - 1 - 8 || p.y >= CHUNK_HEIGHT - 4) return;
+	for (tries = 0; tries < 20; ++tries) {
+		u32 v = patch_next(&p.r) >> 7;
+		int x = p.x + (int)(v & 3u) - (int)(v >> 2 & 3u), z = p.z + (int)(v >> 4 & 3u) - (int)(v >> 6 & 3u), high = 2 + patch_roll(&p.r, patch_roll(&p.r, 3) + 1), ground;
+		if ((unsigned)x >= CHUNK_SIZE || (unsigned)z >= CHUNK_SIZE || chunk_block(chunk, x, p.y, z) != BLOCK_AIR) continue;
+		ground = chunk_block(chunk, x, p.y - 1, z);
+		if (ground != BLOCK_GRASS && ground != BLOCK_DIRT && ground != BLOCK_SAND) continue;
+		if (reed_water(chunk, x - 1, p.y - 1, z) || reed_water(chunk, x + 1, p.y - 1, z) || reed_water(chunk, x, p.y - 1, z - 1) || reed_water(chunk, x, p.y - 1, z + 1)) place_column(chunk, x, p.y, z, BLOCK_SUGAR_CANE, high);
+	}
+}
+
+static int cactus_blocked(const WorldChunk *chunk, int x, int y, int z) { return is_solid(tree_live(chunk, x, y, z)); }
+
+static void place_cacti(const Garden *g, int i)
+{
+	WorldChunk *chunk = g->chunk;
+	Patch p;
+	int tries, x, y, z, k;
+	if (!patch_middle(g, 600 + i, -1, &p)) return;
+	for (tries = 0; tries < 10; ++tries) {
+		int in = patch_try(&p, &p.r, &x, &y, &z), high = 1 + patch_roll(&p.r, patch_roll(&p.r, 3) + 1);
+		if (!in) continue;
+		if (g->far) {
+			FarPlants *far = g->far;
+			if (y != far->base[x][z] || far->plant[x][z] != BLOCK_AIR || (far->ground[x][z] != BLOCK_SAND && far->ground[x][z] != BLOCK_RED_SAND)) continue;
+			for (k = 0; k < high; ++k)
+				if (far->top(g->chunk_x, g->chunk_z, x - 1, z) >= y + k || far->top(g->chunk_x, g->chunk_z, x + 1, z) >= y + k || far->top(g->chunk_x, g->chunk_z, x, z - 1) >= y + k || far->top(g->chunk_x, g->chunk_z, x, z + 1) >= y + k) break;
+			if (!k) continue;
+			far->plant[x][z] = BLOCK_CACTUS;
+			far->tall[x][z] = (u8)k;
+			continue;
+		}
+		if (chunk_block(chunk, x, y, z) != BLOCK_AIR) continue;
+		for (k = 0; k < high; ++k) {
+			int ground = chunk_block(chunk, x, y + k - 1, z);
+			if (ground != BLOCK_SAND && ground != BLOCK_RED_SAND && ground != BLOCK_CACTUS) break;
+			if (chunk_block(chunk, x, y + k, z) != BLOCK_AIR || cactus_blocked(chunk, x - 1, y + k, z) || cactus_blocked(chunk, x + 1, y + k, z) || cactus_blocked(chunk, x, y + k, z - 1) || cactus_blocked(chunk, x, y + k, z + 1)) break;
+			chunk_set_block(chunk, x, y + k, z, BLOCK_CACTUS);
+		}
+	}
+}
+
+/* Pumpkins and melons lie on grass alone. */
+static void place_gourds(const Garden *g, u32 salt, int block)
+{
+	WorldChunk *chunk = g->chunk;
+	Patch p;
+	int tries, x, y, z;
+	if (!patch_middle(g, salt, -1, &p)) return;
+	for (tries = 0; tries < 64; ++tries)
+		if (patch_try(&p, &p.r, &x, &y, &z) && chunk_block(chunk, x, y, z) == BLOCK_AIR && chunk_block(chunk, x, y - 1, z) == BLOCK_GRASS) chunk_set_block(chunk, x, y, z, (BlockId)block);
+}
+
+static void place_rest(const Garden *g)
+{
+	WorldChunk *chunk = g->chunk;
+	const BiomeDef *rule = biome_def(g->biome);
+	Patch p;
+	int i, tries, x, y, z;
+	place_dead_bushes(g);
+	for (i = 0; i < rule->lily_pad; ++i) {
+		if (!patch_middle(g, 430 + i, -1, &p)) continue;
+		patch_fall(&p);
+		if (p.y == SEA_LEVEL - 1) ++p.y; /* it stops in the air over the water */
+		for (tries = 0; tries < 10; ++tries)
+			if (patch_try(&p, &p.r, &x, &y, &z) && chunk_block(chunk, x, y, z) == BLOCK_AIR && chunk_block(chunk, x, y - 1, z) == BLOCK_WATER_SOURCE) chunk_set_block(chunk, x, y, z, BLOCK_LILY_PAD);
+	}
+	for (i = 0; i <= rule->mushroom_patches; ++i) { /* one more for every chunk, which may lie at any height */
+		u32 r = hash3(g->source_x, i, g->source_z, 720);
+		if ((r & 3u) == 0) place_mushrooms(g, 450 + i, BLOCK_BROWN_MUSHROOM, i < rule->mushroom_patches);
+		if ((r >> 8 & 7u) == 0) place_mushrooms(g, 470 + i, BLOCK_RED_MUSHROOM, 0);
+	}
+	for (i = 0; i < rule->reeds + 10; ++i) place_reeds(g, i);
+	if (hash3(g->source_x, 0, g->source_z, 730) % 32u == 0) place_gourds(g, 490, BLOCK_PUMPKIN);
+	for (i = 0; i < rule->cactus; ++i) place_cacti(g, i);
+	if (rule->melon) place_gourds(g, 491, BLOCK_MELON);
+}
+
+static void place_patches(WorldChunk *chunk, int step)
+{
+	const WorldChunk *source = find_loaded_chunk(chunk->chunk_x - (step & 1), chunk->chunk_z - (step >> 1 & 1));
+	Garden g = { chunk, NULL, chunk->chunk_x, chunk->chunk_z, 0, 0, 0, CHUNK_HEIGHT, 0 };
+	int x, z;
+	if (!source || !source->terrain_ready) return;
+	g.source_x = source->chunk_x;
+	g.source_z = source->chunk_z;
+	g.biome = source->biome[8][8];
+	for (x = 0; x < CHUNK_SIZE; ++x)
+		for (z = 0; z < CHUNK_SIZE; ++z) {
+			if (chunk->tops[x][z] < g.low) g.low = chunk->tops[x][z];
+			if (chunk->tops[x][z] >= g.high) g.high = chunk->tops[x][z] + 1;
+		}
+	switch (step / PATCH_SOURCES) {
+	case 0:
+		place_doubles(&g);
+		place_flowers(&g);
+		break;
+	case 1: place_grass(&g, 0); break;
+	case 2: place_grass(&g, 1); break;
+	default: place_rest(&g); break;
+	}
+}
+
+void far_plants(FarPlants *far)
+{
+	Garden g = { NULL, far, far->chunk_x, far->chunk_z, 0, 0, 0, CHUNK_HEIGHT, 0 };
+	int step, i, x, z;
+	for (x = 0; x < CHUNK_SIZE; ++x)
+		for (z = 0; z < CHUNK_SIZE; ++z) {
+			if (!far->base[x][z]) continue;
+			if (far->base[x][z] < g.low) g.low = far->base[x][z];
+			if (far->base[x][z] > g.high) g.high = far->base[x][z];
+		}
+	/* in the order the steps of a chunk go */
+	for (step = 0; step < PATCH_SOURCES * PATCH_KINDS; ++step) {
+		g.source_x = far->chunk_x - (step & 1);
+		g.source_z = far->chunk_z - (step >> 1 & 1);
+		g.biome = far->biome[step & (PATCH_SOURCES - 1)];
+		switch (step / PATCH_SOURCES) {
+		case 0:
+			place_doubles(&g);
+			place_flowers(&g);
+			break;
+		case 1: place_grass(&g, 0); break;
+		case 2: place_grass(&g, 1); break;
+		default:
+			place_dead_bushes(&g);
+			for (i = 0; i < biome_def(g.biome)->cactus; ++i) place_cacti(&g, i);
+			break;
+		}
+	}
+}
+
+/* The snow that lies on the land and the ice on its lakes where it is cold enough, which high ground is in some milder biomes too. */
+static void place_snow(WorldChunk *chunk)
+{
+	int x, z, y;
+	for (x = 0; x < CHUNK_SIZE; ++x)
+		for (z = 0; z < CHUNK_SIZE; ++z) {
+			int below, top = chunk->tops[x][z];
+			if (biome_def(chunk->biome[x][z])->temperature >= 0.3f) continue; /* too mild at any height the land has */
+			for (y = top + 40 < CHUNK_HEIGHT - 2 ? top + 40 : CHUNK_HEIGHT - 2; y > top - 8 && y > 0 && chunk_block(chunk, x, y, z) == BLOCK_AIR; --y) {}
+			below = chunk_block(chunk, x, y, z);
+			if (y < SEA_LEVEL - 1 || !biome_freezes(chunk->biome[x][z], chunk->chunk_x * CHUNK_SIZE + x, y + 1, chunk->chunk_z * CHUNK_SIZE + z)) continue;
+			if (below == BLOCK_WATER_SOURCE) chunk_set_block(chunk, x, y, z, BLOCK_ICE);
+			if (!(is_opaque(below) || is_leaves(below)) || below == BLOCK_ICE || below == BLOCK_PACKED_ICE) continue;
+			chunk_set_block(chunk, x, y + 1, z, BLOCK_SNOW_LAYER);
+			if (below == BLOCK_GRASS) chunk_set_block(chunk, x, y, z, BLOCK_SNOWY_GRASS);
+		}
+}
+
+
+/*
+ * Decorate steps: mineshafts and strongholds, which 1.7.10 builds before its lakes, eight lake sub-steps (water then lava, one per source chunk in the 2x2) first, then one per ore spec, three water bed steps (sand, clay, gravel), nine ice sub-steps and nine tree sub-steps (one per source chunk in the 3x3, trees then big mushrooms), one reed step, one mushroom step, one plant row per local x, the other structure steps, then block edits.
  * Ore and plant steps write only inside their own chunk. Tree steps write only the owner's cells, from trees and big mushrooms rooted in any source chunk.
  */
+#define DECORATE_LAKE_STEP STRUCTURE_UNDER_STEPS
 #define DECORATE_LAKE_STEPS (2 * LAKE_SOURCE_COUNT)
-#define DECORATE_ORE_STEP DECORATE_LAKE_STEPS
+#define DECORATE_ORE_STEP (DECORATE_LAKE_STEP + DECORATE_LAKE_STEPS)
 #define DECORATE_ORE_STEPS (ORE_SPEC_COUNT + ORE_SOURCES)
 #define DECORATE_BED_STEP (DECORATE_ORE_STEP + DECORATE_ORE_STEPS)
-#define DECORATE_BED_STEPS 3
+#define DECORATE_BED_STEPS BED_KINDS
 #define DECORATE_ICE_STEP (DECORATE_BED_STEP + DECORATE_BED_STEPS)
 #define DECORATE_ICE_STEPS 9
 #define DECORATE_TREE_STEP (DECORATE_ICE_STEP + DECORATE_ICE_STEPS)
 #define DECORATE_TREE_STEPS 9
-#define DECORATE_REED_STEP (DECORATE_TREE_STEP + DECORATE_TREE_STEPS)
-#define DECORATE_MUSHROOM_STEP (DECORATE_REED_STEP + 1)
-#define DECORATE_PLANT_STEP (DECORATE_MUSHROOM_STEP + 1)
-#define DECORATE_STRUCTURE_STEP (DECORATE_PLANT_STEP + CHUNK_SIZE)
-#define DECORATE_EDIT_STEP (DECORATE_STRUCTURE_STEP + STRUCTURE_STEPS)
+#define DECORATE_PLANT_STEP (DECORATE_TREE_STEP + DECORATE_TREE_STEPS)
+#define DECORATE_SNOW_STEP (DECORATE_PLANT_STEP + PATCH_SOURCES * PATCH_KINDS)
+#define DECORATE_STRUCTURE_STEP (DECORATE_SNOW_STEP + 1)
+#define DECORATE_EDIT_STEP (DECORATE_STRUCTURE_STEP + STRUCTURE_STEPS - STRUCTURE_UNDER_STEPS)
 #define DECORATE_STEP_COUNT (DECORATE_EDIT_STEP + 1)
 
-/* Runs one decorate step. Returns 1 while steps remain. */
+/* Name of the step decorate or its replay runs next, for the debug overlay. */
+const char *decorate_step_name(const WorldChunk *chunk)
+{
+	static const char *const structures[STRUCTURE_STEPS] = { "DECO MINESHAFT", "DECO STRONGHOLD", "DECO VILLAGE", "DECO TEMPLE", "DECO DUNGEON", "DECO WELL" };
+	int step = chunk->decorate_cursor;
+	if (chunk->data_ready) return chunk->retree_cursor < 9 ? "REPLAY TREES" : chunk->retree_cursor == 9 ? "REPLAY BUILDINGS" : "REPLAY EDITS";
+	if (step < DECORATE_LAKE_STEP) return structures[step];
+	if (step < DECORATE_ORE_STEP) return "DECO LAKE";
+	if (step < DECORATE_BED_STEP) return "DECO ORE";
+	if (step < DECORATE_ICE_STEP) return "DECO WATER BED";
+	if (step < DECORATE_TREE_STEP) return "DECO ICE";
+	if (step < DECORATE_PLANT_STEP) return "DECO TREES";
+	if (step < DECORATE_STRUCTURE_STEP) return "DECO PLANTS";
+	if (step < DECORATE_EDIT_STEP) return structures[STRUCTURE_UNDER_STEPS + step - DECORATE_STRUCTURE_STEP];
+	return "DECO EDITS";
+}
+
+/* Runs one decorate step, or a part of a structure step. Returns 1 while steps remain. */
 int decorate_chunk_step(WorldChunk *chunk)
 {
 	int step = chunk->decorate_cursor;
 
-	if (step < DECORATE_ORE_STEP) {
-		if (step < LAKE_SOURCE_COUNT) place_water_lake_source(chunk, step);
-		else place_lava_lake_source(chunk, step - LAKE_SOURCE_COUNT);
+	if (step < DECORATE_LAKE_STEP) {
+		/* before the lakes: a piece that touches water or lava is left out, which would cut the rooms beyond it off */
+		if (structure_step(chunk, step)) return 1;
+	} else if (step < DECORATE_ORE_STEP) {
+		int lake = step - DECORATE_LAKE_STEP;
+		if (structure_footprint_step(chunk)) return 1;
+		if (lake < LAKE_SOURCE_COUNT) place_water_lake_source(chunk, lake);
+		else place_lava_lake_source(chunk, lake - LAKE_SOURCE_COUNT);
 	} else if (step < DECORATE_BED_STEP) {
 		if (step - DECORATE_ORE_STEP < ORE_SPEC_COUNT) place_ore_spec(chunk, step - DECORATE_ORE_STEP);
 		else place_hills(chunk, step - DECORATE_ORE_STEP - ORE_SPEC_COUNT);
@@ -2262,17 +3406,18 @@ int decorate_chunk_step(WorldChunk *chunk)
 		place_water_bed_step(chunk, step - DECORATE_BED_STEP);
 	} else if (step < DECORATE_TREE_STEP) {
 		place_ice_source(chunk, step - DECORATE_ICE_STEP);
-	} else if (step < DECORATE_REED_STEP) {
+	} else if (step < DECORATE_PLANT_STEP) {
+		if (structure_footprint_step(chunk)) return 1;
 		place_tree_source(chunk, step - DECORATE_TREE_STEP);
-	} else if (step == DECORATE_REED_STEP) {
-		place_reed_step(chunk);
-	} else if (step == DECORATE_MUSHROOM_STEP) {
-		place_mushroom_step(chunk);
-	} else if (step < DECORATE_STRUCTURE_STEP) {
-		place_plant_row(chunk, chunk->biome, chunk->tops, chunk->heights, step - DECORATE_PLANT_STEP);
+	} else if (step < DECORATE_SNOW_STEP) {
+		place_patches(chunk, step - DECORATE_PLANT_STEP);
+	} else if (step == DECORATE_SNOW_STEP) {
+		place_snow(chunk);
 	} else if (step < DECORATE_EDIT_STEP) {
-		structure_step(chunk, step - DECORATE_STRUCTURE_STEP);
+		if (structure_step(chunk, STRUCTURE_UNDER_STEPS + step - DECORATE_STRUCTURE_STEP)) return 1;
 	} else {
+		if (structure_footprint_step(chunk)) return 1;
+		structure_tidy_plants(chunk);
 		apply_block_edits(chunk);
 	}
 
@@ -2292,13 +3437,17 @@ int retree_chunk_step(WorldChunk *chunk)
 {
 	int step = chunk->retree_cursor;
 	if (step == 0) {
+		/* before anything in the chunk changes, so that its blocks are whole again soon after */
+		if (structure_surface_prepare(chunk)) return 1;
 		chunk_tree_neighbourhood_ready(chunk);
 		chunk->tree_level = chunk->tree_gate_level;
 		tree_changed_slices = 0;
 		tree_changed_border = 0;
 	}
-	if (step < 9) place_tree_source(chunk, step);
-	else if (step == 9) structure_surface_replay(chunk);
+	if (step < 9) {
+		if (structure_footprint_step(chunk)) return 1;
+		place_tree_source(chunk, step);
+	} else if (step == 9) structure_surface_replay(chunk);
 	else apply_block_edits(chunk);
 	chunk->retree_cursor = step + 1;
 	return step + 1 < RETREE_STEP_COUNT;

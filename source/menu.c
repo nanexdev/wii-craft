@@ -1,7 +1,10 @@
+#include "structures.h"
 #include "progress.h"
 #include "player_view.h"
 #include "spawn.h"
 #include "menu.h"
+#include "end_draw.h"
+#include "mobs.h"
 #include "keyboard.h"
 #include "app.h"
 #include "hand.h"
@@ -186,10 +189,10 @@ void show_loading_screen(const char *text, int with_progress)
 	if (menu_assets_loaded) draw_dirt_background();
 	gui_text_centered(text, cx, cy - 16.0f, MENU_WHITE);
 	if (with_progress) {
-		for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
-			if (!world_chunks[slot].valid) continue;
+		for (slot = 0; slot < chunk_slot_count; ++slot) {
+			if (!chunk_slots[slot]->valid) continue;
 			++valid;
-			ready += world_chunks[slot].mesh_ready;
+			ready += chunk_slots[slot]->mesh_ready;
 		}
 		draw_loading_bar(cx, cy, 120.0f, valid ? (f32)ready / (f32)valid : 0.0f);
 	}
@@ -200,7 +203,13 @@ void show_loading_screen(const char *text, int with_progress)
 /* Keeps the loading screen up until the chunks near the player have meshes, or the time limit passes. */
 void wait_for_world_chunks(const char *text)
 {
-	u64 started = gettime();
+	u64 started;
+	structures_prepare();
+	if (in_end()) {
+		end_draw_load();
+		mobs_dragon_load();
+	}
+	started = gettime();
 	while (world_load_urgent() && ticks_to_millisecs(diff_ticks(started, gettime())) < WORLD_LOAD_TIMEOUT_MS) {
 		process_world_jobs(WORLD_JOB_URGENT_MAX_US);
 		sound_update(1);
@@ -216,6 +225,7 @@ static void start_world(u32 seed, WorldSettings settings)
 	world_seed = seed;
 	world_settings = settings;
 	reset_survival_state();
+	structures_prepare();
 	strcpy(world_name, create_name[0] ? create_name : "New World");
 	yaw = 0.0f;
 	pitch = -0.32f;
@@ -502,6 +512,7 @@ static void menu_back(void)
 		close_options();
 		break;
 	case UI_SOUND_OPTIONS:
+	case UI_CAMERA_OPTIONS:
 		close_sound_options();
 		break;
 	case UI_DEATH_QUIT:
@@ -592,6 +603,24 @@ static void menu_activate(const MenuSlot *slot, int direction)
 	case ACT_OPTIONS_DONE:
 		close_options();
 		break;
+	case ACT_OPEN_CAMERA_OPTIONS:
+		set_screen(UI_CAMERA_OPTIONS);
+		break;
+	case ACT_LOOK_SPEED: {
+		int speed = look_speed[slot->value] + direction * LOOK_SPEED_STEP;
+		look_speed[slot->value] = (u8)(speed < LOOK_SPEED_MIN ? LOOK_SPEED_MIN : speed > LOOK_SPEED_MAX ? LOOK_SPEED_MAX : speed);
+		break;
+	}
+	case ACT_VIEW_DISTANCE:
+		/* round and round; load_chunk_window sees the change when the game goes on */
+		view_radius = (u8)(CHUNK_RADIUS + (view_radius - CHUNK_RADIUS + direction + VIEW_RADIUS_MAX - CHUNK_RADIUS + 1) % (VIEW_RADIUS_MAX - CHUNK_RADIUS + 1));
+		break;
+	case ACT_DISTANT_LAND: {
+		int i = FAR_VIEW_CHOICES - 1;
+		while (i > 0 && far_view_choice[i] != far_view) --i;
+		far_view = far_view_choice[(i + direction + FAR_VIEW_CHOICES) % FAR_VIEW_CHOICES];
+		break;
+	}
 	case ACT_SOUND_VOLUME: {
 		int volume = sound_get_category_volume((SoundCategory)slot->value) + direction * 10;
 		if (volume < 0) volume = 0;
@@ -684,7 +713,7 @@ static void menu_handle_input(const InputState *in)
 	if (pressed & (IN_LEFT | IN_RIGHT)) {
 		int dc = (pressed & IN_RIGHT) ? 1 : -1;
 		index = menu_current_index();
-		if (menu_slots[index].action == ACT_GAME_MODE || menu_slots[index].action == ACT_DIFFICULTY || menu_slots[index].action == ACT_BIOME_PRESET || menu_slots[index].action == ACT_SOUND_VOLUME)
+		if (menu_slots[index].action == ACT_GAME_MODE || menu_slots[index].action == ACT_DIFFICULTY || menu_slots[index].action == ACT_BIOME_PRESET || menu_slots[index].action == ACT_SOUND_VOLUME || menu_slots[index].action == ACT_LOOK_SPEED || menu_slots[index].action == ACT_VIEW_DISTANCE || menu_slots[index].action == ACT_DISTANT_LAND)
 			menu_activate(&menu_slots[index], dc);
 		else
 			menu_move(0, dc);
@@ -838,7 +867,8 @@ static void build_options_slots(void)
 		snprintf(label, sizeof(label), "Fullbright: %s", fullbright ? "On" : "Off");
 		add_slot(cx + 2.0f, 144.0f, 98.0f, 20.0f, 5, 1, SLOT_BUTTON, ACT_FULLBRIGHT_TOGGLE, 0, label);
 	}
-	add_slot(cx - 100.0f, 168.0f, 200.0f, 20.0f, 6, 0, SLOT_BUTTON, ACT_OPEN_SOUND_OPTIONS, 0, "Sound Settings...");
+	add_slot(cx - 100.0f, 168.0f, 98.0f, 20.0f, 6, 0, SLOT_BUTTON, ACT_OPEN_SOUND_OPTIONS, 0, "Sound...");
+	add_slot(cx + 2.0f, 168.0f, 98.0f, 20.0f, 6, 1, SLOT_BUTTON, ACT_OPEN_CAMERA_OPTIONS, 0, "Camera...");
 	if (world_active) {
 		snprintf(label, sizeof(label), "Difficulty: %s", difficulty_names[world_settings.difficulty]);
 		add_slot(cx - 100.0f, 189.0f, 200.0f, 20.0f, 7, 0, SLOT_BUTTON, ACT_DIFFICULTY, 0, label);
@@ -858,6 +888,23 @@ static void build_sound_options_slots(void)
 	add_slot(cx - 100.0f, 210.0f, 200.0f, 20.0f, SOUND_CATEGORY_COUNT + 1, 0, SLOT_BUTTON, ACT_SOUND_OPTIONS_DONE, 0, "Done");
 }
 
+/* The turning speeds, stepped with left and right as the volumes are. */
+static void build_camera_options_slots(void)
+{
+	f32 cx = menu_width * 0.5f;
+	char label[MENU_LABEL_LEN];
+	snprintf(label, sizeof(label), "Turn Speed: %u%%", (unsigned)look_speed[0]);
+	add_slot(cx - 100.0f, 52.0f, 200.0f, 20.0f, 0, 0, SLOT_BUTTON, ACT_LOOK_SPEED, 0, label);
+	snprintf(label, sizeof(label), "Up/Down Speed: %u%%", (unsigned)look_speed[1]);
+	add_slot(cx - 100.0f, 76.0f, 200.0f, 20.0f, 1, 0, SLOT_BUTTON, ACT_LOOK_SPEED, 1, label);
+	snprintf(label, sizeof(label), "View Distance: %u chunks", (unsigned)VIEW_CLEAR(view_radius) / CHUNK_SIZE);
+	add_slot(cx - 100.0f, 100.0f, 200.0f, 20.0f, 2, 0, SLOT_BUTTON, ACT_VIEW_DISTANCE, 0, label);
+	if (far_view) snprintf(label, sizeof(label), "Distant Land: %u chunks", (unsigned)far_view);
+	else snprintf(label, sizeof(label), "Distant Land: Off");
+	add_slot(cx - 100.0f, 124.0f, 200.0f, 20.0f, 3, 0, SLOT_BUTTON, ACT_DISTANT_LAND, 0, label);
+	add_slot(cx - 100.0f, 210.0f, 200.0f, 20.0f, 4, 0, SLOT_BUTTON, ACT_SOUND_OPTIONS_DONE, 0, "Done");
+}
+
 static void build_menu_slots(void)
 {
 	menu_slot_count = 0;
@@ -868,6 +915,7 @@ static void build_menu_slots(void)
 	else if (ui_screen == UI_CONTROLS) build_controls_slots();
 	else if (ui_screen == UI_OPTIONS) build_options_slots();
 	else if (ui_screen == UI_SOUND_OPTIONS) build_sound_options_slots();
+	else if (ui_screen == UI_CAMERA_OPTIONS) build_camera_options_slots();
 	else if (ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT) build_death_slots();
 }
 
@@ -917,11 +965,11 @@ static void draw_menu_screen(void)
 	f32 cx = menu_width * 0.5f;
 	if (!menu_assets_loaded) return;
 	/* the pause menu and the screens opened from it sit over the world, the rest over the panorama or dirt */
-	int over_world = world_active && (ui_screen == UI_PAUSE || ui_screen == UI_CONTROLS || ui_screen == UI_OPTIONS || ui_screen == UI_SOUND_OPTIONS || ui_screen == UI_ACHIEVEMENTS || ui_screen == UI_STATS);
+	int over_world = world_active && (ui_screen == UI_PAUSE || ui_screen == UI_CONTROLS || ui_screen == UI_OPTIONS || ui_screen == UI_SOUND_OPTIONS || ui_screen == UI_CAMERA_OPTIONS || ui_screen == UI_ACHIEVEMENTS || ui_screen == UI_STATS);
 	int dead = ui_screen == UI_DEATH || ui_screen == UI_DEATH_QUIT;
 	if (over_world || dead) {
 		draw_world_view();
-		if (!spectator_mode && !player_sleeping()) draw_first_person_hand();
+		draw_first_person_view(1);
 	}
 	begin_gui();
 	if (dead) draw_hud(); /* the empty hearts and hotbar stay behind the screen */
@@ -968,6 +1016,12 @@ static void draw_menu_screen(void)
 		break;
 	case UI_OPTIONS:
 		gui_text_centered("Options", cx, 10.0f, MENU_WHITE);
+		break;
+	case UI_CAMERA_OPTIONS:
+		gui_text_centered("Camera Settings", cx, 10.0f, MENU_WHITE);
+		/* under the last of the settings, see build_camera_options_slots */
+		gui_text_centered("Left and right change a setting", cx, 156.0f, MENU_TEXT);
+		gui_text_centered("Distant land is drawn simpler the further it is", cx, 168.0f, MENU_TEXT);
 		break;
 	case UI_SOUND_OPTIONS:
 		gui_text_centered("Sound Settings", cx, 6.0f, MENU_WHITE);
@@ -1136,21 +1190,8 @@ void present_frame(void)
 	present_show();
 }
 
-/* Survival inventory controls: d-pad or left stick moves the cursor, A picks up or places, B closes. */
 void handle_inventory_input(const InputState *in)
 {
-	if (container_kind) {
-		container_input(in);
-		return;
-	}
-	if (!survival_active) {
-		creative_handle_input(in);
-		return;
-	}
-	if (in->pressed & IN_UP) inventory_move(0, -1);
-	if (in->pressed & IN_DOWN) inventory_move(0, 1);
-	if (in->pressed & IN_LEFT) inventory_move(-1, 0);
-	if (in->pressed & IN_RIGHT) inventory_move(1, 0);
-	if (in->pressed & IN_SELECT) inventory_click();
-	if (in->pressed & IN_BACK) close_inventory();
+	if (container_kind) container_input(in);
+	else inventory_open = 0;
 }

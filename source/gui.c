@@ -1,4 +1,5 @@
 #include <string.h>
+#include "portal.h"
 #include "books.h"
 #include "progress.h"
 #include "relics.h"
@@ -21,18 +22,23 @@
 #include "survival.h"
 #include "gameplay.h"
 #include "items.h"
+#include "beacon.h"
+#include "effects.h"
+#include "sd_assets.h"
+#include "stack_data.h"
+#include "player_view.h"
 #include "lighting.h"
 #include "menu.h"
 #include "mesh.h"
 #include "render.h"
 #include "save.h"
 #include "state.h"
+#include "farland.h"
 #include "world.h"
 #include "worldgen.h"
 #include "font_widths.h"
 #include "mem2.h"
 #include <stdint.h>
-#include <unistd.h>
 
 /* Textured and alpha blended. The sheet is white, so the texture alone is the glyph colour. */
 static void setup_font_pipeline(void)
@@ -222,17 +228,17 @@ _Static_assert(FONT_SIZE == 128, "overlay texture coordinates count texels of 12
 /* MEM1 use: heap and program image below the heap break, plus arena space above the arena top. */
 static u32 mem1_bytes_used(void)
 {
-	u32 heap_top = (u32)(uintptr_t)sbrk(0);
+	u32 heap_top = (u32)(uintptr_t)SYS_GetArena1Lo(); /* not sbrk(0): that is in MEM2 once MEM1 is full */
 	u32 arena_hi = (u32)(uintptr_t)SYS_GetArena1Hi();
 	return (heap_top - MEM1_BASE) + (MEM1_BASE + MEM1_BYTES - arena_hi);
 }
 
-/* MEM2 use: reserved space outside the managed arena, plus the bytes in use inside the MEM2 pool. */
+/* MEM2 use: everything outside the free arena, less what is free inside the MEM2 pool. */
 static u32 mem2_bytes_used(void)
 {
 	u32 arena_lo = (u32)(uintptr_t)SYS_GetArena2Lo();
 	u32 arena_hi = (u32)(uintptr_t)SYS_GetArena2Hi();
-	return (arena_lo - MEM2_BASE) + (MEM2_BASE + MEM2_BYTES - arena_hi) + (u32)mem2_pool_used();
+	return (arena_lo - MEM2_BASE) + (MEM2_BASE + MEM2_BYTES - arena_hi) - (u32)(mem2_pool_size() - mem2_pool_used());
 }
 
 static void write_debug_left(f32 gui_width)
@@ -240,13 +246,13 @@ static void write_debug_left(f32 gui_width)
 	static char left[DEBUG_LEFT_LINES][DEBUG_LINE_LEN];
 	u32 loaded = 0, rendered = 0, mem1 = mem1_bytes_used(), mem2 = mem2_bytes_used();
 	int slot;
-	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
-		if (world_chunks[slot].valid) ++loaded;
+	for (slot = 0; slot < chunk_slot_count; ++slot) {
+		if (chunk_slots[slot]->valid) ++loaded;
 		if (chunk_drawable[slot]) ++rendered;
 	}
 	snprintf(left[0], DEBUG_LINE_LEN, "Minecraft " MINECRAFT_VERSION);
 	snprintf(left[1], DEBUG_LINE_LEN, "%u fps, %u chunk updates", debug_fps, debug_chunk_updates);
-	snprintf(left[2], DEBUG_LINE_LEN, "C: %u/%u. E: 0/0. P: 0. T: 0", rendered, loaded);
+	snprintf(left[2], DEBUG_LINE_LEN, "C: %u/%u. VIEW %u/%u FAR %u %uKB ROOM %u", rendered, loaded, (unsigned)view_fog_end, far_view ? (unsigned)(far_view * CHUNK_SIZE) : (unsigned)VIEW_CLEAR(load_radius()), (unsigned)debug_far_tiles, (unsigned)debug_far_kb, world_far_budget_us);
 	snprintf(left[3], DEBUG_LINE_LEN, "GEN MS/S P:%u T:%u", debug_job_ms_per_sec[JOB_PREFETCH], debug_job_ms_per_sec[JOB_TERRAIN]);
 	snprintf(left[4], DEBUG_LINE_LEN, "RAM: %uKB of %uKB", (unsigned)((mem1 + mem2) / 1024), (unsigned)((MEM1_BYTES + MEM2_BYTES) / 1024));
 	snprintf(left[5], DEBUG_LINE_LEN, "MEM1 %u/%uKB MEM2 %u/%uKB", (unsigned)(mem1 / 1024), (unsigned)(MEM1_BYTES / 1024), (unsigned)(mem2 / 1024), (unsigned)(MEM2_BYTES / 1024));
@@ -372,6 +378,12 @@ static u32 next_world_budget(u32 nonworld_us)
 	if (margin_us < WORLD_STEP_MARGIN_MIN_US) margin_us = WORLD_STEP_MARGIN_MIN_US;
 	room_us = (s32)frame_budget_us - (s32)nonworld_avg_us - (s32)margin_us;
 	target_us = room_us < 0 ? 0 : (u32)room_us;
+	{
+		u32 far_us = target_us > WORLD_JOB_FAR_SPARE_US ? target_us - WORLD_JOB_FAR_SPARE_US : 0;
+		if (far_us > WORLD_JOB_FAR_MAX_US) far_us = WORLD_JOB_FAR_MAX_US;
+		if (world_far_budget_us + WORLD_JOB_STEP_UP_US < far_us) far_us = world_far_budget_us + WORLD_JOB_STEP_UP_US;
+		world_far_budget_us = far_us;
+	}
 	if (target_us > max_us) target_us = max_us;
 	if (target_us < floor_us) target_us = floor_us;
 	/* falls at once so a heavy frame is cut in the next frame, rises by one step per frame */
@@ -450,6 +462,12 @@ void update_debug_stats(u64 frame_start, u64 update_start, u64 world_start, u64 
 		}
 	}
 	debug_world_budget_us = next_world_budget(nonworld_us);
+	{
+		/* about half a second's worth, so that one spike does not move the fog */
+		static s32 load;
+		load += (s32)(nonworld_us + debug_gpu_wait_us) - load / 32; /* 32 times the average */
+		view_load_us = (u32)load / 32u;
+	}
 	track_peak(debug_update_us, &debug_update_peak_us);
 	track_peak(debug_world_us, &debug_world_peak_us);
 	track_peak(debug_render_us, &debug_render_peak_us);
@@ -937,13 +955,13 @@ void draw_splash(void)
 
 /* Button lists for the controls tab, one entry per action. */
 static const char *const wii_control_lines[] = {
-	"Nunchuk stick: move", "D-pad: turn and look", "A: destroy block", "B: place block", "1: next block",
-	"2 or C: jump", "2 twice: fly (creative)", "Z: climb down", "Minus: inventory", "In inventory: 1 halves", "Z quick move, + drop", "Home: pause menu"
+	"Nunchuk stick: move", "D-pad: turn and look", "A: destroy, attack", "B: place, use (hold: again)", "1: next hotbar item",
+	"2 or C: jump", "2 twice: fly (creative)", "Z: sneak, climb/fly down", "Minus: inventory", "In screens: 1 one or half,", "Z quick move, + drop", "Home: pause menu"
 };
 
 static const char *const gc_control_lines[] = {
-	"Left stick: move", "C-stick: look", "A: jump (select in menus)", "A twice: fly (creative)", "B: sneak; back in menus", "Y (+ D-pad): switch item",
-	"Y + D-pad up: view", "X: inventory", "In inventory: Y halves,", "Z quick move, click drops", "R (light): destroy", "L (light): place", "Start: pause menu"
+	"Left stick: move", "C-stick: look", "A: jump; select in menus", "A twice: fly (creative)", "B: sneak; back in menus", "D-pad left/right: hotbar",
+	"D-pad up: change view", "X: next item  Y: inventory", "In screens: X one or half,", "Z quick move, hold Start drop", "R (light): destroy, attack", "L (light): place, use; hold", "Start: pause menu"
 };
 
 /* Controller photo with its button list for the selected tab. */
@@ -1152,29 +1170,21 @@ static GXColor icon_tint(int block, GXColor shade)
 	return colour;
 }
 
-/* Flat icon of a block's first visible face, drawn from the atlas that layer uses. */
+/* Flat icon of a block, from the atlas its picture is in. */
 static void draw_hud_block(int block, f32 x, f32 y)
 {
-	int layer, tile, tinted;
-	const AtlasGrid *grid;
+	int tile, art = block_item_art(block, &tile), tinted = art == ITEM_ART_TINT;
+	const AtlasGrid *grid = art == ITEM_ART_ITEM ? &item_grid : tinted ? &tint_grid : &block_grid;
 	GXColor colour;
-	if (is_sprite(block)) {
-		layer = sprite_layer(block);
-		tile = sprite_tile(block);
-	} else {
-		layer = LAYER_OPAQUE;
-		while (layer < LAYER_VINE && !face_in_layer(block, 0, layer)) ++layer;
-		tile = layer_tile(block, 0, layer);
-	}
-	tinted = is_tinted_layer(layer);
-	grid = tinted ? &tint_grid : &block_grid;
-	gui_bind(tinted ? &tint_texture : &block_atlas_texture);
+	if (art == ITEM_ART_SHAPE) tile = layer_tile(block, 0, LAYER_OPAQUE);
+	gui_bind(art == ITEM_ART_ITEM ? &item_atlas_texture : tinted ? &tint_texture : &block_atlas_texture);
 	colour = tinted ? icon_tint(block, MENU_WHITE) : MENU_WHITE;
 	gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, grid), atlas_v(tile, 0.0f, grid), atlas_u(tile, 1.0f, grid), atlas_v(tile, 1.0f, grid), colour);
 }
 
-/* Corners of the visible faces of an isometric cube drawn in a 16 pixel square: top, left (+z) and right (+x). */
+/* Corners of the visible faces of an isometric cube drawn in a 16 pixel square: top, left and right, which are south and east, or west and south for one turned (see block_item_turned). */
 static const f32 iso_top[4][2] = { { 8.0f, 0.0f }, { 16.0f, 4.0f }, { 8.0f, 8.0f }, { 0.0f, 4.0f } };
+static const f32 iso_top_turned[4][2] = { { 0.0f, 4.0f }, { 8.0f, 0.0f }, { 16.0f, 4.0f }, { 8.0f, 8.0f } };
 static const f32 iso_left[4][2] = { { 0.0f, 4.0f }, { 8.0f, 8.0f }, { 8.0f, 16.0f }, { 0.0f, 12.0f } };
 static const f32 iso_right[4][2] = { { 8.0f, 8.0f }, { 16.0f, 4.0f }, { 16.0f, 12.0f }, { 8.0f, 16.0f } };
 
@@ -1212,29 +1222,40 @@ static void draw_iso_face(int block, int face, const f32 corners[4][2], f32 x, f
 	}
 }
 
+/* RenderHelper.enableGUIStandardItemLighting: what its two lamps give the top, the left and the right of an icon. */
+static const u8 iso_shades[3] = { 255, 162, 111 };
+static const u8 iso_faces[2][3] = { { 0, 2, 5 }, { 0, 4, 2 } };
+
 /* Solid block as an isometric cube: bright top, shaded sides. */
 static void draw_hud_cube(int block, f32 x, f32 y)
 {
-	draw_iso_face(block, 0, iso_top, x, y, MENU_WHITE);
-	draw_iso_face(block, 2, iso_left, x, y, ((GXColor){ 204, 204, 204, 255 }));
-	draw_iso_face(block, 5, iso_right, x, y, ((GXColor){ 153, 153, 153, 255 }));
+	const u8 *faces = iso_faces[block_item_turned(block)];
+	int k;
+	for (k = 0; k < 3; ++k)
+		draw_iso_face(block, faces[k], k == 1 ? iso_left : k == 2 ? iso_right : faces[1] == 4 ? iso_top_turned : iso_top, x, y, ((GXColor){ iso_shades[k], iso_shades[k], iso_shades[k], 255 }));
 }
 
 /* Isometric point of a block-space position in the 16 pixel icon square. */
-static void iso_point(f32 px, f32 py, f32 pz, f32 *sx, f32 *sy)
+static void iso_point(int turned, f32 px, f32 py, f32 pz, f32 *sx, f32 *sy)
 {
+	if (turned) {
+		f32 west = 1.0f - px;
+		px = pz;
+		pz = west;
+	}
 	*sx = 8.0f + 8.0f * (px - pz);
 	*sy = 8.0f + 4.0f * (px + pz) - 8.0f * py;
 }
 
 /* Sort key of a model box along the view direction, so nearer boxes draw last. */
-static int box_depth(const ModelBox *box)
+static int box_depth(const ModelBox *box, int turned)
 {
+	if (turned) return 32 - box->min[0] - box->max[0] + box->min[1] + box->max[1] + box->min[2] + box->max[2];
 	return box->min[0] + box->max[0] + box->min[1] + box->max[1] + box->min[2] + box->max[2];
 }
 
 /* One visible face of a model box in an isometric icon, with the same texels as the mesh. */
-static void draw_iso_box_face(const ModelBox *box, const f32 lo[3], const f32 hi[3], int face, u8 shade, f32 x, f32 y)
+static void draw_iso_box_face(int turned, const ModelBox *box, const f32 lo[3], const f32 hi[3], int face, u8 shade, f32 x, f32 y)
 {
 	GXColor colour = { shade, shade, shade, 255 };
 	int tile = model_face_tile(box, face), i;
@@ -1249,63 +1270,51 @@ static void draw_iso_box_face(const ModelBox *box, const f32 lo[3], const f32 hi
 		f32 sx, sy, s, t;
 		s = (st[0] + box_face_tc[face][i][0] * (st[1] - st[0])) / 16.0f;
 		t = (st[2] + box_face_tc[face][i][1] * (st[3] - st[2])) / 16.0f;
-		iso_point(px, py, pz, &sx, &sy);
+		iso_point(turned, px, py, pz, &sx, &sy);
 		gui_vertex(x + sx, y + sy, atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid), colour);
 	}
 	GX_End();
 }
 
-/* Model icon (slabs, stairs, fences and other models): top, +z and +x faces of each box, shaded like the cube icon. */
-static void draw_iso_model(int block, f32 x, f32 y)
+/* Model icon (slabs, stairs, fences and other models): the three faces of each box that show, shaded like the cube icon. */
+static void draw_iso_model(int block, const ModelBox *boxes, int count, f32 x, f32 y)
 {
-	static const int faces[3] = { 0, 2, 5 };
-	static const u8 shades[3] = { 255, 204, 153 };
-	ModelBox boxes[FENCE_MAX_BOXES];
+	int turned = block_item_turned(block);
+	const u8 *faces = iso_faces[turned];
 	int order[FENCE_MAX_BOXES];
-	int count = model_boxes(block, 0, boxes), i, j, k;
+	int i, j, k;
 	for (i = 0; i < count; ++i) order[i] = i;
 	for (i = 1; i < count; ++i) {
 		int current = order[i];
-		for (j = i; j > 0 && box_depth(&boxes[order[j - 1]]) > box_depth(&boxes[current]); --j) order[j] = order[j - 1];
+		for (j = i; j > 0 && box_depth(&boxes[order[j - 1]], turned) > box_depth(&boxes[current], turned); --j) order[j] = order[j - 1];
 		order[j] = current;
 	}
 	for (i = 0; i < count; ++i) {
 		const ModelBox *box = &boxes[order[i]];
 		f32 lo[3], hi[3];
 		model_bounds(block, box, lo, hi);
-		for (k = 0; k < 3; ++k) draw_iso_box_face(box, lo, hi, faces[k], shades[k], x, y);
+		for (k = 0; k < 3; ++k) draw_iso_box_face(turned, box, lo, hi, faces[k], iso_shades[k], x, y);
 	}
 }
 
 /* Hotbar icon: non-block items from the item atlas, models as isometric boxes, solid blocks as cubes, other blocks flat. */
 static void draw_hud_item(int item, f32 x, f32 y)
 {
-	int tile;
+	ModelBox boxes[FENCE_MAX_BOXES];
+	int tile, count;
 	if (!is_block_item(item)) {
 			tile = item_icon(item) - ITEM_FIRST;
 			gui_bind(&item_atlas_texture);
 			gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, &item_grid), atlas_v(tile, 0.0f, &item_grid), atlas_u(tile, 1.0f, &item_grid), atlas_v(tile, 1.0f, &item_grid), MENU_WHITE);
 			return;
 	}
-	if (is_model(item) && !is_sprite(item)) draw_iso_model(item, x, y);
-	else if (is_solid(item) && !is_model(item) && !is_sprite(item)) draw_hud_cube(item, x, y);
+	if (block_item_flat(item)) draw_hud_block(item, x, y);
+	else if ((count = block_item_boxes(item, boxes)) > 0) draw_iso_model(item, boxes, count, x, y);
+	else if (is_solid(item)) draw_hud_cube(item, x, y);
 	else draw_hud_block(item, x, y);
 }
 
 /* Legacy UI sheet size and panel layout, in GUI units. Sprite texels are given where the sprites are drawn. */
-#define LEGACY_UI_W 420.0f
-#define LEGACY_UI_H 352.0f
-#define LEGACY_PANEL_W 209.0f
-#define LEGACY_PANEL_H 147.0f
-#define LEGACY_TAB_W 27.0f
-#define LEGACY_TAB_H 28.0f
-#define LEGACY_TAB_STEP 26.0f
-#define LEGACY_SLOT 18.0f
-#define LEGACY_HOTBAR_X 23.0f /* left edge of the 9-slot rows in the survival panel */
-#define LEGACY_CREATIVE_LIST_X 14.0f
-#define LEGACY_LIST_Y 28.0f
-#define LEGACY_SURVIVAL_HOTBAR_Y 90.0f
-#define LEGACY_CREATIVE_HOTBAR_Y 122.0f
 
 /* Solid rectangle in the font sheet's white pixel (the '|' glyph's column), tinted by color. */
 static void gui_fill(f32 x, f32 y, f32 w, f32 h, GXColor color)
@@ -1336,6 +1345,20 @@ static void draw_item_tile(int tile, f32 x, f32 y, GXColor color)
 	gui_quad(x, y, HUD_ITEM_SIZE, HUD_ITEM_SIZE, atlas_u(tile, 0.0f, &item_grid), atlas_v(tile, 0.0f, &item_grid), atlas_u(tile, 1.0f, &item_grid), atlas_v(tile, 1.0f, &item_grid), color);
 }
 
+/* A block or item with what its data makes of it: a tinted tile, one under it and one over. */
+static void draw_item_icon(int item, int wear, u8 tag, f32 x, f32 y)
+{
+	IconLayers l;
+	icon_layers(item, wear, tag, &l);
+	if (l.under >= 0) draw_item_tile(l.under, x, y, (GXColor){ (u8)(l.under_rgb >> 16), (u8)(l.under_rgb >> 8), (u8)l.under_rgb, 255 });
+	if (item == BLOCK_ANVIL && wear) {
+		ModelBox boxes[FENCE_MAX_BOXES];
+		draw_iso_model(item, boxes, model_boxes(item, wear > 1 ? 2 : 1, boxes), x, y); /* the cracked top */
+	} else if (is_block_item(item)) draw_hud_item(item, x, y);
+	else draw_item_tile(item_icon(item) - ITEM_FIRST, x, y, (GXColor){ (u8)(l.rgb >> 16), (u8)(l.rgb >> 8), (u8)l.rgb, 255 });
+	if (l.over >= 0) draw_item_tile(l.over, x, y, (GXColor){ (u8)(l.over_rgb >> 16), (u8)(l.over_rgb >> 8), (u8)l.over_rgb, 255 });
+}
+
 /* The shimmer over a slot's icon, added where the icon (and a potion's liquid) has pixels. */
 static void draw_slot_glint(int item, f32 x, f32 y)
 {
@@ -1359,12 +1382,7 @@ static void draw_slot_stack(const ItemStack *stack, f32 x, f32 y, int show_count
 	char label[4];
 	f32 label_x, label_y;
 	if (!stack->count) return;
-	if (stack->item == ITEM_POTION || stack->item == ITEM_SPLASH_POTION) {
-		/* the liquid in its colour, under the bottle */
-		u32 c = potion_color(stack->wear);
-		draw_item_tile(POTION_OVERLAY_ICON, x, y, (GXColor){ (u8)(c >> 16), (u8)(c >> 8), (u8)c, 255 });
-	}
-	draw_hud_item(stack->item, x, y);
+	draw_item_icon(stack->item, stack->wear, stack->tag, x, y);
 	if (!is_block_item(stack->item) && item_glints(stack->item, stack->wear, stack->ench)) draw_slot_glint(stack->item, x, y);
 	if (stack->wear && item_def(stack->item)->durability) draw_wear_bar(stack, x, y);
 	if (!show_count || stack->count < 2) return;
@@ -1404,20 +1422,6 @@ static void draw_crosshair(f32 gui_width, f32 gui_height)
 }
 
 /* Hotbar on screen in both modes. Survival adds hearts, food and the XP bar. The crosshair is hidden in spectator. */
-/* RenderBlocks fire in first person: the flames fill the lower part of the view, a little see-through, animated like the block. */
-static void draw_fire_overlay(f32 gui_width, f32 gui_height)
-{
-	u32 frame = (u32)(ticks_to_millisecs(gettime()) / 50u) % 32u;
-	GXColor flame = { 255, 255, 255, 230 };
-	f32 tile = gui_width / 3.0f, top = gui_height * 0.55f;
-	int i;
-	gui_bind(&fire_texture);
-	GX_SetAlphaCompare(GX_GREATER, 0, GX_AOP_AND, GX_GREATER, 0);
-	for (i = 0; i < 3; ++i) gui_quad((f32)i * tile, top, tile, gui_height - top, 0.502f, ((f32)((frame + (u32)i * 11u) % 32u) + 0.01f) / 32.0f, 0.998f, ((f32)((frame + (u32)i * 11u) % 32u) + 0.99f) / 32.0f, flame);
-	GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
-	gui_bind(&hud_icons_texture);
-}
-
 /* ItemRenderer.renderWarpedTextureOverlay: with the eyes under water the screen gets the ripple texture at half strength, sliding as the view turns. */
 static void draw_underwater_overlay(f32 gui_width, f32 gui_height)
 {
@@ -1431,6 +1435,12 @@ static void draw_underwater_overlay(f32 gui_width, f32 gui_height)
 	gui_bind(&underwater_texture);
 	gui_quad(0.0f, 0.0f, gui_width, gui_height, u, v, u + 4.0f, v + 4.0f * gui_height / gui_width, tint);
 	gui_bind(&hud_icons_texture);
+}
+
+static GXTexObj *achievement_sheet(void)
+{
+	static LateTexture late = { .name = "achievement.tpl" };
+	return sd_late_texture(&late, GX_NEAR);
 }
 
 /* GuiAchievement: the panel drops in at the top right, stays, and goes back up over three seconds. */
@@ -1450,6 +1460,8 @@ void draw_achievements_screen(void)
 	const char *name, *about;
 	int icon, col, row, parent, i, at_col, at_row;
 	f32 ox, oy;
+	GXTexObj *sheet = achievement_sheet();
+	if (!sheet) return;
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	achievement_info(achievement_cursor, &name, &about, &icon, &at_col, &at_row, &parent);
 	/* the chosen one is held in the middle */
@@ -1488,13 +1500,13 @@ void draw_achievements_screen(void)
 		x = ox + (f32)(col * 24) - 2.0f;
 		y = oy + (f32)(row * 24) - 2.0f;
 		if (x < vx - 10.0f || y < vy - 10.0f || x > vx + vw - 16.0f || y > vy + vh - 16.0f) continue;
-		special = i == ACH_DIAMONDS || i == ACH_FLY_PIG || i == ACH_SNIPE || i == ACH_ON_A_RAIL || i == ACH_OVERKILL || i == ACH_KILL_WITHER;
-		gui_bind(&achievement_texture);
+		special = i == ACH_DIAMONDS || i == ACH_FLY_PIG || i == ACH_SNIPE || i == ACH_ON_A_RAIL || i == ACH_OVERKILL || i == ACH_KILL_WITHER || i == ACH_THE_END || i == ACH_THE_END2;
+		gui_bind(sheet);
 		gui_sprite(x, y, 26.0f, 26.0f, special ? 26.0f : 0.0f, 202.0f, 26.0f, 26.0f, 256.0f, 256.0f, achievement_earned(i) ? MENU_WHITE : parent < 0 || achievement_earned(parent) ? dim : grey);
-		draw_hud_item(icon, x + 5.0f, y + 5.0f);
+		draw_item_icon(icon, 0, 0, x + 5.0f, y + 5.0f);
 		if (i == achievement_cursor) draw_gui_box(x + 3.0f, y + 3.0f, 20.0f, 20.0f, cursor);
 	}
-	gui_bind(&achievement_texture);
+	gui_bind(sheet);
 	gui_sprite(wx, wy, 256.0f, 202.0f, 0.0f, 0.0f, 256.0f, 202.0f, 256.0f, 256.0f, MENU_WHITE);
 	gui_text("Achievements", wx + 15.0f, wy + 5.0f, title);
 	achievement_info(achievement_cursor, &name, &about, &icon, &col, &row, &parent);
@@ -1565,7 +1577,8 @@ void draw_achievement_toast(void)
 	int icon;
 	f32 progress, e, x, y;
 	GXColor yellow = { 255, 255, 0, 255 };
-	if (!achievement_toast(&name, &icon, &progress)) return;
+	GXTexObj *sheet;
+	if (!achievement_toast(&name, &icon, &progress) || !(sheet = achievement_sheet())) return;
 	e = progress * 2.0f;
 	if (e > 1.0f) e = 2.0f - e;
 	e = 1.0f - e * 4.0f;
@@ -1575,11 +1588,11 @@ void draw_achievement_toast(void)
 	x = (f32)viewport_width / GUI_SCALE - 160.0f;
 	y = floorf(-e * 36.0f);
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
-	gui_bind(&achievement_texture);
+	gui_bind(sheet);
 	gui_sprite(x, y, 160.0f, 32.0f, 96.0f, 202.0f, 160.0f, 32.0f, 256.0f, 256.0f, MENU_WHITE);
 	gui_text("Achievement get!", x + 30.0f, y + 7.0f, yellow);
 	gui_text(name, x + 30.0f, y + 18.0f, MENU_WHITE);
-	draw_hud_item(icon, x + 8.0f, y + 8.0f);
+	draw_item_icon(icon, 0, 0, x + 8.0f, y + 8.0f);
 }
 
 /* GuiIngame's item highlight: the held item's name over the hotbar for two seconds after it changes, fading at the end. */
@@ -1612,6 +1625,7 @@ void gui_map(GXTexObj *tex, f32 x, f32 y, f32 size, f32 at_x, f32 at_y, f32 head
 	draw_gui_box(x - 4.0f, y - 4.0f, size + 8.0f, size + 8.0f, paper);
 	gui_bind(tex);
 	gui_quad(x, y, size, size, 0.0f, 0.0f, 1.0f, 1.0f, MENU_WHITE);
+	if (isnan(heading)) return;
 	/* the pointer: a dot with a tail the way the holder faces, north up */
 	draw_gui_box(mx - 2.0f, my - 2.0f, 4.0f, 4.0f, rim);
 	draw_gui_box(mx - 1.0f, my - 1.0f, 2.0f, 2.0f, mark);
@@ -1642,6 +1656,25 @@ void draw_hud(void)
 	if (spectator_mode) return; /* a spectator sees no hotbar, bars or crosshair */
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 	if (frame_underwater) draw_underwater_overlay(gui_width, gui_height);
+	/* GuiIngame.renderPumpkinBlur: stretched over the whole view, first person only */
+	if (view_mode == VIEW_FIRST && armor[0].count && armor[0].item == BLOCK_PUMPKIN) {
+		static LateTexture blur = { .name = "pumpkinblur.tpl" };
+		GXTexObj *texture = sd_late_texture(&blur, GX_LINEAR);
+		if (texture) {
+			gui_bind(texture);
+			gui_quad(0.0f, 0.0f, gui_width, gui_height, 0.0f, 0.0f, 1.0f, 1.0f, MENU_WHITE);
+		}
+	}
+	if (portal_view() > 0.0f && effect_amp(FX_NAUSEA) < 0) {
+		/* GuiIngame.renderPortalOverlay: the portal itself over the view, thicker as it takes hold */
+		const f32 frame = (f32)((u32)(ticks_to_millisecs(gettime()) / 50u) % 32u);
+		f32 thick = portal_view();
+		GXColor swirl = MENU_WHITE;
+		if (thick < 1.0f) thick = thick * thick * thick * thick * 0.8f + 0.2f;
+		swirl.a = (u8)(thick * 255.0f);
+		gui_bind(&portal_texture);
+		gui_quad(0.0f, 0.0f, gui_width, gui_height, 0.002f, (frame + 0.01f) / 32.0f, 0.998f, (frame + 0.99f) / 32.0f, swirl);
+	}
 	if (player_in_block()) {
 		/* ItemRenderer.renderInsideOfBlock: the block's texture, nearly black, over the view */
 		int block = block_at(floor_to_int(player_x), floor_to_int(player_y), floor_to_int(player_z));
@@ -1683,118 +1716,9 @@ void draw_hud(void)
 		draw_button_sprite(x, y, 200.0f, WIDGET_HOVER_V);
 		gui_text_centered("Leave Bed", gui_width * 0.5f, y + (20.0f - FONT_CELL) * 0.5f, MENU_WHITE);
 	}
-	if (player_burn_ticks > 0.0f) draw_fire_overlay(gui_width, gui_height);
 }
 
-/* Legacy UI sheet pieces, in texel coordinates. The sheet is built by tools/prepare_legacy_ui.py. */
-static void legacy_sprite(f32 x, f32 y, f32 w, f32 h, f32 tx, f32 ty, f32 tw, f32 th)
-{
-	gui_sprite(x, y, w, h, tx, ty, tw, th, LEGACY_UI_W, LEGACY_UI_H, MENU_WHITE);
-}
-
-static void draw_legacy_panel(f32 px, f32 py)
-{
-	legacy_sprite(px, py, LEGACY_PANEL_W, LEGACY_PANEL_H, 0.0f, 0.0f, 418.0f, 294.0f);
-}
-
-static void draw_legacy_tab(f32 x, f32 y)
-{
-	legacy_sprite(x, y, LEGACY_TAB_W, LEGACY_TAB_H, 0.0f, 294.0f, 54.0f, 56.0f);
-}
-
-static void draw_legacy_slot(f32 x, f32 y)
-{
-	legacy_sprite(x, y, LEGACY_SLOT, LEGACY_SLOT, 54.0f, 294.0f, 18.0f, 18.0f);
-}
-
-static void draw_legacy_highlight(f32 x, f32 y)
-{
-	legacy_sprite(x, y, LEGACY_SLOT, LEGACY_SLOT, 72.0f, 294.0f, 18.0f, 18.0f);
-}
-
-static void draw_legacy_selection(f32 x, f32 y)
-{
-	legacy_sprite(x - 3.0f, y - 3.0f, 24.0f, 24.0f, 90.0f, 294.0f, 24.0f, 24.0f);
-}
-
-/* Creative panel: block and item tabs, the 10 by 5 listing and the hotbar row. */
-static void draw_creative_menu(f32 px, f32 py)
-{
-	f32 list_x = px + LEGACY_CREATIVE_LIST_X;
-	f32 list_y = py + LEGACY_LIST_Y;
-	f32 hot_x = px + LEGACY_HOTBAR_X;
-	f32 hot_y = py + LEGACY_CREATIVE_HOTBAR_Y;
-	int tab, row, col, slot, index, count;
-
-	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
-	draw_gui_box(0.0f, 0.0f, (f32)viewport_width / GUI_SCALE, (f32)viewport_height / GUI_SCALE, (GXColor){ 16, 16, 16, 190 });
-	gui_bind(&legacy_ui_texture);
-	draw_legacy_panel(px, py);
-	for (tab = 0; tab < CREATIVE_TAB_COUNT; ++tab) {
-		if (tab == creative_menu.tab) draw_legacy_tab(px + 1.0f + tab * LEGACY_TAB_STEP, py - 2.0f);
-	}
-	for (row = 0; row < CREATIVE_ROWS; ++row) {
-		for (col = 0; col < CREATIVE_COLUMNS; ++col) draw_legacy_slot(list_x + col * LEGACY_SLOT, list_y + row * LEGACY_SLOT);
-	}
-	for (slot = 0; slot < HOTBAR_SLOTS; ++slot) draw_legacy_slot(hot_x + slot * LEGACY_SLOT, hot_y);
-	if (!creative_menu.on_hotbar) {
-		row = creative_menu.cursor / CREATIVE_COLUMNS - creative_menu.scroll;
-		col = creative_menu.cursor % CREATIVE_COLUMNS;
-		draw_legacy_highlight(list_x + col * LEGACY_SLOT, list_y + row * LEGACY_SLOT);
-	}
-	draw_legacy_selection(hot_x + hotbar_selection * LEGACY_SLOT, hot_y);
-
-	for (tab = 0; tab < CREATIVE_TAB_COUNT; ++tab)
-		draw_hud_item(creative_tab_icon(tab), px + 6.0f + tab * LEGACY_TAB_STEP, py + 4.0f);
-	count = creative_count(creative_menu.tab);
-	for (row = 0; row < CREATIVE_ROWS; ++row) {
-		for (col = 0; col < CREATIVE_COLUMNS; ++col) {
-			index = (creative_menu.scroll + row) * CREATIVE_COLUMNS + col;
-			if (index < count)
-				draw_hud_item(creative_entry(creative_menu.tab, index), list_x + col * LEGACY_SLOT + 1.0f, list_y + row * LEGACY_SLOT + 1.0f);
-		}
-	}
-	for (slot = 0; slot < HOTBAR_SLOTS; ++slot)
-		draw_slot_stack(&inventory[slot], hot_x + slot * LEGACY_SLOT + 1.0f, hot_y + 1.0f, 0);
-}
-
-/* Screen position of an inventory slot in the survival panel. Slots 0 to 8 are the hotbar, 9 to 35 the grid. */
-static void inventory_slot_pos(int index, f32 px, f32 py, f32 *x, f32 *y)
-{
-	if (index < HOTBAR_SLOTS) {
-		*x = px + LEGACY_HOTBAR_X + index * LEGACY_SLOT;
-		*y = py + LEGACY_SURVIVAL_HOTBAR_Y;
-	} else {
-		int grid = index - HOTBAR_SLOTS;
-		*x = px + LEGACY_HOTBAR_X + (grid % HOTBAR_SLOTS) * LEGACY_SLOT;
-		*y = py + LEGACY_LIST_Y + (grid / HOTBAR_SLOTS) * LEGACY_SLOT;
-	}
-}
-
-/* Survival inventory: 9 by 3 grid over the hotbar, the cursor frame and the held stack at the cursor. */
-static void draw_survival_inventory(f32 px, f32 py)
-{
-	int index;
-	f32 x, y;
-
-	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
-	gui_bind(&legacy_ui_texture);
-	draw_legacy_panel(px, py);
-	for (index = 0; index < INVENTORY_SLOTS; ++index) {
-		inventory_slot_pos(index, px, py, &x, &y);
-		draw_legacy_slot(x, y);
-	}
-	inventory_slot_pos(inventory_cursor_slot(), px, py, &x, &y);
-	draw_legacy_highlight(x, y);
-	for (index = 0; index < INVENTORY_SLOTS; ++index) {
-		inventory_slot_pos(index, px, py, &x, &y);
-		draw_slot_stack(&inventory[index], x + 1.0f, y + 1.0f, 1);
-	}
-	if (held_stack.count) {
-		inventory_slot_pos(inventory_cursor_slot(), px, py, &x, &y);
-		draw_slot_stack(&held_stack, x + 4.0f, y + 4.0f, 1);
-	}
-}
+static void draw_item_tooltip(const ItemStack *stack, f32 x, f32 y, f32 gui_width);
 
 /* The button line under a container screen: what each button does to the slot under the cursor, named for the controller in use. */
 static void draw_container_hints(f32 gui_width, f32 gui_height)
@@ -1805,13 +1729,22 @@ static void draw_container_hints(f32 gui_width, f32 gui_height)
 	char line[96];
 	f32 width, x, y = gui_height - 20.0f;
 	line[0] = 0;
+	if (container_kind == UI_CREATIVE && s->type != UT_NORMAL && s->type != UT_ARMOR) {
+		if (s->type == UT_LIST && held) strcat(line, here && s->stack->item == held_stack.item ? (input_gamecube ? "A One More  X One Less  Z Full Stack  " : "A One More  1 One Less  Z Full Stack  ") : "A Put Away  ");
+		else if (s->type == UT_LIST && here) strcat(line, "A Take  Z Take Stack  ");
+		else if (s->type == UT_TAB) strcat(line, "A Open  ");
+		else if (s->type == UT_SEARCH) strcat(line, "A Type  ");
+		else if (s->type == UT_DESTROY) strcat(line, held ? "A Destroy  " : "Z Clear Inventory  ");
+		strcat(line, input_gamecube ? "L/R Tab  B Exit" : "C Tab  B Exit");
+	} else {
 	if (held && !output) strcat(line, "A Place  ");
 	else if (here) strcat(line, "A Take  ");
-	if (held && !output) strcat(line, input_gamecube ? "Y Place One  " : "1 Place One  ");
-	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "Y Half  " : "1 Half  ");
-	if (!held && here) strcat(line, input_gamecube ? "Z Quick Move  " : "Z Quick Move  ");
-	if (held || (here && s->type != UT_OUT_CRAFT)) strcat(line, input_gamecube ? "R-click Drop  " : "+ Drop  ");
+	if (held && !output) strcat(line, input_gamecube ? "X Place One  " : "1 Place One  ");
+	else if (!held && here > 1 && !output) strcat(line, input_gamecube ? "X Half  " : "1 Half  ");
+	if (!held && here) strcat(line, "Z Quick Move  ");
+	if (held || (here && s->type != UT_OUT_CRAFT)) strcat(line, input_gamecube ? "Hold Start Drop  " : "+ Drop  ");
 	strcat(line, "B Exit");
+	}
 	width = (f32)font_text_width(line);
 	x = floorf((gui_width - width) * 0.5f);
 	draw_gui_box(x - 3.0f, y - 2.0f, width + 6.0f, FONT_CELL + 4.0f, shade);
@@ -1894,7 +1827,7 @@ static void draw_keyboard(f32 gui_width, f32 gui_height, GXColor board, GXColor 
 		if (key_row == KEY_ROWS && c == key_column) draw_gui_box(x, y, w - 1.0f, 17.0f, light);
 		gui_text(labels[actions[c]], x + floorf((w - (f32)font_text_width(labels[actions[c]])) * 0.5f), y + 4.0f, MENU_WHITE);
 	}
-	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  Y Delete" : "A Type  2 Shift  1 Delete", done_hint);
+	snprintf(hint, sizeof hint, "%s  %s", input_gamecube ? "A Type  L Shift  X Delete" : "A Type  2 Shift  1 Delete", done_hint);
 	gui_text(hint, cx - floorf((f32)font_text_width(hint) * 0.5f), gui_height - 20.0f, MENU_WHITE);
 }
 
@@ -1919,20 +1852,23 @@ static void draw_book(f32 gui_width, f32 gui_height)
 	f32 cx = floorf(gui_width * 0.5f), left = cx - 96.0f, top = 2.0f;
 	int mode, page, count, line;
 	char text[96];
+	static LateTexture book = { .name = "book.tpl" };
+	GXTexObj *sheet;
 	if (!book_view(&mode, &page, &count, &lines)) return;
 	if (mode == BOOK_TYPE || mode == BOOK_SIGN) {
 		draw_keyboard(gui_width, gui_height, paper, ink, "B Done");
 		if (mode == BOOK_SIGN) gui_text_shadow("Enter Book Title:", cx - floorf((f32)font_text_width("Enter Book Title:") * 0.5f), 6.0f, MENU_WHITE);
 		return;
 	}
-	gui_bind(&book_texture);
+	if (!(sheet = sd_late_texture(&book, GX_NEAR))) return;
+	gui_bind(sheet);
 	gui_sprite(left, top, 192.0f, 192.0f, 0.0f, 0.0f, 192.0f, 192.0f, 256.0f, 256.0f, MENU_WHITE);
 	if (page + 1 < count || (mode == BOOK_VIEW && count < BOOK_PAGES)) gui_sprite(left + 120.0f, top + 154.0f, 23.0f, 13.0f, 0.0f, 192.0f, 23.0f, 13.0f, 256.0f, 256.0f, MENU_WHITE);
 	if (page > 0) gui_sprite(left + 38.0f, top + 154.0f, 23.0f, 13.0f, 0.0f, 205.0f, 23.0f, 13.0f, 256.0f, 256.0f, MENU_WHITE);
 	snprintf(text, sizeof text, "Page %d of %d", page + 1, count);
 	gui_text(text, left + 148.0f - (f32)font_text_width(text), top + 16.0f, ink);
 	for (line = 0; line < BOOK_LINES; ++line) gui_text(lines[line], left + 36.0f, top + 32.0f + (f32)line * 9.0f, ink);
-	snprintf(text, sizeof text, mode == BOOK_VIEW ? (input_gamecube ? "A Edit  Y Sign  B Close" : "A Edit  1 Sign  B Close") : "Left/Right Turn  B Close");
+	snprintf(text, sizeof text, mode == BOOK_VIEW ? (input_gamecube ? "A Edit  X Sign  B Close" : "A Edit  1 Sign  B Close") : "Left/Right Turn  B Close");
 	gui_text_shadow(text, cx - floorf((f32)font_text_width(text) * 0.5f), top + 182.0f, MENU_WHITE);
 }
 
@@ -1942,24 +1878,95 @@ static void draw_sign_editor(f32 gui_width, f32 gui_height)
 	if (sign_editing()) draw_keyboard(gui_width, gui_height, board, black, "B Done");
 }
 
-/* The name of the item under the cursor and what it is enchanted with, in vanilla's dark box. */
+/* Potion.getName */
+static const char *const effect_names[FX_COUNT] = { "", "Speed", "Slowness", "Haste", "Mining Fatigue", "Strength", "Instant Health", "Instant Damage", "Jump Boost", "Nausea",
+	"Regeneration", "Resistance", "Fire Resistance", "Water Breathing", "Invisibility", "Blindness", "Night Vision", "Hunger", "Weakness", "Poison", "Wither", "Health Boost", "Absorption" };
+
+/* The colours of EnumChatFormatting that tooltips use. */
+static const GXColor TIP_GREY = { 170, 170, 170, 255 }, TIP_BLUE = { 85, 85, 255, 255 }, TIP_RED = { 255, 85, 85, 255 }, TIP_PURPLE = { 170, 0, 170, 255 };
+
+/* Item.getRarity: aqua for records, golden apples and what is enchanted, pink for the notch apple, yellow for an enchanted book. */
+static GXColor rarity_colour(const ItemStack *stack)
+{
+	if (stack->item == ITEM_ENCHANTED_GOLDEN_APPLE) return (GXColor){ 255, 85, 255, 255 };
+	if (stack->item == ITEM_ENCHANTED_BOOK && ench_count(stack)) return (GXColor){ 255, 255, 85, 255 };
+	if (stack->item == ITEM_GOLDEN_APPLE || (stack->item >= ITEM_RECORD_11 && stack->item <= ITEM_RECORD_WARD) || ench_count(stack)) return (GXColor){ 85, 255, 255, 255 };
+	return MENU_WHITE;
+}
+
+/* ItemPotion.addInformation: the effect with its strength and length, then what it does to the attributes. */
+static int potion_lines(const ItemStack *stack, char lines[][48], GXColor *ink)
+{
+	int fx, ticks, amp, n = 0, bad;
+	char length[24] = "";
+	if (POT_KIND(stack->wear) == POT_WATER) return 0;
+	if (!potion_effect(stack->wear, &fx, &ticks, &amp)) {
+		snprintf(lines[0], 48, "No Effects");
+		ink[0] = TIP_GREY;
+		return 1;
+	}
+	if (stack->item == ITEM_SPLASH_POTION) ticks = ticks * 3 / 4;
+	if (ticks > 20) snprintf(length, sizeof length, " (%d:%02d)", ticks / 1200, ticks / 20 % 60);
+	bad = fx == FX_SLOWNESS || fx == FX_HARM || fx == FX_POISON || fx == FX_WEAKNESS;
+	ink[n] = bad ? TIP_RED : TIP_GREY;
+	snprintf(lines[n++], 48, "%s%s%s", effect_names[fx], amp ? " II" : "", length);
+	if (fx != FX_SPEED && fx != FX_SLOWNESS && fx != FX_STRENGTH && fx != FX_WEAKNESS) return n;
+	lines[n++][0] = 0;
+	ink[n] = TIP_PURPLE;
+	snprintf(lines[n++], 48, "When Applied:");
+	ink[n] = bad ? TIP_RED : TIP_BLUE;
+	if (fx == FX_WEAKNESS) snprintf(lines[n++], 48, "-0.5 Attack Damage");
+	else if (fx == FX_STRENGTH) snprintf(lines[n++], 48, "+%d%% Attack Damage", 130 * (amp + 1));
+	else snprintf(lines[n++], 48, "%c%d%% Speed", bad ? '-' : '+', (bad ? 15 : 20) * (amp + 1));
+	return n;
+}
+
+/* The name of the item under the cursor and what there is to say of it, in vanilla's dark box. */
+static const char *tooltip_tab; /* the search names the tab an item is from */
 static void draw_item_tooltip(const ItemStack *stack, f32 x, f32 y, f32 gui_width)
 {
-	GXColor box = { 16, 0, 16, 230 }, edge = { 80, 0, 255, 140 }, grey = { 170, 170, 170, 255 }, aqua = { 85, 255, 255, 255 };
-	char lines[1 + ENCH_SLOTS][48];
+	GXColor box = { 16, 0, 16, 230 }, edge = { 80, 0, 255, 140 }, ink[24];
+	char lines[24][48];
 	int count = 1, i;
 	f32 w = 0.0f, h;
+	for (i = 0; i < 24; ++i) {
+		ink[i] = TIP_GREY;
+		lines[i][0] = 0;
+	}
 	stack_display_name(stack, lines[0], sizeof lines[0]);
-	for (i = 0; i < ENCH_SLOTS && stack->ench[i]; ++i) ench_name(stack, i, lines[count++], sizeof lines[0]);
+	ink[0] = rarity_colour(stack);
+	if (tooltip_tab) {
+		ink[count] = TIP_BLUE;
+		snprintf(lines[count++], sizeof lines[0], "%s", tooltip_tab);
+	}
+	if (stack->item == ITEM_MAP && !stack->name) snprintf(lines[0], sizeof lines[0], "Map #%d", stack->wear & (MAP_MAX - 1));
+	if (stack->item == ITEM_POTION || stack->item == ITEM_SPLASH_POTION) count += potion_lines(stack, lines + count, ink + count);
+	if (stack->item >= ITEM_RECORD_11 && stack->item <= ITEM_RECORD_WARD) {
+		static const char *const discs[] = { "11", "13", "blocks", "cat", "chirp", "far", "mall", "mellohi", "stal", "strad", "wait", "ward" };
+		snprintf(lines[count++], sizeof lines[0], "C418 - %s", discs[stack->item - ITEM_RECORD_11]); /* item.record.*.desc */
+	}
+	count += firework_lines(stack, lines + count, 24 - 1 - count);
 	if (stack->item == ITEM_WRITTEN_BOOK && stack->wear) snprintf(lines[count++], sizeof lines[0], "by Player"); /* book.byAuthor */
+	for (i = 0; i < ENCH_SLOTS && stack->ench[i]; ++i) ench_name(stack, i, lines[count++], sizeof lines[0]);
+	if (is_leather_armor(stack->item) && leather_dyed(stack->tag)) snprintf(lines[count++], sizeof lines[0], "Dyed");
+	if (!is_block_item(stack->item) && item_def(stack->item)->attack && count < 22) {
+		/* the attack attribute, with sharpness worked in: 1.25 for each level */
+		int hundredths = item_def(stack->item)->attack * 100 + 125 * ench_level(stack, EN_SHARPNESS), part = hundredths % 100;
+		++count;
+		ink[count] = TIP_BLUE;
+		if (!part) snprintf(lines[count++], sizeof lines[0], "+%d Attack Damage", hundredths / 100);
+		else if (part % 10 == 0) snprintf(lines[count++], sizeof lines[0], "+%d.%d Attack Damage", hundredths / 100, part / 10);
+		else snprintf(lines[count++], sizeof lines[0], "+%d.%02d Attack Damage", hundredths / 100, part);
+	}
 	for (i = 0; i < count; ++i)
 		if ((f32)font_text_width(lines[i]) > w) w = (f32)font_text_width(lines[i]);
-	h = (f32)(FONT_CELL + (count - 1) * 10);
+	h = (f32)(FONT_CELL + (count - 1) * 10 + (count > 1 ? 2 : 0)); /* the name stands two pixels off the rest */
 	if (x + w + 6.0f > gui_width) x = gui_width - w - 6.0f;
 	if (y < 4.0f) y = 4.0f;
 	draw_gui_box(x - 3.0f, y - 3.0f, w + 6.0f, h + 6.0f, edge);
 	draw_gui_box(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, box);
-	for (i = 0; i < count; ++i) gui_text(lines[i], x, y + (f32)(i * 10), i ? grey : ench_count(stack) ? aqua : MENU_WHITE);
+	for (i = 0; i < count; ++i)
+		if (lines[i][0]) gui_text(lines[i], x, y + (f32)(i * 10 + (i ? 2 : 0)), ink[i]);
 }
 
 /* The runes on an offer, from the standard galactic alphabet at 768,256 on the sheet: a few of the words EnchantmentNameParts draws from. */
@@ -2044,8 +2051,6 @@ static int effect_count(void)
 /* InventoryEffectRenderer: a 140x32 panel for each active effect, left of the inventory, with icon, name, level and time left. */
 static void draw_effect_panels(f32 x, f32 y)
 {
-	static const char *const names[FX_COUNT] = { "", "Speed", "Slowness", "Haste", "Mining Fatigue", "Strength", "Instant Health", "Instant Damage", "Jump Boost", "Nausea",
-		"Regeneration", "Resistance", "Fire Resistance", "Water Breathing", "Invisibility", "Blindness", "Night Vision", "Hunger", "Weakness", "Poison", "Wither", "Health Boost", "Absorption" };
 	static const char *const levels[4] = { "", " II", " III", " IV" };
 	GXColor grey = { 127, 127, 127, 255 };
 	int count = effect_count(), step = count > 5 ? 132 / (count - 1) : 33, id;
@@ -2057,7 +2062,7 @@ static void draw_effect_panels(f32 x, f32 y)
 		gui_bind(&container_texture);
 		gui_sprite(x, y, 140.0f, 32.0f, 0.0f, 166.0f, 140.0f, 32.0f, 1024.0f, 512.0f, MENU_WHITE);
 		gui_sprite(x + 6.0f, y + 7.0f, 18.0f, 18.0f, (f32)(col * 18), (f32)(198 + line * 18), 18.0f, 18.0f, 1024.0f, 512.0f, MENU_WHITE);
-		snprintf(text, sizeof text, "%s%s", names[id], amp >= 1 && amp <= 3 ? levels[amp] : "");
+		snprintf(text, sizeof text, "%s%s", effect_names[id], amp >= 1 && amp <= 3 ? levels[amp] : "");
 		gui_text_shadow(text, x + 28.0f, y + 6.0f, MENU_WHITE);
 		seconds = (int)(effects[id].ticks / 20);
 		snprintf(text, sizeof text, "%d:%02d", seconds / 60, seconds % 60);
@@ -2066,10 +2071,10 @@ static void draw_effect_panels(f32 x, f32 y)
 	}
 }
 
-/* GuiScreenHorseInventory draws the animal in the black window, 17 units to a block with its feet at (51, 60). */
-static void draw_horse_portrait(f32 x, f32 y)
+/* A model in a screen's black window, whose corners are left, top, right and bottom. It is drawn between these two. */
+static void portrait_begin(f32 left, f32 top, f32 right, f32 bottom)
 {
-	Mtx behind, identity;
+	Mtx behind;
 	/* the window painted again from a little further off, which gives the model a depth to be tested against */
 	guMtxScale(behind, 1.05f, 1.05f, 1.05f);
 	GX_LoadPosMtxImm(behind, GX_PNMTX0);
@@ -2078,19 +2083,39 @@ static void draw_horse_portrait(f32 x, f32 y)
 	{
 		GXColor black = { 0, 0, 0, 255 };
 		GX_Begin(GX_QUADS, GX_VTXFMT2, 4);
-		overlay_vertex((x - 24.0f) * GUI_SCALE, (y - 41.0f) * GUI_SCALE, black);
-		overlay_vertex((x + 26.0f) * GUI_SCALE, (y - 41.0f) * GUI_SCALE, black);
-		overlay_vertex((x + 26.0f) * GUI_SCALE, (y + 9.0f) * GUI_SCALE, black);
-		overlay_vertex((x - 24.0f) * GUI_SCALE, (y + 9.0f) * GUI_SCALE, black);
+		overlay_vertex(left * GUI_SCALE, top * GUI_SCALE, black);
+		overlay_vertex(right * GUI_SCALE, top * GUI_SCALE, black);
+		overlay_vertex(right * GUI_SCALE, bottom * GUI_SCALE, black);
+		overlay_vertex(left * GUI_SCALE, bottom * GUI_SCALE, black);
 		GX_End();
 	}
 	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-	mobs_draw_portrait(container_horse_index(), -overlay_half_width + x * GUI_SCALE * overlay_scale_x, overlay_half_height - y * GUI_SCALE * overlay_scale_y, -overlay_depth,
-		17.0f * GUI_SCALE * overlay_scale_x, 17.0f * GUI_SCALE * overlay_scale_y);
+}
+
+static void portrait_end(void)
+{
+	Mtx identity;
 	guMtxIdentity(identity);
 	GX_LoadPosMtxImm(identity, GX_PNMTX0);
 	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
 	GX_SetZCompLoc(GX_TRUE);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+}
+
+/* GuiScreenHorseInventory draws the animal in the black window, 17 units to a block with its feet at (51, 60). */
+static void draw_horse_portrait(f32 x, f32 y)
+{
+	portrait_begin(x - 24.0f, y - 41.0f, x + 26.0f, y + 9.0f);
+	mobs_draw_portrait(container_horse_index(), -overlay_half_width + x * GUI_SCALE * overlay_scale_x, overlay_half_height - y * GUI_SCALE * overlay_scale_y, -overlay_depth,
+		17.0f * GUI_SCALE * overlay_scale_x, 17.0f * GUI_SCALE * overlay_scale_y);
+	portrait_end();
+}
+
+/* GuiInventory.drawEntityOnScreen: the player with the feet at (x, y), size units to a block, looking at the cursor; eyes is how far over the feet the look is taken from. */
+static void draw_player_portrait(f32 x, f32 y, f32 size, f32 eyes, f32 at_x, f32 at_y)
+{
+	player_view_portrait(-overlay_half_width + x * GUI_SCALE * overlay_scale_x, overlay_half_height - y * GUI_SCALE * overlay_scale_y, -overlay_depth,
+		size * GUI_SCALE * overlay_scale_x, size * GUI_SCALE * overlay_scale_y, atanf((x - at_x) / 40.0f), atanf((y - eyes - at_y) / 40.0f));
 }
 
 /* RenderLivingBase.passSpecialRender: the name of a named mob hangs over it while it is pointed at. */
@@ -2116,9 +2141,128 @@ static void draw_name_tag(void)
 	gui_set_transform(0.0f, 0.0f, 0.0f, 1.0f);
 }
 
+/* GuiBeacon, 230 by 219: the buttons of beacon.png's row at 219, the potion icons of the inventory sheet and the four things that pay */
+static void draw_beacon_screen(f32 gui_width, f32 gui_height)
+{
+	static LateTexture late = { .name = "beacon_ui.tpl" };
+	static const int pays[4] = { ITEM_EMERALD, ITEM_DIAMOND, ITEM_GOLD_INGOT, ITEM_IRON_INGOT };
+	GXColor light = { 255, 255, 255, 110 }, label = { 224, 224, 224, 255 };
+	f32 px = floorf((gui_width - 230.0f) * 0.5f), py = floorf((gui_height - 219.0f) * 0.5f);
+	const UiSlot *at = &ui_slots[ui_cursor];
+	int i, primary, secondary;
+	GXTexObj *sheet = sd_late_texture(&late, GX_NEAR);
+	if (!sheet) return;
+	container_beacon_choice(&primary, &secondary);
+	gui_bind(sheet);
+	gui_sprite(px, py, 230.0f, 219.0f, 0.0f, 0.0f, 230.0f, 219.0f, 256.0f, 256.0f, MENU_WHITE);
+	for (i = 0; i < ui_slot_count; ++i) {
+		const UiSlot *s = &ui_slots[i];
+		int button = s->arg, effect, chosen, col, row;
+		f32 x = px + s->x - 3.0f, y = py + s->y - 3.0f, u;
+		if (s->type != UT_OPTION || (button == BEACON_AGAIN && !primary)) continue;
+		effect = button < BEACON_REGEN ? beacon_powers[button] : button == BEACON_REGEN ? FX_REGEN : button == BEACON_AGAIN ? primary : 0;
+		chosen = button < BEACON_REGEN ? primary == effect : button <= BEACON_AGAIN && secondary == effect;
+		u = !container_beacon_button(button) ? 44.0f : chosen ? 22.0f : i == ui_cursor ? 66.0f : 0.0f;
+		gui_bind(sheet);
+		gui_sprite(x, y, 22.0f, 22.0f, u, 219.0f, 22.0f, 22.0f, 256.0f, 256.0f, MENU_WHITE);
+		if (!effect) {
+			gui_sprite(x + 2.0f, y + 2.0f, 18.0f, 18.0f, button == BEACON_DONE ? 90.0f : 112.0f, 220.0f, 18.0f, 18.0f, 256.0f, 256.0f, MENU_WHITE);
+		} else {
+			effect_icon(effect, &col, &row);
+			gui_bind(&container_texture);
+			gui_sprite(x + 2.0f, y + 2.0f, 18.0f, 18.0f, (f32)(col * 18), (f32)(198 + row * 18), 18.0f, 18.0f, 1024.0f, 512.0f, MENU_WHITE);
+		}
+	}
+	gui_text_shadow("Primary Power", px + 62.0f - (f32)font_text_width("Primary Power") * 0.5f, py + 10.0f, label);
+	gui_text_shadow("Secondary Power", px + 169.0f - (f32)font_text_width("Secondary Power") * 0.5f, py + 10.0f, label);
+	for (i = 0; i < 4; ++i) draw_item_icon(pays[i], 0, 0, px + 42.0f + (f32)(i * 22), py + 109.0f);
+	for (i = 0; i < ui_slot_count; ++i) draw_slot_stack(ui_slots[i].stack, px + ui_slots[i].x, py + ui_slots[i].y, 1);
+	draw_container_hints(gui_width, gui_height);
+	if (at->type != UT_OPTION) draw_gui_box(px + at->x, py + at->y, 16.0f, 16.0f, light);
+	if (held_stack.count) draw_slot_stack(&held_stack, px + at->x + 4.0f, py + at->y + 4.0f, 1);
+	else if (at->stack->count) draw_item_tooltip(at->stack, px + at->x + 14.0f, py + at->y - 12.0f, gui_width);
+}
+
+static void creative_sprite(f32 x, f32 y, f32 w, f32 h, f32 tx, f32 ty)
+{
+	gui_sprite(x, y, w, h, tx, ty, w, h, 256.0f, 416.0f, MENU_WHITE);
+}
+
+static void draw_creative_tab(int tab, f32 px, f32 py)
+{
+	const int column = tab % 6, top = tab < 6;
+	creative_sprite(px + (column == 5 ? 167.0f : (f32)(column * 29)), top ? py - 28.0f : py + 132.0f, 28.0f, 32.0f, (f32)(column * 28), (tab == creative_tab ? 32.0f : 0.0f) + (top ? 0.0f : 64.0f));
+}
+
+/* GuiContainerCreative, 195 by 136 with a row of tabs above and below. The sheet is built by tools/prepare_creative_ui.py. */
+static void draw_creative_screen(f32 gui_width, f32 gui_height)
+{
+	static LateTexture late = { .name = "creative_ui.tpl" };
+	GXColor light = { 255, 255, 255, 128 }, label = { 64, 64, 64, 255 };
+	const UiSlot *at = &ui_slots[ui_cursor];
+	const int effect_panels = effect_count(), inventory_tab = creative_tab == CT_INVENTORY;
+	f32 px = floorf(effect_panels ? 160.0f + (gui_width - 395.0f) * 0.5f : (gui_width - 195.0f) * 0.5f), py = floorf((gui_height - 136.0f) * 0.5f);
+	int i;
+	GXTexObj *sheet = sd_late_texture(&late, GX_NEAR);
+	if (sheet) {
+		gui_bind(sheet);
+		for (i = 0; i < CREATIVE_TAB_COUNT; ++i)
+			if (i != creative_tab) draw_creative_tab(i, px, py);
+		creative_sprite(px, py, 195.0f, 136.0f, 0.0f, inventory_tab ? 264.0f : 128.0f);
+		if (creative_tab == CT_SEARCH) creative_sprite(px + 80.0f, py + 4.0f, 90.0f, 12.0f, 0.0f, 400.0f);
+		draw_creative_tab(creative_tab, px, py);
+	} else {
+		/* a card with an older set of textures: plain boxes, so that everything can still be reached */
+		const GXColor panel = { 198, 198, 198, 255 }, well = { 139, 139, 139, 255 }, chosen = { 230, 230, 230, 255 };
+		draw_gui_box(px, py - 28.0f, 195.0f, 192.0f, panel);
+		for (i = 0; i < ui_slot_count; ++i) {
+			const UiSlot *s = &ui_slots[i];
+			if (s->type != UT_SEARCH) draw_gui_box(px + s->x - 1.0f, py + s->y - 1.0f, 18.0f, 18.0f, s->type == UT_TAB && s->arg == creative_tab ? chosen : well);
+		}
+		if (creative_tab == CT_SEARCH) draw_gui_box(px + 80.0f, py + 4.0f, 90.0f, 12.0f, (GXColor){ 0, 0, 0, 255 });
+		gui_text_shadow("creative_ui.tpl is missing on the card:", 8.0f, 4.0f, (GXColor){ 255, 85, 85, 255 });
+		gui_text_shadow("copy the wii-blocks folder again", 8.0f, 14.0f, (GXColor){ 255, 85, 85, 255 });
+	}
+	if (!inventory_tab) {
+		const int last = creative_scroll_max();
+		if (sheet) creative_sprite(px + 175.0f, py + 18.0f + (last ? (f32)(95 * creative_scroll / last) : 0.0f), 12.0f, 15.0f, last ? 232.0f : 244.0f, 0.0f);
+		gui_text(creative_tab_name(creative_tab), px + 8.0f, py + 6.0f, label);
+	}
+	if (creative_tab == CT_SEARCH) gui_text_shadow(creative_search, px + 82.0f, py + 6.0f, MENU_WHITE);
+	if (inventory_tab) {
+		portrait_begin(px + 28.0f, py + 6.0f, px + 60.0f, py + 49.0f);
+		draw_player_portrait(px + 43.0f, py + 45.0f, 20.0f, 30.0f, px + at->x + 8.0f, py + at->y + 8.0f);
+		portrait_end();
+	}
+	for (i = 0; i < ui_slot_count; ++i) {
+		const UiSlot *s = &ui_slots[i];
+		if (s->type == UT_TAB) draw_item_icon(creative_tab_icon(s->arg), 0, 0, px + s->x, py + s->y);
+		else draw_slot_stack(s->stack, px + s->x, py + s->y, 1);
+	}
+	if (effect_panels) draw_effect_panels(px - 124.0f, py);
+	draw_container_hints(gui_width, gui_height);
+	if (at->type == UT_SEARCH) draw_gui_box(px + 80.0f, py + 4.0f, 90.0f, 12.0f, (GXColor){ 255, 255, 255, 70 });
+	else draw_gui_box(px + at->x, py + at->y, 16.0f, 16.0f, light);
+	if (held_stack.count) {
+		draw_slot_stack(&held_stack, px + at->x + 4.0f, py + at->y + 4.0f, 1);
+	} else if (at->type == UT_TAB || at->type == UT_DESTROY) {
+		const char *text = at->type == UT_TAB ? creative_tab_name(at->arg) : "Destroy Item";
+		GXColor box = { 16, 0, 16, 230 }, edge = { 80, 0, 255, 140 };
+		f32 w = (f32)font_text_width(text), x = fminf(px + at->x + 14.0f, gui_width - w - 6.0f), y = fmaxf(py + at->y - 12.0f, 4.0f);
+		draw_gui_box(x - 3.0f, y - 3.0f, w + 6.0f, FONT_CELL + 6.0f, edge);
+		draw_gui_box(x - 2.0f, y - 2.0f, w + 4.0f, FONT_CELL + 4.0f, box);
+		gui_text(text, x, y, MENU_WHITE);
+	} else if (at->stack->count) {
+		const int from = creative_tab == CT_SEARCH && at->type == UT_LIST ? creative_tab_of(at->stack) : -1;
+		tooltip_tab = from >= 0 ? creative_tab_name(from) : NULL;
+		draw_item_tooltip(at->stack, px + at->x + 14.0f, py + at->y - 12.0f, gui_width);
+		tooltip_tab = NULL;
+	}
+}
+
 static void draw_container_screen(void)
 {
-	static const u16 origin[13][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256}, {256, 0}, {768, 384}, {768, 467}, {0, 424} };
+	static const u16 origin[15][2] = { {0, 0}, {0, 0}, {256, 0}, {0, 256}, {256, 256}, {0, 0}, {512, 0}, {768, 0}, {512, 256}, {256, 0}, {768, 384}, {768, 467}, {0, 424} };
 	GXColor dim = { 16, 16, 16, 190 }, light = { 255, 255, 255, 110 }, label = { 64, 64, 64, 255 };
 	f32 gui_width = (f32)viewport_width / GUI_SCALE, gui_height = (f32)viewport_height / GUI_SCALE;
 	f32 panel_h = container_kind == UI_CHEST ? 168.0f : container_kind == UI_HOPPER ? 133.0f : 166.0f;
@@ -2137,9 +2281,17 @@ static void draw_container_screen(void)
 		draw_sign_editor(gui_width, gui_height);
 		return;
 	}
-	if (container_kind == UI_ANVIL && anvil_renaming()) {
+	if (container_typing()) { /* the anvil's name or the creative search */
 		GXColor field = { 40, 40, 40, 255 };
 		draw_keyboard(gui_width, gui_height, field, MENU_WHITE, "B Done");
+		return;
+	}
+	if (container_kind == UI_BEACON) {
+		draw_beacon_screen(gui_width, gui_height);
+		return;
+	}
+	if (container_kind == UI_CREATIVE) {
+		draw_creative_screen(gui_width, gui_height);
 		return;
 	}
 	gui_bind(&container_texture);
@@ -2179,6 +2331,12 @@ static void draw_container_screen(void)
 		gui_sprite(px, py + top, 176.0f, 166.0f - from, 256.0f, from, 176.0f, 166.0f - from, 1024.0f, 512.0f, MENU_WHITE);
 	} else {
 		gui_sprite(px, py, 176.0f, 166.0f, ox, oy, 176.0f, 166.0f, 1024.0f, 512.0f, MENU_WHITE);
+		if (container_kind == UI_INVENTORY) {
+			portrait_begin(px + 26.0f, py + 8.0f, px + 78.0f, py + 78.0f);
+			draw_player_portrait(px + 51.0f, py + 75.0f, 30.0f, 50.0f, px + ui_slots[ui_cursor].x + 8.0f, py + ui_slots[ui_cursor].y + 8.0f);
+			portrait_end();
+			gui_bind(&container_texture);
+		}
 	}
 	if (container_kind == UI_FURNACE && te) {
 		/* flame: burn left of its total, 13 rows rising from the bottom. arrow: cook progress of 24 columns */
@@ -2232,19 +2390,10 @@ static void draw_container_screen(void)
 	}
 }
 
-/* Inventory screen: the creative menu in creative mode, the survival inventory otherwise. */
+/* Whatever screen is open over the game. */
 void draw_inventory_screen(void)
 {
-	if (container_kind) {
-		draw_container_screen();
-		return;
-	}
-	f32 gui_width = (f32)viewport_width / GUI_SCALE;
-	f32 gui_height = (f32)viewport_height / GUI_SCALE;
-	f32 px = floorf((gui_width - LEGACY_PANEL_W) * 0.5f);
-	f32 py = floorf((gui_height - LEGACY_PANEL_H) * 0.5f);
-	if (survival_active) draw_survival_inventory(px, py);
-	else draw_creative_menu(px, py);
+	if (container_kind) draw_container_screen();
 }
 
 /* Status line at the bottom of the screen; must be called between begin_gui and end_gui. */

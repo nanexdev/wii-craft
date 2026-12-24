@@ -41,6 +41,7 @@ typedef struct {
 	f64 column_y, column_step;
 	f64 column_frac[NOISE_COLUMN_MAX], column_fade[NOISE_COLUMN_MAX];
 	u8 column_cell[NOISE_COLUMN_MAX];
+	u8 column_run[NOISE_COLUMN_MAX]; /* the first of the samples in a row that share this one's cell: the gradients are worked out there */
 } ImprovedNoise;
 
 void improved_init(ImprovedNoise *noise, JavaRandom *rand);
@@ -57,6 +58,14 @@ typedef struct {
 } OctaveNoise;
 
 void octave_init(OctaveNoise *noise, JavaRandom *rand, int count);
+/* The same without the first octaves, which are the finest and the weakest: octave o counts 2^o. For land seen from far off. */
+void octave_populate_from(OctaveNoise *noise, int first, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz);
+/*
+ * One column of the same noise from y 0 up, at the heights whose bit is set in want alone: every one of them comes to the bit what octave_populate
+ * gives there. The others are left as they are in arr. count is how many heights the whole column has. Height 32 and above are always worked out.
+ */
+void octave_column(OctaveNoise *noise, int first, f64 *arr, f64 x, f64 z, int count, u32 want, f64 fx, f64 fy, f64 fz);
+void octave_column_add(OctaveNoise *noise, int first, int end, f64 *arr, f64 x, f64 z, int count, u32 want, f64 fx, f64 fy, f64 fz); /* only the octaves before end, on top of what is there */
 /* awk.a(double[], x, y, z, sx, sy, sz, fx, fy, fz). Zeroes arr first. */
 void octave_populate(OctaveNoise *noise, f64 *arr, f64 x, f64 y, f64 z, int sx, int sy, int sz, f64 fx, f64 fy, f64 fz);
 /* 2D awk.a(double[], x, z, sx, sz, fx, fz, amp). y is fixed at 10 and fy at 1.0, as in 1.7.10. amp is not used. */

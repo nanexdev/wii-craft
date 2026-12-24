@@ -41,6 +41,7 @@ typedef struct {
 	f32 health;
 	f32 walk; /* limb swing phase, radians */
 	f32 age; /* active ticks, used by always-animating segmented mobs */
+	f32 far_time; /* entityAge: ticks since the player was last within 32 blocks */
 	f32 walk_amount; /* 0 standing to 1 walking, follows speed like Minecraft limbSwingAmount */
 	f32 move_speed; /* blocks per tick moved this tick */
 	f32 ambient_timer; /* ticks until the next random mob sound */
@@ -50,6 +51,8 @@ typedef struct {
 	f32 think; /* ticks until the next decision */
 	f32 timer; /* ticks left in the idle, wander or flee state */
 	f32 attack_cd; /* ticks until the next melee hit */
+	u8 age_seen; /* has had a tick, so that one born in water does not splash */
+	f32 last_speed; /* what it walked at last, blocks a tick */
 	f32 fuse; /* creeper fuse, ticks */
 	s8 swell; /* EntityCreeper's state: 1 while the fuse burns, otherwise it burns back down */
 	u8 ignited; /* lit with flint and steel: nothing puts it out */
@@ -66,7 +69,7 @@ typedef struct {
 	f32 door_time; /* ticks spent on the door */
 	f32 reinforce; /* a zombie's chance to call another when struck, on hard */
 	f32 cure_time; /* zombie villager: ticks to being a villager again, 0 when not being cured */
-	f32 summon_time; /* silverfish: ticks until it wakes the ones hidden near */
+	f32 summon_time; /* silverfish: ticks until it wakes the ones hidden near; pigman: ticks until it cries out in anger */
 	f32 born_time; /* wither: ticks left swelling and unhurtable after it is built */
 	f32 break_time; /* wither: ticks after a blow until it breaks what is round it */
 	u8 effect; /* a spider's lasting potion on hard: 1 speed, 2 strength, 3 regeneration, 4 invisibility */
@@ -158,6 +161,9 @@ typedef struct {
 	u8 wet, shaking; /* wolf: soaked, and shaking it off */
 	u8 perch; /* cat: 1 making for a chest, bed or furnace, 2 sitting on it */
 	f32 shake; /* wolf: timeWolfIsShaking, 0 to 2 */
+	u8 seat; /* 1 + the minecart it sits in */
+	f32 credit; /* recentlyHit: ticks the player still gets the credit for its death */
+	f32 rose_time; /* iron golem: ticks left holding a poppy out to a villager */
 	f32 graze, graze_time; /* horse: head lowered 0 to 1, and ticks spent eating */
 	f32 perch_time; /* cat: ticks left on its seat */
 	int post[3]; /* the fence a leash is tied to */
@@ -188,6 +194,10 @@ enum { HORSE_HORSE, HORSE_DONKEY, HORSE_MULE, HORSE_ZOMBIE, HORSE_SKELETON };
 #define PACK_MAX 32
 enum { LEASH_NONE, LEASH_PLAYER, LEASH_POST };
 void mobs_spawn_egg(int kind, f32 x, f32 y, f32 z);
+/* ItemMonsterPlacer: the same from an egg in someone's hand. The mob takes the egg's name and makes itself heard. 0 when there is no room for another mob. */
+int mobs_use_egg(int kind, u8 name, f32 x, f32 y, f32 z);
+/* a trading villager says yes or no; made for a trade that went through */
+void mobs_villager_answers(int id, int yes, int made);
 int mobs_spawn_villager(f32 x, f32 y, f32 z, int profession); /* 0 when every mob slot is taken */
 /* A newborn of the kind, as a chick from a thrown egg. */
 void mobs_spawn_baby(int kind, f32 x, f32 y, f32 z);
@@ -196,6 +206,7 @@ f32 mobs_head_height(u8 kind);
 int mobs_is_baby(const Mob *m);
 /* Right click on the mob under the crosshair: feeding, shearing, dyeing. Returns 1 when the click was used. */
 int mobs_use_view(void);
+int mobs_use_repeats(void); /* holding the button on the mob in view uses the item again */
 int mobs_dye_colour(int item);
 /* Riding a saddled pig or a horse. */
 int mobs_riding(void);
@@ -208,6 +219,7 @@ void mobs_carrot_boost(void);
 void mobs_ride_input(f32 forward, f32 strafe, int jump);
 /* The horse being ridden, or NULL. */
 const Mob *mobs_ridden_horse(void);
+int mobs_ridden(int index); /* the player sits on this one */
 /* The held charge of a horse's jump, 0 to 1. */
 f32 mobs_jump_charge(void);
 /* Opens the screen of the tamed horse under the rider, if on one. Returns 1 when it did. */
@@ -260,6 +272,8 @@ typedef struct {
 	u8 chase_player, force, slowed, head_hit;
 } MobBoss;
 const MobBoss *mobs_boss_state(const Mob *m);
+int mobs_dragon_lives(void); /* the one of the End, dying included */
+void mobs_dragon_load(void); /* reads its sheets from the card */
 void mobs_dragon_trail(const Mob *m, int back, f32 out[2]);
 /* Lets the silverfish of an infested block out into its cell. */
 void mobs_hatch_egg(int x, int y, int z);
@@ -309,6 +323,8 @@ void mobs_shot_by_mob(int index, int shooter); /* after another mob's arrow has 
 void mobs_push(int index, f32 vx, f32 vy, f32 vz);
 /* A pumpkin was just placed at the cell: when two snow blocks lie under it, they and the pumpkin become a snow golem. Returns 1 when they did. */
 int mobs_try_build_golem(int x, int y, int z);
+void mobs_build_puffs(int x, int y, int z);
+void mobs_villager_pleased(int id); /* the green sparks of a villager with new offers */
 void setup_mob_pipeline(void);
 /* The horse of its screen, at an overlay point with the given size of a block. */
 void mobs_draw_portrait(int index, f32 x, f32 y, f32 z, f32 unit_x, f32 unit_y);
@@ -321,6 +337,8 @@ void mobs_hurt_blast(int index, f32 amount, f32 from_x, f32 from_z, int knock);
 void mobs_hurt_from(int index, f32 amount, f32 from_x, f32 from_z, int by_player); /* head pivot height above the feet, blocks; 0 if none */
 /* The light a spawn sees, block or daylight. */
 int mob_spawn_light(int x, int y, int z);
+/* Whether a mob spawner may put this kind at the cell: room for it, and the light and ground the kind asks for. */
+int mobs_spawner_fits(int kind, int x, int y, int z);
 /* The number a villager trades under, given out the first time, and its profession 0 to 4; 0 when it will not trade. */
 int mobs_trader(int index, int *profession);
 void mobs_draw_miniature(int kind, f32 x, f32 y, f32 z, f32 turn);

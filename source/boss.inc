@@ -4,7 +4,8 @@
 
 #define WITHER_BORN_TICKS 220.0f
 #define BOSS_DEG (180.0f / MOB_PI)
-#define BOSS_Y_SHIFT ((f32)(SEA_LEVEL - 63)) /* heights the game fixes, moved with this world's lower sea */
+/* heights the game fixes, moved with the lower sea of this Overworld; the other dimensions have the game's own */
+#define BOSS_Y_SHIFT (world_dimension == DIM_OVERWORLD ? SEA_LEVEL - 63 : 0)
 
 static MobBoss bosses[MOB_MAX];
 /* boss_blasting, declared above in mobs.c: the damage being dealt comes from an explosion */
@@ -302,8 +303,8 @@ static void wither_step(Mob *m, MobBoss *b, int hostile_on)
 	for (i = 0; i < 3; ++i) {
 		f32 h[3];
 		wither_head_at(m, i, h);
-		spawn_smoke(h[0] + (mob_rand() - 0.5f) * 0.6f, h[1] + (mob_rand() - 0.5f) * 0.6f, h[2] + (mob_rand() - 0.5f) * 0.6f, 0.0f, 0.0f, 0.0f, 1.0f);
-		if (armoured && mob_rand_int(4) == 0) spawn_spark(h[0], h[1], h[2], 0.0f, 0.0f, 0.0f, 0xb2b27fu);
+		spawn_smoke(h[0] + mob_gauss() * 0.3f, h[1] + mob_gauss() * 0.3f, h[2] + mob_gauss() * 0.3f, 0.0f, 0.0f, 0.0f, 1.0f);
+		if (armoured && mob_rand_int(4) == 0) spawn_spell(h[0] + mob_gauss() * 0.3f, h[1] + mob_gauss() * 0.3f, h[2] + mob_gauss() * 0.3f, 0.0f, 0.0f, 0.0f, 0xb2b27fu, 0);
 	}
 }
 
@@ -346,7 +347,7 @@ static void dragon_new_target(Mob *m, MobBoss *b)
 	}
 	do {
 		b->target[0] = mob_rand() * 120.0f - 60.0f;
-		b->target[1] = 70.0f + mob_rand() * 50.0f + BOSS_Y_SHIFT;
+		b->target[1] = 70.0f + mob_rand() * 50.0f + (f32)BOSS_Y_SHIFT;
 		b->target[2] = mob_rand() * 120.0f - 60.0f;
 		dx = m->x - b->target[0]; dy = m->y - b->target[1]; dz = m->z - b->target[2];
 	} while (dx * dx + dy * dy + dz * dz <= 100.0f);
@@ -368,12 +369,12 @@ static int dragon_destroy(const f32 part[5])
 		for (y = y0; y <= y1; ++y)
 			for (z = z0; z <= z1; ++z) {
 				int block = block_at(x, y, z);
-				if (block == BLOCK_AIR) continue;
+				if (block == BLOCK_AIR || (block == BLOCK_FIRE && in_end())) continue; /* the crystals light theirs again at once */
 				if (block == BLOCK_OBSIDIAN || block == BLOCK_END_STONE || block == BLOCK_BEDROCK) { held = 1; continue; }
 				set_block(x, y, z, BLOCK_AIR);
 				broke = 1;
 			}
-	if (broke) spawn_explode_puff(part[0] - part[3] * 0.5f + mob_rand() * part[3], part[1] + mob_rand() * part[4], part[2] - part[3] * 0.5f + mob_rand() * part[3], 0.0f, 0.0f, 0.0f);
+	if (broke) blast_effect(part[0] - part[3] * 0.5f + mob_rand() * part[3], part[1] + mob_rand() * part[4], part[2] - part[3] * 0.5f + mob_rand() * part[3], 1.0f); /* largeexplode */
 	return held;
 }
 
@@ -387,6 +388,14 @@ static void dragon_wing_push(const f32 wing[5], const f32 body[5])
 	dz = player_z - body[2];
 	d2 = fmaxf(dx * dx + dz * dz, 0.01f);
 	player_knockback(player_x - dx / d2, player_z - dz / d2);
+}
+
+/* The crystal goes out of the world with its chunk. */
+static void dragons_let_go(const Mob *crystal)
+{
+	int i;
+	for (i = 0; i < MOB_MAX; ++i)
+		if (mobs[i].active && mobs[i].kind == MOB_ENDER_DRAGON && mobs[i].boss_init && bosses[i].crystal == (s16)(crystal - mobs)) bosses[i].crystal = -1;
 }
 
 /* EntityDragon.onLivingUpdate, one tick. */
@@ -484,10 +493,10 @@ static void dragon_step(Mob *m, MobBoss *b, int hostile_on)
 	b->slowed = (u8)(dragon_destroy(part[0]) | dragon_destroy(part[1]));
 }
 
-/* EntityDragon.createEnderPortal without the portal blocks themselves, which lead to a dimension this world does not have: the bedrock basin, the pillar, its torches and the egg. */
+/* EntityDragon.createEnderPortal: the bedrock basin with the way home in it, the pillar, its torches and the egg. */
 static void dragon_podium(int x, int z)
 {
-	const int base = SEA_LEVEL + 1; /* the game's 64, one above its sea */
+	const int base = 64 + BOSS_Y_SHIFT;
 	int dx, dy, dz;
 	for (dy = -1; dy <= 32; ++dy)
 		for (dx = -4; dx <= 4; ++dx)
@@ -496,7 +505,8 @@ static void dragon_podium(int x, int z)
 				if (d > 12.25f) continue;
 				if (dy < 0) { if (d <= 6.25f) set_block(x + dx, base + dy, z + dz, BLOCK_BEDROCK); }
 				else if (dy == 0 && d > 6.25f) set_block(x + dx, base, z + dz, BLOCK_BEDROCK);
-				else set_block(x + dx, base + dy, z + dz, BLOCK_AIR);
+				else if (dy == 0) set_block(x + dx, base, z + dz, BLOCK_END_PORTAL);
+				else if (block_at(x + dx, base + dy, z + dz) != BLOCK_AIR) set_block(x + dx, base + dy, z + dz, BLOCK_AIR);
 			}
 	for (dy = 0; dy < 4; ++dy) set_block(x, base + dy, z, BLOCK_BEDROCK);
 	set_block(x - 1, base + 2, z, BLOCK_TORCH_EAST);
@@ -519,12 +529,13 @@ static void dragon_death(Mob *m, f32 ticks)
 	b->yaw = 180.0f - m->body_yaw * BOSS_DEG;
 	for (t = was + 1; t <= now && t <= 200; ++t) {
 		if (t == 1) mob_say(m, SOUND_MOB_DEATH_BIG);
-		if (t >= 180) spawn_explode_puff(m->x + (mob_rand() - 0.5f) * 8.0f, m->y + 2.0f + (mob_rand() - 0.5f) * 4.0f, m->z + (mob_rand() - 0.5f) * 8.0f, 0.0f, 0.0f, 0.0f);
+		if (t >= 180) blast_effect(m->x + (mob_rand() - 0.5f) * 8.0f, m->y + 2.0f + (mob_rand() - 0.5f) * 4.0f, m->z + (mob_rand() - 0.5f) * 8.0f, 6.0f); /* hugeexplosion */
 		if (t > 150 && t % 5 == 0 && survival_active) spawn_entity_xp(m->x, m->y, m->z, 1000);
 		if (t == 200) {
 			if (survival_active) spawn_entity_xp(m->x, m->y, m->z, 2000);
 			dragon_podium(floor_to_int(m->x), floor_to_int(m->z));
 			m->active = 0;
+			if (in_end()) music_play_game(survival_active); /* the quiet after it */
 			return;
 		}
 	}

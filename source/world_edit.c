@@ -1,3 +1,5 @@
+#include <math.h>
+#include "portal.h"
 #include "trade.h"
 #include "redstone.h"
 #include "farming.h"
@@ -11,11 +13,26 @@
 #include "caves.h"
 #include "gameplay.h"
 #include "items.h"
+#include "particles.h"
+#include "sound.h"
 #include "lighting.h"
 #include "state.h"
 #include "world.h"
 
 static void fluid_mix(int kind, int x, int y, int z);
+
+void water_steams(int x, int y, int z)
+{
+	int i;
+	sound_play_fizz_at((f32)x + 0.5f, (f32)y + 0.5f, (f32)z + 0.5f);
+	for (i = 0; i < 8; ++i) spawn_smoke((f32)x + (f32)(rand() & 255) / 256.0f, (f32)y + (f32)(rand() & 255) / 256.0f, (f32)z + (f32)(rand() & 255) / 256.0f, 0.0f, 0.0f, 0.0f, 2.5f);
+}
+
+void set_fluid_rules(void)
+{
+	fluid_delay_ms[FLUID_LAVA] = in_nether() ? NETHER_LAVA_FLOW_MS : LAVA_FLOW_MS;
+	fluid_drop[FLUID_LAVA] = in_nether() ? NETHER_LAVA_DROP : LAVA_DROP;
+}
 
 /* Every change is stored as a world-coordinate edit, whether or not its chunk is loaded, so it survives unloading and fluid flow across chunk borders.
  * An unloaded chunk picks the edit up when it generates. A loaded chunk is updated in place. */
@@ -29,7 +46,7 @@ static void write_block(int world_x, int y, int world_z, BlockId block)
 	chunk_z = chunk_coordinate(world_z);
 	local_x = world_x - chunk_x * CHUNK_SIZE;
 	local_z = world_z - chunk_z * CHUNK_SIZE;
-	chunk = find_chunk(chunk_x, chunk_z);
+	chunk = find_ready_chunk(chunk_x, chunk_z);
 	if (chunk) {
 		old = chunk_block(chunk, local_x, y, local_z);
 		if (old == block) return;
@@ -53,8 +70,9 @@ static void write_block(int world_x, int y, int world_z, BlockId block)
 		decor_removed(old, world_x, y, world_z, data);
 	}
 	if (old == BLOCK_PISTON_HEAD || old == BLOCK_PISTON_BASE || old == BLOCK_STICKY_PISTON_BASE) redstone_removed(old, block, world_x, y, world_z, bdata_get(world_x, y, world_z));
+	if (is_vine(old) && (bdata_get(world_x, y, world_z) & VINE_WALLS)) bdata_set(world_x, y, world_z, 0); /* the walls of the vine that was here */
 	if ((block_def(old)->flags & BF_DATA) && !(block_def(block)->flags & BF_DATA)) bdata_set(world_x, y, world_z, 0);
-	if ((old == BLOCK_DISPENSER || old == BLOCK_DROPPER || old == BLOCK_HOPPER || old == BLOCK_TRAPPED_CHEST) && block != old) tile_block_removed(world_x, y, world_z);
+	if ((old == BLOCK_DISPENSER || old == BLOCK_DROPPER || old == BLOCK_HOPPER || old == BLOCK_TRAPPED_CHEST || old == BLOCK_BEACON || old == BLOCK_BREWING_STAND) && block != old) tile_block_removed(world_x, y, world_z);
 	if ((old == BLOCK_CHEST && block != BLOCK_CHEST) || ((old == BLOCK_FURNACE || old == BLOCK_FURNACE_LIT) && block != BLOCK_FURNACE && block != BLOCK_FURNACE_LIT)) tile_block_removed(world_x, y, world_z);
 	if ((old == BLOCK_SIGN_STANDING || old == BLOCK_SIGN_WALL) && block != BLOCK_SIGN_STANDING && block != BLOCK_SIGN_WALL) sign_removed(world_x, y, world_z);
 	mark_neighbourhood_dirty(world_x, world_z);
@@ -85,7 +103,7 @@ static void queue_fluid_update(int kind, int x, int y, int z)
 	index = (queue->head + queue->count) % FLUID_QUEUE_SIZE;
 	update = &queue->entries[index];
 	update->x = x;
-	update->y = (u8)y;
+	update->y = (u32)y;
 	update->z = z;
 	update->due = gettime() + millisecs_to_ticks(fluid_delay_ms[kind]);
 	++queue->count;
@@ -128,7 +146,7 @@ static int water_beside(int x, int ground_y, int z)
 int plant_can_stand(int block, int x, int y, int z)
 {
 	int ground = block_at(x, y - 1, z);
-	if (!plant_ground_ok(block, ground)) return 0;
+	if (!plant_ground_holds(block, ground)) return 0;
 	if (block == BLOCK_CACTUS) return cactus_sides_clear(x, y, z);
 	if (block == BLOCK_SUGAR_CANE && ground != BLOCK_SUGAR_CANE) return water_beside(x, y - 1, z);
 	return 1;
@@ -141,11 +159,11 @@ static int block_supported(int block, int x, int y, int z)
 	if (device_supported(block, x, y, z) >= 0) return device_supported(block, x, y, z);
 	if (decor_supported(block, x, y, z) >= 0) return decor_supported(block, x, y, z);
 	if (redstone_supported(block, x, y, z) >= 0) return redstone_supported(block, x, y, z);
-	if (block_def(block)->flags & BF_STANDS) return is_solid(block_at(x, y - 1, z));
-	if (block_def(block)->flags & BF_FLOATING) return 1; /* vines keep hanging in the air once placed */
+	if (block_def(block)->flags & BF_STANDS) return torch_floor_ok(block_at(x, y - 1, z));
+	if (block_def(block)->flags & BF_FLOATING) return vine_settle(x, y, z);
 	if (is_plant(block) || block == BLOCK_CACTUS) return plant_can_stand(block, x, y, z);
 	if (side < 0) return 1;
-	return is_solid(block_at(x + wall_dx[side], y, z + wall_dz[side]));
+	return wall_holds(block, block_at(x + wall_dx[side], y, z + wall_dz[side]));
 }
 
 /* Breaks torches, wall sprites and plants next to a changed cell that lost their support. A broken plant can hold one above it, so that cell is rechecked. */
@@ -177,13 +195,13 @@ static void break_unsupported_blocks(int x, int y, int z)
 		/* what hung on a block that went falls as its item; a door drops from its lower half only */
 		if (survival_active && device && !(door && (bdata_get(tx, ty, tz) & 1))) spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, block == BLOCK_OAK_DOOR ? ITEM_WOODEN_DOOR : block == BLOCK_IRON_DOOR ? ITEM_IRON_DOOR : (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) ? ITEM_SIGN : block, 1);
 		if (survival_active && farm_is_crop(block)) farm_harvest(block, tx, ty, tz);
-		else if (survival_active && !device && block != BLOCK_SUGAR_CANE && block != BLOCK_CACTUS && block != BLOCK_TALL_GRASS && block != BLOCK_FERN && block != BLOCK_DEAD_BUSH && !(block_def(block)->flags & BF_NO_DROP)) {
+		else if (survival_active && !device && block != BLOCK_SUGAR_CANE && block != BLOCK_CACTUS && block != BLOCK_TALL_GRASS && block != BLOCK_FERN && block != BLOCK_DEAD_BUSH && !is_vine(block) && !(block_def(block)->flags & BF_NO_DROP)) {
 			/* torches, ladders and flowers come away as items */
 			int drop = block_def(block)->drop ? block_def(block)->drop : block;
 			spawn_entity_item((f32)tx + 0.5f, (f32)ty + 0.3f, (f32)tz + 0.5f, drop, 1);
 		}
 		write_block(tx, ty, tz, BLOCK_AIR);
-		if (plant || door) break_unsupported_blocks(tx, ty, tz);
+		if (plant || door || is_vine(block)) break_unsupported_blocks(tx, ty, tz);
 	}
 }
 
@@ -211,6 +229,7 @@ void set_block(int world_x, int y, int world_z, BlockId block)
 	if (is_fluid(block)) fluid_mix(fluid_kind(block), world_x, y, world_z);
 	blockticks_changed(world_x, y, world_z, old, block);
 	redstone_changed(world_x, y, world_z, old, block);
+	portal_changed(world_x, y, world_z, old, block);
 	if (block == BLOCK_MOB_SPAWNER) spawner_register(world_x, y, world_z);
 }
 
@@ -361,6 +380,14 @@ static void fluid_mix(int kind, int x, int y, int z)
 		else target = source ? BLOCK_STONE : BLOCK_COBBLESTONE;
 		write_block(nx, ny, nz, (u8)target);
 		if (block_at(nx, ny, nz) == other) continue; /* the edit list is full */
+		{
+			/* BlockLiquid.triggerLavaMixEffects */
+			f32 dx = (f32)nx + 0.5f - player_x, dy = (f32)ny + 0.5f - player_y, dz = (f32)nz + 0.5f - player_z;
+			if (dx * dx + dy * dy + dz * dz < 256.0f) {
+				sound_play_fizz_at((f32)nx + 0.5f, (f32)ny + 0.5f, (f32)nz + 0.5f);
+				for (k = 0; k < 8; ++k) spawn_smoke((f32)nx + (f32)(rand() & 255) / 256.0f, (f32)ny + 1.2f, (f32)nz + (f32)(rand() & 255) / 256.0f, 0.0f, 0.0f, 0.0f, 2.5f);
+			}
+		}
 		for (k = 0; k < FLUID_COUNT; ++k) queue_fluid_neighbors(k, nx, ny, nz);
 		begin_fluid_view(x, y, z);
 	}
@@ -374,7 +401,7 @@ static void update_fluid_cell(int kind, int x, int y, int z)
 	block = fluid_block(x, y, z);
 	if (block == fluid_source(kind) || is_collidable(block) || is_partial(block) || is_torch(block) || is_wall_sprite(block)) return;
 	if (is_fluid(block) && fluid_kind(block) != kind) return;
-	if (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL) return; /* a sign holds back liquid */
+	if (block == BLOCK_SIGN_STANDING || block == BLOCK_SIGN_WALL || block == BLOCK_NETHER_PORTAL) return; /* these hold back liquid */
 	if (should_become_source(kind, x, y, z)) desired = fluid_source(kind);
 	else desired = fluid_for_amount(kind, fluid_supply(kind, x, y, z));
 	if (is_fluid(desired) && fluid_kind(desired) == kind) fluid_mix(kind, x, y, z);
@@ -435,13 +462,61 @@ void queue_boundary_water(int chunk_x, int chunk_z)
 	for (side = 0; side < 4; ++side) {
 		WorldChunk *neighbor = find_chunk(chunk_x + dirs[side][0], chunk_z + dirs[side][1]);
 		if (!neighbor) continue;
-		for (i = 0; i < CHUNK_SIZE; ++i)
+		/* A flow looks up to five cells about it. Past the edge of what is loaded everything reads as open, and lava would leave its course. */
+		if (!find_chunk(chunk_x, chunk_z)) continue;
+		/* The springs of the Nether come ready run down, cut off where their square of chunks ends. Only what somebody let loose still has a way to go: left to run on, every new chunk would add its share of block edits. */
+		if (in_nether() && first_chunk_edit(neighbor->chunk_x, neighbor->chunk_z) < 0) continue;
+		int first = 0, last = CHUNK_SIZE;
+		{
+			const int ax = dirs[side][1], az = dirs[side][0]; /* along the edge */
+			if (!find_chunk(chunk_x - abs(ax), chunk_z - abs(az)) || !find_chunk(neighbor->chunk_x - abs(ax), neighbor->chunk_z - abs(az))) first = 5;
+			if (!find_chunk(chunk_x + abs(ax), chunk_z + abs(az)) || !find_chunk(neighbor->chunk_x + abs(ax), neighbor->chunk_z + abs(az))) last = CHUNK_SIZE - 5;
+		}
+		for (i = first; i < last; ++i)
 			for (y = 0; y < CHUNK_HEIGHT; ++y) {
 				int local_x = side == 0 ? CHUNK_SIZE - 1 : (side == 1 ? 0 : i);
 				int local_z = side == 2 ? CHUNK_SIZE - 1 : (side == 3 ? 0 : i);
 				int block = chunk_block(neighbor, local_x, y, local_z);
-				if (is_fluid(block) && fluid_amount(block) < 8)
-					queue_fluid_update(fluid_kind(block), neighbor->chunk_x * CHUNK_SIZE + local_x, y, neighbor->chunk_z * CHUNK_SIZE + local_z);
+				if (is_fluid(block) && fluid_amount(block) < 8) {
+					const int x = neighbor->chunk_x * CHUNK_SIZE + local_x, z = neighbor->chunk_z * CHUNK_SIZE + local_z;
+					if (!in_nether() || block_edited(x, y, z)) queue_fluid_update(fluid_kind(block), x, y, z);
+				}
 			}
 	}
+}
+
+/* BlockLiquid.getFlowVector for water: the way it runs at a cell, a unit vector, or nothing where it stands still. */
+int water_current(int x, int y, int z, f32 out[3])
+{
+	static const s8 side[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+	int here = block_at(x, y, z), level, i, above;
+	f32 len;
+	out[0] = out[1] = out[2] = 0.0f;
+	if (!is_fluid(here) || fluid_kind(here) != FLUID_WATER) return 0;
+	above = block_at(x, y + 1, z);
+	above = is_fluid(above) && fluid_kind(above) == FLUID_WATER; /* falling, which counts as full */
+	level = above ? 0 : 8 - fluid_amount(here);
+	for (i = 0; i < 4; ++i) {
+		int nx = x + side[i][0], nz = z + side[i][1], b = block_at(nx, y, nz), step;
+		if (is_fluid(b) && fluid_kind(b) == FLUID_WATER) step = 8 - fluid_amount(b) - level;
+		else {
+			if (is_solid(b)) continue;
+			b = block_at(nx, y - 1, nz);
+			if (!is_fluid(b) || fluid_kind(b) != FLUID_WATER) continue;
+			step = 8 - fluid_amount(b) - (level - 8);
+		}
+		out[0] += (f32)(side[i][0] * step);
+		out[2] += (f32)(side[i][1] * step);
+	}
+	len = sqrtf(out[0] * out[0] + out[2] * out[2]);
+	if (len > 0.001f) { out[0] /= len; out[2] /= len; }
+	if (above && here != BLOCK_WATER_SOURCE) {
+		/* a fall along a wall drags down */
+		for (i = 0; i < 4 && !is_solid(block_at(x + side[i][0], y, z + side[i][1])); ++i);
+		if (i < 4) out[1] = -6.0f;
+	}
+	len = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+	if (len < 0.001f) return 0;
+	for (i = 0; i < 3; ++i) out[i] /= len;
+	return 1;
 }

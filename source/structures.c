@@ -24,6 +24,7 @@ typedef struct { s32 x0, y0, z0, x1, y1, z1; } Box;
 typedef struct {
 	u8 type, depth, flags, extra;
 	s8 dir;
+	s32 seed; /* of the ragged end of a fortress bridge */
 	Box box;
 } Piece;
 
@@ -46,7 +47,7 @@ typedef struct {
 	JavaRandom rng;
 } Ctx;
 
-enum { ST_MINESHAFT, ST_VILLAGE, ST_STRONGHOLD, ST_TEMPLE };
+enum { ST_MINESHAFT, ST_VILLAGE, ST_STRONGHOLD, ST_TEMPLE, ST_FORTRESS };
 
 #define STARTS_CACHED 12
 static Start starts[STARTS_CACHED];
@@ -81,10 +82,17 @@ static s64 rand_long(JavaRandom *rng) { s64 hi = jrand_next(rng, 32); return (hi
 /* MapGenBase: the stream of one origin chunk. */
 static void origin_seed(JavaRandom *rng, int cx, int cz)
 {
-	s64 xs, zs;
-	jrand_set_seed(rng, (u64)world_seed);
-	xs = rand_long(rng);
-	zs = rand_long(rng);
+	static s64 xs, zs;
+	static u32 seed;
+	static int known;
+	/* the two factors depend on the world only, and a mineshaft step asks for 289 origins */
+	if (!known || seed != world_seed) {
+		jrand_set_seed(rng, (u64)world_seed);
+		xs = rand_long(rng);
+		zs = rand_long(rng);
+		seed = world_seed;
+		known = 1;
+	}
 	jrand_set_seed(rng, ((u64)(s64)cx * (u64)xs) ^ ((u64)(s64)cz * (u64)zs) ^ (u64)world_seed);
 }
 
@@ -223,6 +231,13 @@ static void fill_dome(const Ctx *c, int x0, int y0, int z0, int x1, int y1, int 
 }
 
 /* isLiquidInStructureBoundingBox: any liquid on the shell one wider than the piece, inside this chunk. */
+/* Liquid that keeps a piece from being built. The lava that fills this world's deep caves does not count: the game has none as high as the port's structures reach down to. */
+static int wet_cell(const Ctx *c, int x, int y, int z)
+{
+	int block = cell_get(c, x, y, z);
+	return is_fluid(block) && !(y <= CARVE_LAVA_Y && fluid_kind(block) == fluid_kind(BLOCK_LAVA_SOURCE));
+}
+
 static int piece_wet(const Ctx *c)
 {
 	const Box *b = &c->p->box;
@@ -231,13 +246,13 @@ static int piece_wet(const Ctx *c)
 	int x, y, z;
 	for (x = x0; x <= x1; ++x)
 		for (z = z0; z <= z1; ++z)
-			if (is_fluid(cell_get(c, x, y0, z)) || is_fluid(cell_get(c, x, y1, z))) return 1;
+			if (wet_cell(c, x, y0, z) || wet_cell(c, x, y1, z)) return 1;
 	for (x = x0; x <= x1; ++x)
 		for (y = y0; y <= y1; ++y)
-			if (is_fluid(cell_get(c, x, y, z0)) || is_fluid(cell_get(c, x, y, z1))) return 1;
+			if (wet_cell(c, x, y, z0) || wet_cell(c, x, y, z1)) return 1;
 	for (z = z0; z <= z1; ++z)
 		for (y = y0; y <= y1; ++y)
-			if (is_fluid(cell_get(c, x0, y, z)) || is_fluid(cell_get(c, x1, y, z))) return 1;
+			if (wet_cell(c, x0, y, z) || wet_cell(c, x1, y, z)) return 1;
 	return 0;
 }
 
@@ -285,6 +300,11 @@ static void fill_down(const Ctx *c, int x, int y, int z, int block)
 static void loot_roll(JavaRandom *rng, const LootEntry *table, int count, int rolls, ItemStack *slots, int size)
 {
 	int i, k, total = 0;
+	/* ItemEnchantedBook's entry is made once for a chest: every book in it is the same */
+	ItemStack book = { 0 };
+	book.item = ITEM_ENCHANTED_BOOK;
+	book.count = 1;
+	ench_random_book(&book);
 	for (k = 0; k < count; ++k) total += table[k].weight;
 	for (i = 0; i < rolls; ++i) {
 		int r = rand_int(rng, total), n;
@@ -293,9 +313,7 @@ static void loot_roll(JavaRandom *rng, const LootEntry *table, int count, int ro
 		n = table[k].min + rand_int(rng, table[k].max - table[k].min + 1);
 		stack.item = table[k].item;
 		stack.count = 1;
-		if (stack.item == ITEM_ENCHANTED_BOOK) {
-			ench_random_book(&stack);
-		}
+		if (stack.item == ITEM_ENCHANTED_BOOK) stack = book;
 		if (item_stack_max(stack.item) >= n) {
 			stack.count = (u8)n;
 			slots[rand_int(rng, size)] = stack;
@@ -318,6 +336,11 @@ static void loot_at(const Ctx *c, int x, int y, int z, const LootEntry *table, i
 {
 	LootChest *chest;
 	if (!box_holds(&c->clip, x, y, z) || block_edited(x, y, z) || loot_find(x, y, z)) return;
+	/* a chest already emptied gives up its place before one still waiting to be opened */
+	{
+		int i;
+		for (i = 0; i < LOOT_CHESTS && loot_chests[loot_next].used; ++i) loot_next = (loot_next + 1) % LOOT_CHESTS;
+	}
 	chest = &loot_chests[loot_next];
 	loot_next = (loot_next + 1) % LOOT_CHESTS;
 	chest->x = x;
@@ -365,7 +388,7 @@ typedef struct {
 	u8 y, kind, used, variant;
 } Arrival;
 
-#define ARRIVALS 64
+#define ARRIVALS 128 /* they wait until their chunk is in play */
 static Arrival arrivals[ARRIVALS];
 
 /* A mob that comes with a structure, once for the world. */
@@ -508,8 +531,8 @@ static Start *start_cached(int kind, int cx, int cz)
 /* The biome at a column, of the block layer or (cells) the four-block one. Running the biome layers is costly and the same few spots are asked for every chunk. */
 static int spot_biome(int x, int z, int cells)
 {
-	static struct { int x, z; u32 seed; u8 cells, biome, used; } spots[64];
-	u32 i = ((u32)x * 73856093u ^ (u32)z * 19349663u ^ (u32)cells) >> 4 & 63;
+	static struct { int x, z; u32 seed; u8 cells, biome, used; } spots[256];
+	u32 i = ((u32)x * 73856093u ^ (u32)z * 19349663u ^ (u32)cells) >> 4 & 255;
 	if (!spots[i].used || spots[i].x != x || spots[i].z != z || spots[i].cells != cells || spots[i].seed != world_seed) {
 		if (cells) biome_cells(x >> 2, z >> 2, 1, 1, &spots[i].biome);
 		else biome_blocks(x, z, 1, 1, &spots[i].biome);
@@ -525,6 +548,16 @@ static int spot_biome(int x, int z, int cells)
 /* A square of four-block biome cells, filled in one run of the layers. */
 #define BIOME_GRID_MAX 81
 static u8 biome_grid[BIOME_GRID_MAX * BIOME_GRID_MAX];
+/* The village whose cells the grid holds, by the grid's first cell, and how many of its tiles are in. 0 when something else is in it. */
+static struct { u32 seed; int x, z, tiles; } grid_fill;
+
+/* What stands on the ground about one chunk: see structure_footprint_step. */
+#define FOOTPRINT_MAX 96
+static struct {
+	u32 seed;
+	int cx, cz, known, count;
+	struct { s32 x0, z0, x1, z1; u8 road, village; } at[FOOTPRINT_MAX];
+} footprint;
 
 void structures_reset(void)
 {
@@ -533,6 +566,8 @@ void structures_reset(void)
 	memset(loot_chests, 0, sizeof loot_chests);
 	memset(arrivals, 0, sizeof arrivals);
 	loot_next = 0;
+	grid_fill.tiles = 0;
+	footprint.known = 0;
 }
 
 #include "structure_mineshaft.inc"
@@ -540,49 +575,154 @@ void structures_reset(void)
 #include "structure_temple.inc"
 #include "structure_stronghold.inc"
 #include "structure_village.inc"
+#include "structure_fortress.inc"
 
-/* MapGenStructure.generateStructuresInChunk for one kind: every start within 8 chunks that reaches this one. */
-static void mineshafts(WorldChunk *chunk)
+/* ---- what stands on the ground ---- */
+
+
+static void footprint_add(const WorldChunk *chunk, const Box *b, int road, int village)
+{
+	int x = chunk->chunk_x * CHUNK_SIZE, z = chunk->chunk_z * CHUNK_SIZE, reach = CHUNK_SIZE + 8;
+	if (b->x1 < x - reach || b->x0 > x + CHUNK_SIZE + reach || b->z1 < z - reach || b->z0 > z + CHUNK_SIZE + reach || footprint.count == FOOTPRINT_MAX) return;
+	footprint.at[footprint.count].x0 = b->x0;
+	footprint.at[footprint.count].z0 = b->z0;
+	footprint.at[footprint.count].x1 = b->x1;
+	footprint.at[footprint.count].z1 = b->z1;
+	footprint.at[footprint.count].road = (u8)road;
+	footprint.at[footprint.count++].village = (u8)village;
+}
+
+int structure_footprint_step(const WorldChunk *chunk)
+{
+	int n, i, cx, cz, found;
+	if (footprint.known && footprint.seed == world_seed && footprint.cx == chunk->chunk_x && footprint.cz == chunk->chunk_z) return 0;
+	footprint.known = 0;
+	footprint.count = 0;
+	for (n = 0; (found = village_origin(chunk, n, &cx, &cz)) >= 0; ++n) {
+		int busy = 0;
+		const Start *s;
+		if (!found) continue;
+		s = village_start(cx, cz, &busy);
+		if (busy) return 1;
+		for (i = 0; i < s->count; ++i) footprint_add(chunk, &s->pieces[i].box, s->pieces[i].type == VG_ROAD, 1);
+	}
+	for (cx = chunk->chunk_x - 4; cx <= chunk->chunk_x + 2; ++cx)
+		for (cz = chunk->chunk_z - 4; cz <= chunk->chunk_z + 2; ++cz) {
+			Piece p = { 0 };
+			if (temple_plan(cx, cz, &p) >= 0) footprint_add(chunk, &p.box, 0, 0);
+		}
+	footprint.seed = world_seed;
+	footprint.cx = chunk->chunk_x;
+	footprint.cz = chunk->chunk_z;
+	footprint.known = 1;
+	return 0;
+}
+
+int structure_footprint_hits(int x, int z, int margin)
+{
+	int i;
+	for (i = 0; i < footprint.count; ++i) {
+		int m = footprint.at[i].road ? 0 : margin;
+		if (x >= footprint.at[i].x0 - m && x <= footprint.at[i].x1 + m && z >= footprint.at[i].z0 - m && z <= footprint.at[i].z1 + m) return 1;
+	}
+	return 0;
+}
+
+int structure_village_hits(int x, int z, int size)
+{
+	int i;
+	for (i = 0; i < footprint.count; ++i)
+		if (footprint.at[i].village && x + size > footprint.at[i].x0 && x <= footprint.at[i].x1 && z + size > footprint.at[i].z0 && z <= footprint.at[i].z1) return 1;
+	return 0;
+}
+
+void structure_tidy_plants(WorldChunk *chunk)
 {
 	Box clip = chunk_box(chunk);
-	int cx, cz, i;
-	for (cx = chunk->chunk_x - 8; cx <= chunk->chunk_x + 8; ++cx)
-		for (cz = chunk->chunk_z - 8; cz <= chunk->chunk_z + 8; ++cz) {
-			JavaRandom rng;
-			Start *s;
-			Ctx c;
-			origin_seed(&rng, cx, cz);
-			jrand_next(&rng, 32);
-			if (jrand_next_double(&rng) >= 0.004 || rand_int(&rng, 80) >= imax(abs(cx), abs(cz))) continue;
-			s = start_slot(ST_MINESHAFT, cx, cz);
-			if (!s->used) mineshaft_build(s, &rng);
-			if (!s->used || !box_hits(&s->box, &clip)) continue;
+	int i, x, y, z;
+	while (structure_footprint_step(chunk)) {} /* laid out long before, so this only gathers the boxes */
+	for (i = 0; i < footprint.count; ++i)
+		for (x = imax(footprint.at[i].x0 - 1, clip.x0); x <= imin(footprint.at[i].x1 + 1, clip.x1); ++x)
+			for (z = imax(footprint.at[i].z0 - 1, clip.z0); z <= imin(footprint.at[i].z1 + 1, clip.z1); ++z) {
+				int lx = x - clip.x0, lz = z - clip.z0, top = chunk->tops[lx][lz];
+				/* upwards, so that what stood on a plant goes with it */
+				for (y = imax(top - 2, 1); y <= imin(top + 6, CHUNK_HEIGHT - 1); ++y) {
+					int block = chunk_block(chunk, lx, y, lz), below;
+					if (block == BLOCK_AIR || !(block_def(block)->flags & BF_PLANT || block == BLOCK_CACTUS || block == BLOCK_SNOW_LAYER)) continue;
+					below = chunk_block(chunk, lx, y - 1, lz);
+					if (block == BLOCK_SNOW_LAYER ? !is_solid(below) : !plant_ground_holds(block, below)) chunk_set_block(chunk, lx, y, lz, BLOCK_AIR);
+				}
+			}
+}
+
+/*
+ * Structure steps are cut into calls: each lays out one structure, does one part of the noise or biomes it needs, or writes one piece.
+ * Laying a village out and setting its houses on the ground in one go took a good part of a second. Such a function returns 1 while it
+ * has more to do, and goes on from structure_origin (which start) and structure_piece (which of its pieces). The pieces are written in
+ * the same order as in one go, each from its own random stream, so the blocks are the same.
+ */
+
+/* MapGenStructure.generateStructuresInChunk for one kind: every start within 8 chunks that reaches this one. */
+static int mineshafts(WorldChunk *chunk)
+{
+	Box clip = chunk_box(chunk);
+	int n, i;
+	for (n = chunk->structure_origin; n < 17 * 17; ++n) {
+		int cx = chunk->chunk_x - 8 + n / 17, cz = chunk->chunk_z - 8 + n % 17;
+		JavaRandom rng;
+		Start *s;
+		Ctx c;
+		origin_seed(&rng, cx, cz);
+		jrand_next(&rng, 32);
+		if (jrand_next_double(&rng) >= 0.004 || rand_int(&rng, 80) >= imax(abs(cx), abs(cz))) continue;
+		s = start_slot(ST_MINESHAFT, cx, cz);
+		if (!s->used) {
+			mineshaft_build(s, &rng);
+			if (!s->used) continue;
+			chunk->structure_origin = (u16)n;
+			return 1;
+		}
+		if (box_hits(&s->box, &clip)) {
 			c.chunk = chunk;
 			c.clip = clip;
 			c.start = s;
-			for (i = 0; i < s->count; ++i) {
+			for (i = chunk->structure_piece; i < s->count; ++i) {
 				const Piece *p = &s->pieces[i];
 				if (!box_hits(&p->box, &clip)) continue;
 				c.p = p;
 				jrand_set_seed(&c.rng, cell_seed(p->box.x0, p->box.y0, p->box.z0, 100 + p->type));
 				mineshaft_place(&c);
+				chunk->structure_origin = (u16)n;
+				chunk->structure_piece = (u16)(i + 1);
+				return 1;
 			}
 		}
+		chunk->structure_piece = 0;
+	}
+	chunk->structure_origin = 0;
+	return 0;
 }
 
-void structure_step(WorldChunk *chunk, int step)
+int structure_step(WorldChunk *chunk, int step)
 {
-	if (step == 0) mineshafts(chunk);
-	else if (step == 1) villages(chunk);
-	else if (step == 2) strongholds(chunk);
-	else if (step == 3) temples(chunk);
-	else if (step == 4) dungeons(chunk);
+	if (step == 0) return mineshafts(chunk);
+	if (step == 1) return strongholds(chunk);
+	if (step == 2) return villages(chunk, 0);
+	if (step == 3) return temples(chunk, 0);
+	if (step == 4) dungeons(chunk);
 	else desert_well(chunk);
+	return 0;
+}
+
+int structure_surface_prepare(WorldChunk *chunk)
+{
+	return villages_prepare(chunk) || temples_prepare(chunk);
 }
 
 void structure_surface_replay(WorldChunk *chunk)
 {
-	villages(chunk);
-	temples(chunk);
+	villages(chunk, 1);
+	temples(chunk, 1);
 	desert_well(chunk);
+	structure_tidy_plants(chunk);
 }

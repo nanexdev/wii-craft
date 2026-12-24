@@ -36,6 +36,8 @@
 #include "state.h"
 #include "world.h"
 #include "sound.h"
+#include "particles.h"
+#include "render.h"
 
 #define MINE_SOUND_INTERVAL 0.2f /* seconds between mining hits, as Minecraft plays them every 4 ticks */
 
@@ -69,6 +71,17 @@ void survival_mine(u32 held, f32 seconds)
 		mine_sound_timer = MINE_SOUND_INTERVAL;
 	}
 	mine_sound_timer -= seconds;
+	{
+		/* a chip a tick off the face that is hit */
+		static f32 chips;
+		chips = fminf(chips + seconds * 20.0f, 2.0f);
+		for (; chips >= 1.0f; chips -= 1.0f) {
+			f32 box[6];
+			int face = place_y > target_y ? 0 : place_y < target_y ? 1 : place_z > target_z ? 2 : place_z < target_z ? 3 : place_x < target_x ? 4 : 5;
+			target_extent(box);
+			spawn_hit_particle(block, target_x, target_y, target_z, face, box);
+		}
+	}
 	break_total = block_break_seconds(block);
 	break_progress += seconds;
 	if (break_progress >= break_total) {
@@ -84,17 +97,40 @@ const ButtonMap wpad_map[] = {
 	{ WPAD_BUTTON_PLUS, IN_DEBUG | IN_DROP }, { WPAD_BUTTON_MINUS, IN_SAVE | IN_INVENTORY }, { WPAD_BUTTON_HOME, IN_PAUSE }
 };
 
-/* GameCube layout: A selects and jumps, B goes back in a screen and sneaks in play (climbs and flies down), X opens the inventory, Z quick moves in a screen, Start pauses.
- * Y switches items (see read_input, which also gives B its sneak). The C-stick looks around, and a light press of R destroys and of L places.
- * The click at the bottom of a trigger is left for extra functions: in the inventory it drops the stack. */
+/* GameCube layout: A selects and jumps, B goes back in a screen and sneaks in play (climbs and flies down), Y opens the inventory, X takes the next hotbar item, Z quick moves in a screen, Start pauses and, held in a screen, drops the stack.
+ * read_input adds the rest: B's sneak, the d-pad along the hotbar in play, the C-stick to look around, Start held in a screen, and a light press of R to destroy and of L to place.
+ * The click at the bottom of a trigger does nothing of its own: it is too easily made by accident. */
 const ButtonMap pad_map[] = {
 	{ PAD_BUTTON_UP, IN_UP }, { PAD_BUTTON_DOWN, IN_DOWN }, { PAD_BUTTON_LEFT, IN_LEFT }, { PAD_BUTTON_RIGHT, IN_RIGHT },
-	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_DEBUG | IN_INVENTORY },
-	{ PAD_TRIGGER_Z, IN_QUICK }, { PAD_BUTTON_START, IN_PAUSE }, { PAD_TRIGGER_R, IN_DROP },
-	{ PAD_TRIGGER_L, IN_DROP }
+	{ PAD_BUTTON_A, IN_SELECT | IN_JUMP }, { PAD_BUTTON_B, IN_BACK }, { PAD_BUTTON_X, IN_CYCLE },
+	{ PAD_BUTTON_Y, IN_DEBUG | IN_INVENTORY }, { PAD_TRIGGER_Z, IN_QUICK }, { PAD_BUTTON_START, IN_PAUSE }
 };
 
 /* Sets the survival rules for the current world and clears survival state. Creative and survival both start with an empty inventory. */
+/* What stands in one dimension. Going to the other starts here, as a new world does. */
+void reset_place_state(void)
+{
+	chest_lids_reset();
+	blockticks_reset();
+	bdata_reset();
+	tile_reset();
+	memset(entities, 0, sizeof(entities));
+	mobs_reset();
+	arrows_reset();
+	boats_reset();
+	carts_reset();
+	structures_reset();
+	villages_reset();
+	relics_reset();
+	trade_reset();
+	redstone_reset();
+	signs_reset();
+	projectiles_reset();
+	fishing_reset();
+	blast_reset();
+	particles_reset();
+}
+
 void reset_survival_state(void)
 {
 	int i;
@@ -113,12 +149,8 @@ void reset_survival_state(void)
 	}
 	memset(armor, 0, sizeof armor);
 	bed_set = 0;
-	chest_lids_reset();
 	effects_clear();
-	blockticks_reset();
 	achievements_reset();
-	bdata_reset();
-	tile_reset();
 	names_reset();
 	books_reset();
 	player_air = PLAYER_AIR_MAX;
@@ -132,22 +164,10 @@ void reset_survival_state(void)
 	exhaustion = 0.0f;
 	saturation = 5.0f;
 	experience = 0;
-	memset(entities, 0, sizeof(entities));
-	mobs_reset();
-	arrows_reset();
-	boats_reset();
-	carts_reset();
-	structures_reset();
-	villages_reset();
-	relics_reset();
-	trade_reset();
+	reset_place_state();
+	maps_reset();
 	progress_reset();
-	redstone_reset();
-	signs_reset();
 	weather_reset();
-	projectiles_reset();
-	fishing_reset();
-	blast_reset();
 	heal_timer = 0.0f;
 	starve_timer = 0.0f;
 	fall_peak = player_y;

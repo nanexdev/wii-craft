@@ -22,3 +22,6 @@ void update_eye_fluid(void);
 void mark_neighbourhood_dirty(int world_x, int world_z);
 void light_relight_cell(int channel, int world_x, int y, int world_z);
 int light_init_step(WorldChunk *chunk);
+/* Puts light in a cell that began to glow outside of play. It spreads when light_spread_raised is called until it returns 0. */
+void light_raise(WorldChunk *chunk, int local_x, int y, int local_z, int level);
+int light_spread_raised(void);

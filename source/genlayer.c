@@ -875,6 +875,111 @@ static double sq(double v)
 	return v * v;
 }
 
+/*
+ * The four-block cells last asked for, in squares of TILE_SIDE. A run of the layers costs nearly the same for one cell as for a thousand, since most of
+ * it goes into the coarse layers above, and every chunk asks for its own cells several times over, its neighbours for the ones along the edge.
+ */
+#define TILE_BITS 5
+#define TILE_SIDE (1 << TILE_BITS)
+#define TILE_TABLE 8 /* each way: a thousand blocks, more than the farthest view */
+#define DIRECT_CELLS 4 /* a spot this small in a square that is not here is looked up alone: it is mostly far away and not asked for again */
+static struct {
+	s32 x, z;
+	u8 made;
+	u8 cell[TILE_SIDE * TILE_SIDE];
+} tiles[TILE_TABLE][TILE_TABLE];
+static GenChain chain; /* of the seed below, like the tiles */
+static u64 chain_seed;
+static int chain_made;
+
+static void build_chain(u64 seed, GenChain *out);
+
+static void chain_check(void)
+{
+	int i, j;
+	if (chain_made && chain_seed == (u64)world_seed) return;
+	build_chain((u64)world_seed, &chain);
+	chain_seed = (u64)world_seed;
+	chain_made = 1;
+	for (i = 0; i < TILE_TABLE; ++i)
+		for (j = 0; j < TILE_TABLE; ++j) tiles[i][j].made = 0;
+}
+
+static int tile_here(s32 tx, s32 tz)
+{
+	return tiles[tx & (TILE_TABLE - 1)][tz & (TILE_TABLE - 1)].made && tiles[tx & (TILE_TABLE - 1)][tz & (TILE_TABLE - 1)].x == tx
+		&& tiles[tx & (TILE_TABLE - 1)][tz & (TILE_TABLE - 1)].z == tz;
+}
+
+/* Makes the first square missing under some cells. 0 when all are here, -1 without memory. */
+static int tile_step(int x, int z, int w, int h)
+{
+	int tx, tz, i, *values;
+	for (tx = x >> TILE_BITS; tx <= (x + w - 1) >> TILE_BITS; ++tx)
+		for (tz = z >> TILE_BITS; tz <= (z + h - 1) >> TILE_BITS; ++tz) {
+			const int a = tx & (TILE_TABLE - 1), b = tz & (TILE_TABLE - 1);
+			if (tile_here(tx, tz)) continue;
+			tiles[a][b].made = 0;
+			values = gen(chain.biome, tx * TILE_SIDE, tz * TILE_SIDE, TILE_SIDE, TILE_SIDE);
+			if (!values) return -1;
+			for (i = 0; i < TILE_SIDE * TILE_SIDE; ++i) tiles[a][b].cell[i] = (u8)values[i];
+			free(values);
+			tiles[a][b].x = tx;
+			tiles[a][b].z = tz;
+			tiles[a][b].made = 1;
+			return 1;
+		}
+	return 0;
+}
+
+static int cell_at(int x, int z)
+{
+	return tiles[x >> TILE_BITS & (TILE_TABLE - 1)][z >> TILE_BITS & (TILE_TABLE - 1)].cell[(z & (TILE_SIDE - 1)) << TILE_BITS | (x & (TILE_SIDE - 1))];
+}
+
+/* Whether the squares under these cells are here, made if need be. 0 leaves the caller to run the layers itself. */
+static int cells_ready(int x, int z, int w, int h)
+{
+	int step;
+	if (w > TILE_SIDE || h > TILE_SIDE) return 0;
+	if (w * h <= DIRECT_CELLS && !(tile_here(x >> TILE_BITS, z >> TILE_BITS) && tile_here((x + w - 1) >> TILE_BITS, z >> TILE_BITS)
+		&& tile_here(x >> TILE_BITS, (z + h - 1) >> TILE_BITS) && tile_here((x + w - 1) >> TILE_BITS, (z + h - 1) >> TILE_BITS))) return 0;
+	do step = tile_step(x, z, w, h);
+	while (step > 0);
+	return !step;
+}
+
+int biome_cells_step(int cell_x, int cell_z, int w, int h)
+{
+	chain_check();
+	return tile_step(cell_x, cell_z, w, h) > 0;
+}
+
+/* The cells under a piece of the block layer. */
+static int *voronoi_cells(GenLayer *layer, s64 x, s64 z, int w, int h)
+{
+	int *out, i, k;
+	if (layer != chain.biome || !cells_ready((int)x, (int)z, w, h)) return gen(layer, x, z, w, h);
+	out = cells_alloc(w, h);
+	for (k = 0; out && k < h; ++k)
+		for (i = 0; i < w; ++i) out[k * w + i] = cell_at((int)x + i, (int)z + k);
+	return out;
+}
+
+/* A parent point of the block layer, off its place by up to 1.8 blocks. */
+typedef struct {
+	double x, z;
+} Jitter;
+
+static Jitter voronoi_point(const GenLayer *layer, s64 x, s64 z)
+{
+	u64 seed = cseed(layer->world, 4 * x, 4 * z);
+	Jitter at;
+	at.x = voronoi_jitter(&seed, layer->world);
+	at.z = voronoi_jitter(&seed, layer->world);
+	return at;
+}
+
 static int *gen_voronoi(GenLayer *layer, s64 x, s64 z, int w, int h)
 {
 	s64 xp = x - 2, zp = z - 2;
@@ -885,7 +990,7 @@ static int *gen_voronoi(GenLayer *layer, s64 x, s64 z, int w, int h)
 	int *p, *big, *out;
 	int i, k, sx, sz;
 
-	p = gen(layer->parent, px, pz, pw, ph);
+	p = voronoi_cells(layer->parent, px, pz, pw, ph);
 	big = cells_alloc(bw, bh);
 	out = cells_alloc(w, h);
 	if (!p || !big || !out) {
@@ -901,20 +1006,25 @@ static int *gen_voronoi(GenLayer *layer, s64 x, s64 z, int w, int h)
 			int vc = p[(k + 1) * pw + i] & 255;
 			int vd = p[(k + 1) * pw + i + 1] & 255;
 			double xa, za, xb, zb, xc, zc, xd, zd;
-			u64 seed;
+			Jitter at;
 
-			seed = cseed(layer->world, 4 * (px + i), 4 * (pz + k));
-			xa = voronoi_jitter(&seed, layer->world);
-			za = voronoi_jitter(&seed, layer->world);
-			seed = cseed(layer->world, 4 * (px + i + 1), 4 * (pz + k));
-			xb = voronoi_jitter(&seed, layer->world) + 4.0;
-			zb = voronoi_jitter(&seed, layer->world);
-			seed = cseed(layer->world, 4 * (px + i), 4 * (pz + k + 1));
-			xc = voronoi_jitter(&seed, layer->world);
-			zc = voronoi_jitter(&seed, layer->world) + 4.0;
-			seed = cseed(layer->world, 4 * (px + i + 1), 4 * (pz + k + 1));
-			xd = voronoi_jitter(&seed, layer->world) + 4.0;
-			zd = voronoi_jitter(&seed, layer->world) + 4.0;
+			if (va == vb && va == vc && va == vd) { /* whichever is nearest */
+				for (sx = 0; sx < 4; ++sx)
+					for (sz = 0; sz < 4; ++sz) big[(4 * k + sx) * bw + 4 * i + sz] = va;
+				continue;
+			}
+			at = voronoi_point(layer, px + i, pz + k);
+			xa = at.x;
+			za = at.z;
+			at = voronoi_point(layer, px + i + 1, pz + k);
+			xb = at.x + 4.0;
+			zb = at.z;
+			at = voronoi_point(layer, px + i, pz + k + 1);
+			xc = at.x;
+			zc = at.z + 4.0;
+			at = voronoi_point(layer, px + i + 1, pz + k + 1);
+			xd = at.x + 4.0;
+			zd = at.z + 4.0;
 
 			for (sx = 0; sx < 4; ++sx)
 				for (sz = 0; sz < 4; ++sz) {
@@ -968,7 +1078,7 @@ static int *gen(GenLayer *layer, s64 x, s64 z, int w, int h)
 }
 
 /* Builds the full 1.7.10 chain for the world seed (same order and seeds as GenLayer.initializeAllBiomeGenerators). */
-static void build_chain(u64 seed, GenChain *chain)
+static void build_chain(u64 seed, GenChain *out)
 {
 	GenLayer *layer, *river_init, *biome_edge, *hills, *rare, *river, *smooth_river;
 	int i;
@@ -1016,16 +1126,20 @@ static void build_chain(u64 seed, GenChain *chain)
 	river = layer_make(GL_RIVER, seed, 1, zoom_chain(seed, zoom_chain(seed, river_init, 2, 1000), 4, 1000), NULL);
 	smooth_river = layer_make(GL_SMOOTH, seed, 1000, river, NULL);
 
-	chain->biome = layer_make(GL_RIVER_MIX, seed, 100, rare, smooth_river);
-	chain->vor = layer_make(GL_VORONOI, seed, 10, chain->biome, NULL);
+	out->biome = layer_make(GL_RIVER_MIX, seed, 100, rare, smooth_river);
+	out->vor = layer_make(GL_VORONOI, seed, 10, out->biome, NULL);
 }
 
 /* Runs the chain for the w by h region at (x, z) of the given layer. Failed allocations give ocean. */
 static void biome_fill(int vor, s64 x, s64 z, int w, int h, u8 *out)
 {
-	GenChain chain;
-	int *values, i, n = w * h;
-	build_chain((u64)world_seed, &chain);
+	int *values, i, k, n = w * h;
+	chain_check();
+	if (!vor && cells_ready((int)x, (int)z, w, h)) {
+		for (k = 0; k < h; ++k)
+			for (i = 0; i < w; ++i) out[k * w + i] = (u8)cell_at((int)x + i, (int)z + k);
+		return;
+	}
 	values = gen(vor ? chain.vor : chain.biome, x, z, w, h);
 	for (i = 0; i < n; ++i) out[i] = values ? (u8)values[i] : (u8)ID_OCEAN;
 	free(values);

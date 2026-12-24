@@ -8,6 +8,10 @@ enum { VG_HUT_GARDEN, VG_CHURCH, VG_LIBRARY, VG_WOOD_HUT, VG_HALL, VG_FIELD_BIG,
 #define VG_GRID_HALF 160 /* blocks of biome looked up about the well: the farthest piece and its margin */
 #define VG_SETTLED 0xff /* in a building's depth: it has been set on the ground */
 #define VG_PENDING 128
+#define VG_TILE_W 27 /* biome_grid is filled in tiles of this size */
+#define VG_TILE_H 9
+#define VG_TILES_X (BIOME_GRID_MAX / VG_TILE_W)
+#define VG_TILES (VG_TILES_X * (BIOME_GRID_MAX / VG_TILE_H))
 
 static const LootEntry smith_loot[] = {
 	{ ITEM_DIAMOND, 1, 3, 3 }, { ITEM_IRON_INGOT, 1, 5, 10 }, { ITEM_GOLD_INGOT, 1, 3, 5 }, { ITEM_BREAD, 1, 3, 15 }, { ITEM_APPLE, 1, 3, 15 },
@@ -164,7 +168,30 @@ static void village_grow_road(Start *s, JavaRandom *rng, const Piece p)
 	}
 }
 
-/* MapGenVillage.Start: the well, the roads from it and what stands along them. */
+/* First biome cell looked up for the village of an origin chunk, along either axis. */
+static int village_grid_at(int c) { return ((c << 4) + 2 - VG_GRID_HALF) >> 2; }
+
+/* Looks up one more tile of the biomes around a village. Returns 0 when biome_grid holds them all. The whole grid at once takes longer than a frame. */
+static int village_grid_step(int cx, int cz)
+{
+	u8 tile[VG_TILE_W * VG_TILE_H];
+	int x = village_grid_at(cx), z = village_grid_at(cz), tx, tz, row;
+	if (grid_fill.seed != world_seed || grid_fill.x != x || grid_fill.z != z) {
+		grid_fill.seed = world_seed;
+		grid_fill.x = x;
+		grid_fill.z = z;
+		grid_fill.tiles = 0;
+	}
+	if (grid_fill.tiles == VG_TILES) return 0;
+	tx = grid_fill.tiles % VG_TILES_X * VG_TILE_W;
+	tz = grid_fill.tiles / VG_TILES_X * VG_TILE_H;
+	biome_cells(x + tx, z + tz, VG_TILE_W, VG_TILE_H, tile);
+	for (row = 0; row < VG_TILE_H; ++row) memcpy(&biome_grid[(tz + row) * BIOME_GRID_MAX + tx], &tile[row * VG_TILE_W], VG_TILE_W);
+	++grid_fill.tiles;
+	return 1;
+}
+
+/* MapGenVillage.Start: the well, the roads from it and what stands along them. biome_grid must hold the village's cells. */
 static void village_build(Start *s, JavaRandom *rng)
 {
 	Piece well = { 0 };
@@ -183,9 +210,8 @@ static void village_build(Start *s, JavaRandom *rng)
 	s->count = 0;
 	s->used = 1;
 	if (add_piece(s, &well) < 0) return;
-	vg.grid_x = (well.box.x0 - VG_GRID_HALF) >> 2;
-	vg.grid_z = (well.box.z0 - VG_GRID_HALF) >> 2;
-	biome_cells(vg.grid_x, vg.grid_z, BIOME_GRID_MAX, BIOME_GRID_MAX, biome_grid);
+	vg.grid_x = village_grid_at(s->cx);
+	vg.grid_z = village_grid_at(s->cz);
 	biome = spot_biome(well.box.x0, well.box.z0, 0);
 	s->variant = biome == 2 || biome == 17;
 	village_road_at(s, rng, well.box.x0 - 1, 74, well.box.z0 + 1, 1, 0);
@@ -225,7 +251,7 @@ static void village_settle(Piece *p)
 /* a desert village is the same one in sandstone */
 static int village_block(const Ctx *c, int block)
 {
-	if (!c->start->variant) return block;
+	if (!c->start->variant || c->p->type == VG_WELL) return block; /* the well comes before the village knows its biome, and stays cobblestone */
 	if (block == BLOCK_LOG || block == BLOCK_COBBLESTONE || block == BLOCK_GRAVEL) return BLOCK_SANDSTONE;
 	if (block == BLOCK_OAK_PLANKS) return BLOCK_SMOOTH_SANDSTONE;
 	if (block == BLOCK_OAK_STAIRS || block == BLOCK_COBBLE_STAIRS) return BLOCK_SANDSTONE_STAIRS;
@@ -637,41 +663,87 @@ static void village_place(Ctx *c)
 	}
 }
 
-static void villages(WorldChunk *chunk)
+static int village_region(int c) { return (c < 0 ? c - VILLAGE_SPACING + 1 : c) / VILLAGE_SPACING; }
+
+/* The n-th village origin that may reach the chunk. Returns 1 with its chunk, 0 when there is no village there, -1 past the last. */
+static int village_origin(const WorldChunk *chunk, int n, int *cx, int *cz)
+{
+	int rx0 = village_region(chunk->chunk_x - VG_REACH), rx1 = village_region(chunk->chunk_x + VG_REACH);
+	int rz0 = village_region(chunk->chunk_z - VG_REACH), rz1 = village_region(chunk->chunk_z + VG_REACH);
+	int across = rz1 - rz0 + 1;
+	if (n >= (rx1 - rx0 + 1) * across) return -1;
+	region_chunk((rx0 + n / across) * VILLAGE_SPACING, (rz0 + n % across) * VILLAGE_SPACING, VILLAGE_SPACING, VILLAGE_SEPARATION, 10387312, cx, cz);
+	if (abs(chunk->chunk_x - *cx) > VG_REACH || abs(chunk->chunk_z - *cz) > VG_REACH) return 0;
+	return village_biome(spot_biome(*cx * CHUNK_SIZE + 8, *cz * CHUNK_SIZE + 8, 1)) != 0;
+}
+
+/* Steps and torches reach one cell past a building's box. */
+static int village_reaches(const Piece *p, const Box *clip) { return p->box.x1 + 1 >= clip->x0 && p->box.x0 - 1 <= clip->x1 && p->box.z1 + 1 >= clip->z0 && p->box.z0 - 1 <= clip->z1; }
+
+/* The village of an origin chunk, laid out a part at a time. busy is set while there is more to do. */
+static Start *village_start(int cx, int cz, int *busy)
+{
+	Start *s = start_slot(ST_VILLAGE, cx, cz);
+	JavaRandom rng;
+	if (s->used) return s;
+	*busy = 1;
+	if (village_grid_step(cx, cz)) return NULL;
+	origin_seed(&rng, cx, cz);
+	jrand_next(&rng, 32);
+	village_build(s, &rng);
+	return NULL;
+}
+
+/* Lays out the villages in reach and settles their buildings that touch the chunk, a part at a time. Returns 1 while there is more to do. */
+static int villages_prepare(const WorldChunk *chunk)
 {
 	Box clip = chunk_box(chunk);
-	int rx, rz, rx0, rz0, rx1, rz1;
-	rx0 = (chunk->chunk_x - VG_REACH) < 0 ? (chunk->chunk_x - VG_REACH - VILLAGE_SPACING + 1) / VILLAGE_SPACING : (chunk->chunk_x - VG_REACH) / VILLAGE_SPACING;
-	rz0 = (chunk->chunk_z - VG_REACH) < 0 ? (chunk->chunk_z - VG_REACH - VILLAGE_SPACING + 1) / VILLAGE_SPACING : (chunk->chunk_z - VG_REACH) / VILLAGE_SPACING;
-	rx1 = (chunk->chunk_x + VG_REACH) < 0 ? (chunk->chunk_x + VG_REACH - VILLAGE_SPACING + 1) / VILLAGE_SPACING : (chunk->chunk_x + VG_REACH) / VILLAGE_SPACING;
-	rz1 = (chunk->chunk_z + VG_REACH) < 0 ? (chunk->chunk_z + VG_REACH - VILLAGE_SPACING + 1) / VILLAGE_SPACING : (chunk->chunk_z + VG_REACH) / VILLAGE_SPACING;
-	for (rx = rx0; rx <= rx1; ++rx)
-		for (rz = rz0; rz <= rz1; ++rz) {
-			Start *s;
-			Ctx c;
-			int cx, cz, i;
-			region_chunk(rx * VILLAGE_SPACING, rz * VILLAGE_SPACING, VILLAGE_SPACING, VILLAGE_SEPARATION, 10387312, &cx, &cz);
-			if (abs(chunk->chunk_x - cx) > VG_REACH || abs(chunk->chunk_z - cz) > VG_REACH) continue;
-			if (!village_biome(spot_biome(cx * CHUNK_SIZE + 8, cz * CHUNK_SIZE + 8, 1))) continue;
-			s = start_slot(ST_VILLAGE, cx, cz);
-			if (!s->used) {
-				JavaRandom rng;
-				origin_seed(&rng, cx, cz);
-				jrand_next(&rng, 32);
-				village_build(s, &rng);
-			}
-			if (!s->count) continue;
-			c.chunk = chunk;
-			c.clip = clip;
-			c.start = s;
-			for (i = 0; i < s->count; ++i) {
-				const Piece *p = &s->pieces[i];
-				/* steps and torches reach one cell past a building's box */
-				if (p->box.x1 + 1 < clip.x0 || p->box.x0 - 1 > clip.x1 || p->box.z1 + 1 < clip.z0 || p->box.z0 - 1 > clip.z1) continue;
-				village_settle(&s->pieces[i]);
-				c.p = p;
-				jrand_set_seed(&c.rng, cell_seed(p->box.x0, p->type, p->box.z0, 500));
-				village_place(&c);
+	int n, i, cx, cz, found;
+	for (n = 0; (found = village_origin(chunk, n, &cx, &cz)) >= 0; ++n) {
+		Start *s;
+		int busy = 0;
+		if (!found) continue;
+		s = village_start(cx, cz, &busy);
+		if (busy) return 1;
+		for (i = 0; i < s->count; ++i) {
+			Piece *p = &s->pieces[i];
+			if (p->type == VG_ROAD || p->depth == VG_SETTLED || !village_reaches(p, &clip)) continue;
+			if (!ground_prefetch(&p->box)) village_settle(p);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Writes the villages: one piece a call, or all of them when whole is set. */
+static int villages(WorldChunk *chunk, int whole)
+{
+	Box clip = chunk_box(chunk);
+	int n, i, cx, cz, found;
+	while (villages_prepare(chunk))
+		if (!whole) return 1;
+	for (n = chunk->structure_origin; (found = village_origin(chunk, n, &cx, &cz)) >= 0; ++n) {
+		Start *s;
+		Ctx c;
+		if (!found) continue;
+		s = start_slot(ST_VILLAGE, cx, cz);
+		c.chunk = chunk;
+		c.clip = clip;
+		c.start = s;
+		for (i = chunk->structure_piece; i < s->count; ++i) {
+			const Piece *p = &s->pieces[i];
+			if (!village_reaches(p, &clip)) continue;
+			c.p = p;
+			jrand_set_seed(&c.rng, cell_seed(p->box.x0, p->type, p->box.z0, 500));
+			village_place(&c);
+			if (!whole) {
+				chunk->structure_origin = (u16)n;
+				chunk->structure_piece = (u16)(i + 1);
+				return 1;
 			}
 		}
+		chunk->structure_piece = 0;
+	}
+	chunk->structure_origin = 0;
+	return 0;
 }

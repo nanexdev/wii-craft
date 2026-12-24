@@ -15,6 +15,7 @@ int player_sleeping(void);
 void leave_bed(void);
 int bed_safe_exit(int x, int y, int z, int *out_x, int *out_z); /* from the head half */
 void jukebox_removed(int x, int y, int z, int data);
+void jukebox_update(void);
 f32 eating_ticks(void); /* ticks of the meal so far, 0 when not eating: drives the hand's bite animation */
 f32 sleep_fade(void); /* opacity of the dark laid over the screen while sleeping */
 int hurt_player_raw(f32 amount); /* the same for damage that ignores armour: falling, hunger, poison, drowning */
@@ -29,6 +30,7 @@ void player_push(f32 vx, f32 vy, f32 vz);
 f32 player_hurt_roll(void);
 f32 player_hurt_tilt(void);
 int player_sprinting(void);
+int player_can_crit(void); /* falling free: off the ground, out of water and off any ladder */
 int player_sneaking(void);
 /* The head is inside an opaque block. */
 int player_in_block(void);
@@ -40,6 +42,7 @@ void unstick_player(void);
 int player_blocking(void);
 void update_blocking(u32 held); /* raises or lowers a sword, once the target is known */
 void player_reset_motion(void);
+void player_arrive(void); /* through a portal: standing still, but still on fire if so */
 void set_spectator_mode(int on);
 void update_view_fov(void);
 void place_player(f32 x, f32 z);

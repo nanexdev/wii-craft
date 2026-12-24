@@ -546,13 +546,15 @@ static void stronghold_place(Ctx *c)
 		for (i = 0; i < 17; ++i) put(c, spiral[i][0], spiral[i][1], spiral[i][2], spiral[i][3] ? BLOCK_STONE_SLAB : BLOCK_STONEBRICK);
 		break;
 	}
-	case SH_FIVE:
+	case SH_FIVE: {
+		/* In two of the four facings the corridor of one side flag is built at the other flag's end of the wall. 1.7.10 still opens the wall by the flag, which walls off rooms and often the portal; here each opening follows the corridor. */
+		int turned = p->dir == 1 || p->dir == 2;
 		masonry(c, 0, 0, 0, 9, 8, 10, 1);
 		sh_door(c, p->extra, 4, 3, 0);
-		if (p->flags & SH_EXIT_LEFT) clear(c, 0, 3, 1, 0, 5, 3);
-		if (p->flags & SH_EXIT_RIGHT) clear(c, 9, 3, 1, 9, 5, 3);
-		if (p->flags & SH_EXIT_LEFT_HIGH) clear(c, 0, 5, 7, 0, 7, 9);
-		if (p->flags & SH_EXIT_RIGHT_HIGH) clear(c, 9, 5, 7, 9, 7, 9);
+		if (p->flags & (turned ? SH_EXIT_LEFT_HIGH : SH_EXIT_LEFT)) clear(c, 0, 3, 1, 0, 5, 3);
+		if (p->flags & (turned ? SH_EXIT_RIGHT_HIGH : SH_EXIT_RIGHT)) clear(c, 9, 3, 1, 9, 5, 3);
+		if (p->flags & (turned ? SH_EXIT_LEFT : SH_EXIT_LEFT_HIGH)) clear(c, 0, 5, 7, 0, 7, 9);
+		if (p->flags & (turned ? SH_EXIT_RIGHT : SH_EXIT_RIGHT_HIGH)) clear(c, 9, 5, 7, 9, 7, 9);
 		clear(c, 5, 1, 10, 7, 3, 10);
 		masonry(c, 1, 2, 1, 8, 2, 6, 0);
 		masonry(c, 4, 1, 5, 4, 4, 9, 0);
@@ -569,6 +571,7 @@ static void stronghold_place(Ctx *c)
 		box_of(c, 5, 5, 7, 7, 5, 9, BLOCK_DOUBLE_STONE_SLAB);
 		sh_torch(c, 6, 5, 6, 0, 1);
 		break;
+	}
 	case SH_CHEST:
 		masonry(c, 0, 0, 0, 4, 4, 6, 1);
 		sh_door(c, p->extra, 1, 1, 0);
@@ -636,47 +639,82 @@ static void stronghold_places(int out_x[STRONGHOLDS], int out_z[STRONGHOLDS])
 		}
 		known = 1;
 		seed = world_seed;
+		grid_fill.tiles = 0; /* the grid held a village's cells */
 	}
 	memcpy(out_x, at_x, sizeof at_x);
 	memcpy(out_z, at_z, sizeof at_z);
 }
 
-/* The stronghold starting in this chunk, laid out if it is not held yet. */
-static Start *stronghold_start(int cx, int cz)
+/*
+ * The world's three strongholds, kept for good: finding their places and laying one out takes far longer than a frame, so
+ * structures_prepare does it behind the loading screen, and nothing may push one out as it could from starts[].
+ */
+static Start held_strongholds[STRONGHOLDS];
+static u8 stronghold_tried[STRONGHOLDS];
+static u32 held_seed;
+
+/* The world's nth stronghold, laid out if it is not yet. used is 0 for one that could not be. */
+static Start *stronghold_start(int n)
 {
-	Start *s = start_slot(ST_STRONGHOLD, cx, cz);
-	if (!s->used) {
+	Start *s = &held_strongholds[n];
+	if (held_seed != world_seed) {
+		memset(stronghold_tried, 0, sizeof stronghold_tried);
+		held_seed = world_seed;
+	}
+	if (!stronghold_tried[n]) {
+		int at_x[STRONGHOLDS], at_z[STRONGHOLDS];
 		JavaRandom rng;
-		origin_seed(&rng, cx, cz);
+		stronghold_places(at_x, at_z);
+		s->used = 0;
+		s->count = 0;
+		s->kind = ST_STRONGHOLD;
+		s->cx = at_x[n];
+		s->cz = at_z[n];
+		origin_seed(&rng, s->cx, s->cz);
 		jrand_next(&rng, 32);
 		stronghold_build(s, &rng);
+		stronghold_tried[n] = 1;
 	}
 	return s;
 }
 
-static void strongholds(WorldChunk *chunk)
+/* What is worked out once for a world and is too slow for play. Call it with the loading screen up, once world_seed is set. */
+void structures_prepare(void)
+{
+	int n;
+	for (n = 0; n < STRONGHOLDS; ++n) stronghold_start(n);
+}
+
+static int strongholds(WorldChunk *chunk)
 {
 	Box clip = chunk_box(chunk);
 	int at_x[STRONGHOLDS], at_z[STRONGHOLDS], n, i;
 	stronghold_places(at_x, at_z);
-	for (n = 0; n < STRONGHOLDS; ++n) {
+	for (n = chunk->structure_origin; n < STRONGHOLDS; ++n) {
 		Start *s;
 		Ctx c;
 		/* it reaches 112 blocks from its start at most, and a little over */
 		if (abs(chunk->chunk_x - at_x[n]) > 9 || abs(chunk->chunk_z - at_z[n]) > 9) continue;
-		s = stronghold_start(at_x[n], at_z[n]);
-		if (!s->used || !box_hits(&s->box, &clip)) continue;
-		c.chunk = chunk;
-		c.clip = clip;
-		c.start = s;
-		for (i = 0; i < s->count; ++i) {
-			const Piece *p = &s->pieces[i];
-			if (!box_hits(&p->box, &clip)) continue;
-			c.p = p;
-			jrand_set_seed(&c.rng, cell_seed(p->box.x0, p->box.y0, p->box.z0, 400 + p->type));
-			stronghold_place(&c);
+		s = stronghold_start(n);
+		if (s->used && box_hits(&s->box, &clip)) {
+			c.chunk = chunk;
+			c.clip = clip;
+			c.start = s;
+			for (i = chunk->structure_piece; i < s->count; ++i) {
+				const Piece *p = &s->pieces[i];
+				if (!box_hits(&p->box, &clip)) continue;
+				c.p = p;
+				jrand_set_seed(&c.rng, cell_seed(p->box.x0, p->box.y0, p->box.z0, 400 + p->type));
+				stronghold_place(&c);
+				chunk->structure_origin = (u16)n;
+				chunk->structure_piece = (u16)(i + 1);
+				return 1;
+			}
 		}
+		chunk->structure_piece = 0;
 	}
+	chunk->structure_origin = 0;
+	return 0;
 }
 
 /* ---- the Eye of Ender ---- */
@@ -696,7 +734,7 @@ void structures_nearest_stronghold(f32 x, f32 z, f32 *out_x, f32 *out_y, f32 *ou
 	}
 	*out_x = (f32)(at_x[nearest] * CHUNK_SIZE + 4);
 	*out_z = (f32)(at_z[nearest] * CHUNK_SIZE + 4);
-	s = stronghold_start(at_x[nearest], at_z[nearest]);
+	s = stronghold_start(nearest);
 	*out_y = s->used && s->count ? (f32)(s->pieces[0].box.y0 + 5) : (f32)(64 - VANILLA_Y_OFFSET);
 }
 

@@ -117,3 +117,8 @@ size_t mem2_pool_used(void)
 {
 	return pool_in_use;
 }
+
+size_t mem2_pool_size(void)
+{
+	return pool_total;
+}

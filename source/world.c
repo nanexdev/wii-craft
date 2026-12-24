@@ -16,16 +16,15 @@ void configure_game_viewport(void)
 WorldChunk *find_slot(int chunk_x, int chunk_z)
 {
 	int slot;
-	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot)
-		if (world_chunks[slot].valid && world_chunks[slot].chunk_x == chunk_x && world_chunks[slot].chunk_z == chunk_z)
-			return &world_chunks[slot];
+	for (slot = 0; slot < chunk_slot_count; ++slot)
+		if (chunk_slots[slot]->valid && chunk_slots[slot]->chunk_x == chunk_x && chunk_slots[slot]->chunk_z == chunk_z) return chunk_slots[slot];
 	return NULL;
 }
 
 /* chunk_grid is rebuilt whenever the loaded window moves. The coordinate check covers slots reused during a window update. */
 static inline WorldChunk *ready_chunk(int chunk_x, int chunk_z)
 {
-	int dx = chunk_x - loaded_center_x + CHUNK_RADIUS, dz = chunk_z - loaded_center_z + CHUNK_RADIUS;
+	int dx = chunk_x - loaded_center_x + VIEW_RADIUS_MAX, dz = chunk_z - loaded_center_z + VIEW_RADIUS_MAX;
 	WorldChunk *chunk;
 	if (dx < 0 || dx >= CHUNK_GRID_SIDE || dz < 0 || dz >= CHUNK_GRID_SIDE) return NULL;
 	chunk = chunk_grid[dx][dz];
@@ -33,7 +32,20 @@ static inline WorldChunk *ready_chunk(int chunk_x, int chunk_z)
 	return chunk;
 }
 
+int chunk_in_play_circle(int chunk_x, int chunk_z)
+{
+	const int dx = chunk_x - loaded_center_x, dz = chunk_z - loaded_center_z;
+	return dx * dx + dz * dz <= CHUNK_RADIUS * CHUNK_RADIUS;
+}
+
+/* A finished chunk that is in play. What lies further out counts as not loaded to everything that simulates the world. */
 WorldChunk *find_chunk(int chunk_x, int chunk_z)
+{
+	return chunk_in_play_circle(chunk_x, chunk_z) ? ready_chunk(chunk_x, chunk_z) : NULL;
+}
+
+/* A finished chunk anywhere in the window. */
+WorldChunk *find_ready_chunk(int chunk_x, int chunk_z)
 {
 	return ready_chunk(chunk_x, chunk_z);
 }
@@ -41,7 +53,7 @@ WorldChunk *find_chunk(int chunk_x, int chunk_z)
 /* Like find_chunk, but returns the chunk at any generation stage. Tree generation reads neighbours before they are decorated. */
 WorldChunk *find_loaded_chunk(int chunk_x, int chunk_z)
 {
-	int dx = chunk_x - loaded_center_x + CHUNK_RADIUS, dz = chunk_z - loaded_center_z + CHUNK_RADIUS;
+	int dx = chunk_x - loaded_center_x + VIEW_RADIUS_MAX, dz = chunk_z - loaded_center_z + VIEW_RADIUS_MAX;
 	WorldChunk *chunk;
 	if (dx < 0 || dx >= CHUNK_GRID_SIDE || dz < 0 || dz >= CHUNK_GRID_SIDE) return NULL;
 	chunk = chunk_grid[dx][dz];
@@ -49,11 +61,17 @@ WorldChunk *find_loaded_chunk(int chunk_x, int chunk_z)
 	return chunk;
 }
 
+int chunk_in_play(f32 x, f32 z)
+{
+	const int chunk_x = chunk_coordinate(floor_to_int(x)), chunk_z = chunk_coordinate(floor_to_int(z));
+	return chunk_in_play_circle(chunk_x, chunk_z) && find_loaded_chunk(chunk_x, chunk_z) != NULL;
+}
+
 /* Chunks outside the load circle never load, so they hold no data and are skipped. */
 static int chunk_in_load_circle(int chunk_x, int chunk_z)
 {
 	int dx = chunk_x - loaded_center_x, dz = chunk_z - loaded_center_z;
-	return dx * dx + dz * dz <= CHUNK_RADIUS * CHUNK_RADIUS;
+	return dx * dx + dz * dz <= load_radius() * load_radius();
 }
 
 /* Trees need terrain 2 chunks out, to place canopies across source chunks, and carve snapshots from the 3x3. Chunks at the load edge start with less and rebuild their trees as the ring around them fills in, see retree_chunk_step. */
@@ -64,6 +82,26 @@ int chunk_tree_neighbourhood_ready(WorldChunk *chunk)
 {
 	int dx, dz, ready = 1, level = 3, full = 1;
 	if (chunk->tree_gate_serial == chunk_stage_serial) return chunk->tree_gate_open;
+	if (in_end()) {
+		/* a pillar follows from the seed alone, whoever is there */
+		chunk->tree_gate_serial = chunk_stage_serial;
+		chunk->tree_gate_level = chunk->tree_gate_open = 1;
+		return 1;
+	}
+	if (in_nether()) {
+		/* decorations hang from terrain up to eight blocks into the next chunk. The level is 1 when all eight neighbours are there. */
+		for (dx = -1; dx <= 1; ++dx)
+			for (dz = -1; dz <= 1; ++dz) {
+				const WorldChunk *near = find_loaded_chunk(chunk->chunk_x + dx, chunk->chunk_z + dz);
+				if (near && near->carve_ready) continue;
+				full = 0;
+				if (chunk_in_load_circle(chunk->chunk_x + dx, chunk->chunk_z + dz)) ready = 0;
+			}
+		chunk->tree_gate_serial = chunk_stage_serial;
+		chunk->tree_gate_level = full;
+		chunk->tree_gate_open = ready;
+		return ready;
+	}
 	for (dx = -3; dx <= 3; ++dx)
 		for (dz = -3; dz <= 3; ++dz) {
 			int cx = chunk->chunk_x + dx, cz = chunk->chunk_z + dz;
@@ -97,7 +135,7 @@ void mark_chunk_slices(WorldChunk *chunk, u32 slice_bits, int defer)
 
 static void mark_slices(int chunk_x, int chunk_z, u32 slice_bits)
 {
-	WorldChunk *chunk = find_chunk(chunk_x, chunk_z);
+	WorldChunk *chunk = ready_chunk(chunk_x, chunk_z);
 	if (chunk) mark_chunk_slices(chunk, slice_bits, 1);
 }
 
@@ -105,8 +143,8 @@ static void mark_slices(int chunk_x, int chunk_z, u32 slice_bits)
 void mark_all_loaded_dirty(void)
 {
 	int slot;
-	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot)
-		if (world_chunks[slot].valid && world_chunks[slot].data_ready) world_chunks[slot].slice_dirty = 0xFFFFu;
+	for (slot = 0; slot < chunk_slot_count; ++slot)
+		if (chunk_slots[slot]->valid && chunk_slots[slot]->data_ready) chunk_slots[slot]->slice_dirty = 0xFFFFu;
 }
 
 void mark_seams_dirty(int chunk_x, int chunk_z)
@@ -248,6 +286,12 @@ void reset_block_edits(void)
 
 /* Stores a block change for this world cell, replacing any earlier change to the same cell. Returns 0 if the edit list is full or out of memory,
  * in which case the change must not be applied, so the saved world and the loaded world stay the same. */
+int block_edit_at(int x, int y, int z)
+{
+	int edit = find_block_edit(x, y, z);
+	return edit >= 0 ? (int)block_edits[edit].block : -1;
+}
+
 int block_edited(int x, int y, int z) { return find_block_edit(x, y, z) >= 0; }
 
 int record_block_edit(int x, int y, int z, BlockId block)
@@ -313,6 +357,13 @@ void chunk_set_block_high(WorldChunk *chunk, int local_x, int y, int local_z, Bl
 	if (!*section) { chunk->blocks[local_x][y][local_z] = BLOCK_AIR; return; }
 	(*section)[(local_x << 8) | ((y & 15) << 4) | local_z] = block;
 	chunk->blocks[local_x][y][local_z] = CELL_EXT;
+}
+
+int ground_ready(f32 x, f32 z, f32 reach)
+{
+	const int x0 = chunk_coordinate(floor_to_int(x - reach)), x1 = chunk_coordinate(floor_to_int(x + reach));
+	const int z0 = chunk_coordinate(floor_to_int(z - reach)), z1 = chunk_coordinate(floor_to_int(z + reach));
+	return ready_chunk(x0, z0) && (x1 == x0 || ready_chunk(x1, z0)) && (z1 == z0 || (ready_chunk(x0, z1) && (x1 == x0 || ready_chunk(x1, z1))));
 }
 
 BlockId block_at(int world_x, int y, int world_z)

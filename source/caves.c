@@ -22,7 +22,7 @@
 static u16 band_open[BAND_ROWS]; /* air no group has claimed yet */
 static u16 band_pending[BAND_ROWS]; /* cells reached but not expanded; nonzero means the row is on the stack */
 static u8 band_stack[BAND_ROWS];
-_Static_assert(CHUNK_SLOT_COUNT <= 127, "slots fit walk_slot");
+_Static_assert(CHUNK_SLOT_COUNT <= 32767, "slots fit walk_slot");
 _Static_assert(CHUNK_SIZE == 16 && CAVE_BAND_HEIGHT == 16, "rows are u16 and a row index is a u8");
 
 /* What the search asks about a block, one byte per id. Wall bits follow wall_block_face. */
@@ -145,6 +145,43 @@ static void wall_scan_band(WorldChunk *chunk, int band)
 		}
 }
 
+#define WALL_BROKEN 255u
+#define WALL_RUN 4 /* fewer rows than this hide nothing worth a test */
+
+/* Whether an outer wall is solid all along at a height. */
+static int wall_row(const WorldChunk *chunk, int face, int y)
+{
+	int i;
+	if (face < 2) {
+		const u32 *w = (const u32 *)chunk->blocks[face ? 0 : CHUNK_SIZE - 1][y];
+		if (w[0] == w[1] && w[0] == w[2] && w[0] == w[3] && w[0] == ((w[0] << 8) | (w[0] >> 24))) return block_class[w[0] & 255u] & CLASS_WALL(face);
+	}
+	for (i = 0; i < CHUNK_SIZE; ++i)
+		if (!(block_class[wall_block(chunk, face, i, y)] & CLASS_WALL(face))) return 0;
+	return 1;
+}
+
+/* Finds the highest rows of each wall that are solid from end to end, a band after the other. */
+static void wall_rows_band(WorldChunk *chunk, int band)
+{
+	const int base_y = band * CAVE_BAND_HEIGHT;
+	int face, y;
+	if (band == 0) {
+		memset(chunk->wall_low, 0, sizeof(chunk->wall_low));
+		memset(chunk->wall_high, 0, sizeof(chunk->wall_high));
+		memset(chunk->wall_from, WALL_BROKEN, sizeof(chunk->wall_from));
+	}
+	for (face = 0; face < 4; ++face)
+		for (y = base_y; y < base_y + CAVE_BAND_HEIGHT; ++y) {
+			if (wall_row(chunk, face, y)) {
+				if (chunk->wall_from[face] == WALL_BROKEN) chunk->wall_from[face] = (u8)y;
+				if (y + 1 - chunk->wall_from[face] < WALL_RUN) continue;
+				chunk->wall_low[face] = chunk->wall_from[face];
+				chunk->wall_high[face] = (u8)(y + 1);
+			} else chunk->wall_from[face] = WALL_BROKEN;
+		}
+}
+
 /* Top faces are face 0 (+y). Solid with an opaque top, so a whole layer of them hides what lies beneath. */
 static int top_solid(int block)
 {
@@ -204,6 +241,17 @@ void cave_mark_dirty(WorldChunk *chunk)
 	++cave_version;
 }
 
+/* Turns the links of all bands about, so that the visibility walk takes a whole column at once. */
+static void store_through(WorldChunk *chunk)
+{
+	int band, in, out;
+	memset(chunk->cave_through, 0, sizeof chunk->cave_through);
+	for (band = 0; band < CAVE_BANDS; ++band)
+		for (in = 0; in < 6; ++in)
+			for (out = 0; out < 6; ++out)
+				if (chunk->cave_conn[band][in] >> out & 1) chunk->cave_through[in][out >> 2] |= 1u << (band + (out & 3) * 8);
+}
+
 /*
  * Searches the next band of the chunk's air. Returns 1 while bands remain. The chunk stays open to the visibility walk
  * until the last band clears cave_dirty, so a half-searched chunk never drops a band.
@@ -213,6 +261,7 @@ int cave_update_step(WorldChunk *chunk)
 	int band = chunk->cave_band;
 	if (!block_class_ready) init_block_class();
 	wall_scan_band(chunk, band);
+	wall_rows_band(chunk, band);
 	sheet_scan_band(chunk, band);
 	flood_band(chunk, band, chunk->cave_conn[band]);
 	if (++band < CAVE_BANDS) {
@@ -221,6 +270,7 @@ int cave_update_step(WorldChunk *chunk)
 	}
 	chunk->cave_band = 0;
 	store_wall_min(chunk);
+	store_through(chunk);
 	chunk->cave_dirty = 0;
 	chunk->cave_ready = 1;
 	++cave_version;
@@ -232,21 +282,22 @@ int cave_update_step(WorldChunk *chunk)
  * ever moves away from the band the eye is in: the search never steps back toward it. And whatever lies on the way to something in
  * view is in view itself, so it never leaves the view either. Both rules only drop bands that no line of sight can reach, such as
  * caves that join the open air somewhere behind a hill. A column that is not loaded lets everything through.
+ * All bands of a column are followed together, a bit each.
  */
-#define WALK_REACH (CHUNK_RADIUS + 1)
+#define WALK_REACH (VIEW_RADIUS_MAX + 1)
 #define WALK_SIDE (2 * WALK_REACH + 1)
 #define WALK_COLUMNS (WALK_SIDE * WALK_SIDE)
-#define WALK_NODES (WALK_COLUMNS * CAVE_BANDS)
 #define WALK_PAD 4.0f /* blocks the view is widened by for bands passed through: the camera bobs and tilts a little off the eye */
 #define WALK_VIEW_UNKNOWN 0x100u
 #define WALK_EYE_SWAY 0.5f /* the camera may sit on the other side of a border this near, so the search may start from there too */
 
-static s8 walk_slot[WALK_COLUMNS]; /* slot of each column, -1 while not loaded */
+static s16 walk_slot[WALK_COLUMNS]; /* slot of each column, -1 while not loaded */
 static u16 walk_view[WALK_COLUMNS]; /* bands of the column in view, WALK_VIEW_UNKNOWN until asked */
-static u8 walk_entered[WALK_NODES]; /* faces each band has been entered through */
-static u8 walk_pending[WALK_NODES]; /* entries not yet followed; nonzero means the node is queued */
-static u16 walk_queue[WALK_NODES * 6 + 1]; /* a node is queued again only for faces it has not been entered through yet */
+static u8 walk_entered[WALK_COLUMNS][6]; /* bands of the column that have been entered, by the face it was through */
+static u8 walk_queued[WALK_COLUMNS];
+static u16 walk_queue[512]; /* columns with entries that have not been followed. It goes round, and a column is in it once at most */
 static u32 walk_tail;
+_Static_assert(WALK_COLUMNS <= 512 && CAVE_BANDS == 8, "the queue has room, and the bands of a column are a byte");
 
 /* Loading and unloading both move chunk_stage_serial. */
 static void find_walk_slots(int cx, int cz)
@@ -258,7 +309,7 @@ static void find_walk_slots(int cx, int cz)
 	for (dx = -WALK_REACH; dx <= WALK_REACH; ++dx)
 		for (dz = -WALK_REACH; dz <= WALK_REACH; ++dz) {
 			const WorldChunk *chunk = find_loaded_chunk(cx + dx, cz + dz);
-			walk_slot[i++] = (s8)(chunk ? chunk - world_chunks : -1);
+			walk_slot[i++] = (s16)(chunk ? chunk->slot : -1);
 		}
 	last_cx = cx;
 	last_cz = cz;
@@ -266,45 +317,43 @@ static void find_walk_slots(int cx, int cz)
 	ready = 1;
 }
 
-/* Marks a band as reached through the given entry faces, and queues it if any of them is new. */
-static void visit_band(int node, u32 faces)
+/* Marks bands of a column as reached through a face, and queues it if any of them is new. */
+static inline void enter_column(int column, int face, u32 bands)
 {
-	const int slot = walk_slot[node / CAVE_BANDS];
-	const u8 fresh = (u8)(faces & ~(u32)walk_entered[node]);
-	if (!fresh) return;
-	walk_entered[node] |= fresh;
-	if (slot >= 0) cave_visible[slot] |= (u8)(1u << (node % CAVE_BANDS));
-	if (!walk_pending[node]) walk_queue[walk_tail++] = (u16)node;
-	walk_pending[node] |= fresh;
+	if (!(bands & ~(u32)walk_entered[column][face])) return;
+	walk_entered[column][face] |= (u8)bands;
+	if (walk_queued[column]) return;
+	walk_queued[column] = 1;
+	walk_queue[walk_tail++ & 511u] = (u16)column;
 }
 
-/* Faces the search may leave a band through. The start band and unsearched, changed or missing chunks are open. */
-static u32 band_exits(int slot, int band, u32 entries, int open)
+/* The bands of a column in view. */
+static inline u32 column_view(const ViewFrustum *frustum, int column, int cx, int cz)
 {
-	const WorldChunk *chunk;
-	u32 exits = 0;
-	if (open || slot < 0) return CAVE_ALL_FACES;
-	chunk = &world_chunks[slot];
-	if (!chunk->cave_ready || chunk->cave_dirty) return CAVE_ALL_FACES;
-	for (; entries; entries &= entries - 1) exits |= chunk->cave_conn[band][__builtin_ctz(entries)];
-	return exits;
+	if (walk_view[column] == WALK_VIEW_UNKNOWN) {
+		const f32 x0 = (f32)((cx + column / WALK_SIDE - WALK_REACH) * CHUNK_SIZE), z0 = (f32)((cz + column % WALK_SIDE - WALK_REACH) * CHUNK_SIZE);
+		walk_view[column] = (u16)column_bands_in_view(frustum, x0, x0 + CHUNK_SIZE, z0, z0 + CHUNK_SIZE, WALK_PAD);
+	}
+	return walk_view[column];
 }
+
+#define EVERY_BYTE 0x01010101u
 
 void cave_update_visibility(f32 eye_x, f32 eye_y, f32 eye_z, const ViewFrustum *frustum)
 {
-	/* what a step through each face adds to a node */
-	static const int face_node[6] = { 1, -1, CAVE_BANDS, -CAVE_BANDS, -WALK_SIDE * CAVE_BANDS, WALK_SIDE * CAVE_BANDS };
 	static ViewFrustum last_frustum;
 	static f32 last_eye[3];
 	static u32 last_version, last_serial;
 	static int last_valid;
 	const int cx = chunk_coordinate(floor_to_int(eye_x)), cz = chunk_coordinate(floor_to_int(eye_z)), by = floor_to_int(eye_y);
 	const int start_band = by < 0 ? 0 : by >= CHUNK_HEIGHT ? CAVE_BANDS - 1 : by / CAVE_BAND_HEIGHT;
-	const int start_node = (WALK_REACH * WALK_SIDE + WALK_REACH) * CAVE_BANDS + start_band;
+	const int start_column = WALK_REACH * WALK_SIDE + WALK_REACH;
 	/* offsets from the eye's own band and column that the camera may be at */
 	const int x_lo = chunk_coordinate(floor_to_int(eye_x - WALK_EYE_SWAY)) - cx, x_hi = chunk_coordinate(floor_to_int(eye_x + WALK_EYE_SWAY)) - cx;
 	const int z_lo = chunk_coordinate(floor_to_int(eye_z - WALK_EYE_SWAY)) - cz, z_hi = chunk_coordinate(floor_to_int(eye_z + WALK_EYE_SWAY)) - cz;
 	const int band_lo = (by & (CAVE_BAND_HEIGHT - 1)) == 0 ? start_band - 1 : start_band, band_hi = (by & (CAVE_BAND_HEIGHT - 1)) == CAVE_BAND_HEIGHT - 1 ? start_band + 1 : start_band;
+	/* bands that may be left upwards and downwards */
+	const u32 up = (0xFFu << (band_lo < 0 ? 0 : band_lo)) & 0x7Fu, down = (0xFFu >> (band_hi > 7 ? 0 : 7 - band_hi)) & 0xFEu;
 	int slot, i;
 	u32 head = 0;
 	/* The walk depends on nothing but the view and the chunks, so it is kept while both stay the same. */
@@ -320,46 +369,71 @@ void cave_update_visibility(f32 eye_x, f32 eye_y, f32 eye_z, const ViewFrustum *
 	memset(cave_visible, 0, sizeof(cave_visible));
 	if (!find_loaded_chunk(cx, cz)) {
 		/* The eye is not in a loaded chunk: draw everything that is loaded. */
-		for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot)
-			cave_visible[slot] = world_chunks[slot].valid ? 0xFFu : 0u;
+		for (slot = 0; slot < chunk_slot_count; ++slot)
+			cave_visible[slot] = chunk_slots[slot]->valid ? 0xFFu : 0u;
 		return;
 	}
 	find_walk_slots(cx, cz);
 	memset(walk_entered, 0, sizeof(walk_entered));
-	memset(walk_pending, 0, sizeof(walk_pending));
+	memset(walk_queued, 0, sizeof(walk_queued));
 	for (i = 0; i < WALK_COLUMNS; ++i) walk_view[i] = WALK_VIEW_UNKNOWN;
 	walk_tail = 0;
 	/* chunks still loaded from a place the eye has left lie outside the square */
-	for (slot = 0; slot < CHUNK_SLOT_COUNT; ++slot) {
-		const WorldChunk *chunk = &world_chunks[slot];
+	for (slot = 0; slot < chunk_slot_count; ++slot) {
+		const WorldChunk *chunk = chunk_slots[slot];
 		int dx = chunk->chunk_x - cx, dz = chunk->chunk_z - cz;
 		if (chunk->valid && (dx < -WALK_REACH || dx > WALK_REACH || dz < -WALK_REACH || dz > WALK_REACH)) cave_visible[slot] = 0xFFu;
 	}
-	visit_band(start_node, CAVE_ALL_FACES);
+	for (i = 0; i < 6; ++i) enter_column(start_column, i, 1u << start_band);
 	/* From above or below the world, sight enters any column through its top or its foot. */
 	if (by < 0 || by >= CHUNK_HEIGHT)
-		for (i = 0; i < WALK_COLUMNS; ++i) visit_band(i * CAVE_BANDS + start_band, by < 0 ? 1u << 1 : 1u << 0);
-	while (head < walk_tail) {
-		const int node = walk_queue[head++], column = node / CAVE_BANDS, band = node % CAVE_BANDS;
+		for (i = 0; i < WALK_COLUMNS; ++i) enter_column(i, by < 0, 1u << start_band);
+	while (head != walk_tail) {
+		const int column = walk_queue[head++ & 511u];
 		const int dx = column / WALK_SIDE - WALK_REACH, dz = column % WALK_SIDE - WALK_REACH;
-		const u32 entries = walk_pending[node];
-		u32 away = 0, exits;
-		walk_pending[node] = 0;
-		/* faces that lead away from the eye and stay inside the square */
-		if (band >= band_lo && band < CAVE_BANDS - 1) away |= 1u << 0;
-		if (band <= band_hi && band > 0) away |= 1u << 1;
-		if (dz >= z_lo && dz < WALK_REACH) away |= 1u << 2;
-		if (dz <= z_hi && dz > -WALK_REACH) away |= 1u << 3;
-		if (dx <= x_hi && dx > -WALK_REACH) away |= 1u << 4;
-		if (dx >= x_lo && dx < WALK_REACH) away |= 1u << 5;
-		for (exits = away & band_exits(walk_slot[column], band, entries, node == start_node); exits; exits &= exits - 1) {
-			const int face = __builtin_ctz(exits), next = node + face_node[face], beside = next / CAVE_BANDS;
-			if (walk_view[beside] == WALK_VIEW_UNKNOWN) {
-				const f32 x0 = (f32)((cx + beside / WALK_SIDE - WALK_REACH) * CHUNK_SIZE), z0 = (f32)((cz + beside % WALK_SIDE - WALK_REACH) * CHUNK_SIZE);
-				walk_view[beside] = (u16)column_bands_in_view(frustum, x0, x0 + CHUNK_SIZE, z0, z0 + CHUNK_SIZE, WALK_PAD);
-			}
-			if (walk_view[beside] & (1u << (next % CAVE_BANDS))) visit_band(next, 1u << (face ^ 1));
+		const WorldChunk *chunk;
+		u8 *entered = walk_entered[column];
+		u32 any = 0, out = 0, out_x = 0; /* bands that can be left through each face, a byte each: the first four, and the two along x */
+		int open;
+		walk_queued[column] = 0;
+		slot = walk_slot[column];
+		chunk = slot >= 0 ? chunk_slots[slot] : NULL;
+		/* unsearched, changed or missing chunks are open, and so is the band the search starts in */
+		open = !chunk || !chunk->cave_ready || chunk->cave_dirty;
+		for (i = 0; i < 6; ++i) {
+			const u32 bands = entered[i] * EVERY_BYTE;
+			any |= entered[i];
+			if (!bands || open) continue;
+			out |= bands & chunk->cave_through[i][0];
+			out_x |= bands & chunk->cave_through[i][1];
 		}
+		if (open) out = out_x = any * EVERY_BYTE;
+		else if (column == start_column) {
+			out |= (1u << start_band) * EVERY_BYTE;
+			out_x |= (1u << start_band) * EVERY_BYTE;
+		}
+		/* up and down inside the column, until there is nothing new */
+		while ((out & up) | (out >> 8 & down)) {
+			const u32 view = column_view(frustum, column, cx, cz);
+			const u32 above = (out & up) << 1 & view & ~(u32)entered[1], below = (out >> 8 & down) >> 1 & view & ~(u32)entered[0];
+			if (!(above | below)) break;
+			entered[1] |= (u8)above;
+			entered[0] |= (u8)below;
+			any |= above | below;
+			if (open) out = out_x = any * EVERY_BYTE;
+			else {
+				out |= (above * EVERY_BYTE & chunk->cave_through[1][0]) | (below * EVERY_BYTE & chunk->cave_through[0][0]);
+				out_x |= (above * EVERY_BYTE & chunk->cave_through[1][1]) | (below * EVERY_BYTE & chunk->cave_through[0][1]);
+			}
+		}
+		if (slot >= 0) cave_visible[slot] |= (u8)any;
+		/* and on through the sides that lead away from the eye and stay inside the square */
+#define LEAVE(may, bands, step, face) if ((may) && (bands)) enter_column(column + (step), face, (bands) & column_view(frustum, column + (step), cx, cz))
+		LEAVE(dz >= z_lo && dz < WALK_REACH, out >> 16 & 0xFFu, 1, 3);
+		LEAVE(dz <= z_hi && dz > -WALK_REACH, out >> 24, -1, 2);
+		LEAVE(dx <= x_hi && dx > -WALK_REACH, out_x & 0xFFu, -WALK_SIDE, 5);
+		LEAVE(dx >= x_lo && dx < WALK_REACH, out_x >> 8 & 0xFFu, WALK_SIDE, 4);
+#undef LEAVE
 	}
 }
 

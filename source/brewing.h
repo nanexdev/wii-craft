@@ -16,8 +16,10 @@ enum { BREW_BOTTLES = 3, BREW_INGREDIENT = 3, BREW_SLOTS = 4 };
 int brew_ingredient(int item);
 void brewing_tick(TileEntity *t);
 
-/* "Potion of Swiftness (3:00)" */
+/* "Splash Potion of Swiftness"; its strength and length are lines of the tooltip */
 void potion_name(const ItemStack *stack, char *out, int size);
+/* The n-th potion that does anything, plain, longer and stronger ones each on their own, as a wear byte; -1 past the last. */
+int potion_listed(int n);
 u32 potion_color(int wear); /* 0xRRGGBB */
 /* The effect of a potion as a drink: 0 for the plain ones. */
 int potion_effect(int wear, int *fx, int *ticks, int *amp);

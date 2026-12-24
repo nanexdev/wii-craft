@@ -28,6 +28,8 @@ extern Projectile projectiles[PROJECTILE_MAX];
 void projectiles_reset(void);
 void projectiles_update(f32 ticks);
 void projectiles_draw(void);
+/* An item's sprite turned to the camera, in the pipeline it sets up itself. */
+void projectile_sprite(int item, f32 x, f32 y, f32 z);
 
 /* A fireball from (x, y, z) heading along (dx, dy, dz), as the EntityFireball constructor: the heading gets 0.4 of gaussian scatter and sets a 0.1 acceleration. */
 Projectile *projectile_fireball(int kind, int shooter, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz);
@@ -40,7 +42,13 @@ void projectile_potion(int shooter, int potion, f32 x, f32 y, f32 z, f32 dx, f32
 /* A blow along the line of sight knocks a ghast's fireball back. Returns 1 when one was in reach. */
 int projectile_deflect(const f32 origin[3], const f32 dir[3], f32 reach);
 int projectile_deflect_path(const f32 a[3], const f32 b[3]);
+/* Fraction along a to b where the segment enters the box, or -1. */
+f32 segment_box_hit(const f32 a[3], const f32 b[3], const f32 lo[3], const f32 hi[3]);
+/* Boats, minecarts, paintings and frames. The nearest one on the way from a to b before the fraction t, which moves up to it; 0 for none. thing_struck then deals it the blow. */
+int thing_on_path(const f32 a[3], const f32 b[3], f32 margin, f32 *t);
+void thing_struck(int thing, f32 amount, int blast);
 /* Vanilla explosion: damages the player and mobs within 2 * power blocks and breaks the blocks its rays get through. */
 void explosion(f32 x, f32 y, f32 z, f32 power);
+void explosion_flaming(f32 x, f32 y, f32 z, f32 power); /* and fires where it has been */
 /* The same, from a creeper: it also knocks its victims away from itself. */
 void explosion_by_mob(f32 x, f32 y, f32 z, f32 power);
