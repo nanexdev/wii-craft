@@ -10,6 +10,14 @@ TEXTURE_DIR = ROOT / "textures" / "items"
 
 # Primary and secondary colors from the 1.7.10 EntityList egg registrations.
 EGGS = {
+	"spawn_egg_pig.png": (0xF0A5A2, 0xDB635F),
+	"spawn_egg_cow.png": (0x443626, 0xA1A1A1),
+	"spawn_egg_chicken.png": (0xA1A1A1, 0xFF0000),
+	"spawn_egg_sheep.png": (0xE7E7E7, 0xFFB5B5),
+	"spawn_egg_creeper.png": (0x0DA70B, 0x000000),
+	"spawn_egg_skeleton.png": (0xC1C1C1, 0x494949),
+	"spawn_egg_spider.png": (0x342D27, 0xA80E0E),
+	"spawn_egg_zombie.png": (0x00AFAF, 0x799C65),
 	"spawn_egg_wolf.png": (0xD7D3D3, 0xCEAF96),
 	"spawn_egg_ocelot.png": (15720061, 5653556),
 	"spawn_egg_enderman.png": (0x161616, 0x000000),

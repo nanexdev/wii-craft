@@ -779,7 +779,7 @@ u8 fluid_for_amount(int kind, int amount)
 int is_fluid_layer(int layer) { return layer == LAYER_LAVA || layer == LAYER_LAVA_FLOW || layer == LAYER_WATER; }
 
 /* Layers whose vertices use 16-bit positions (VTXFMT1 or VTXFMT5). Wall sprites need the fractional offsets of their plate, plants that of their place in the cell. */
-int is_wide_layer(int layer) { return is_fluid_layer(layer) || layer == LAYER_CUTOUT || layer == LAYER_WALL || layer == LAYER_VINE || layer == LAYER_BLEND; }
+int is_wide_layer(int layer) { return is_fluid_layer(layer) || layer == LAYER_CUTOUT || layer == LAYER_WALL || layer == LAYER_VINE || layer == LAYER_BLEND || layer == LAYER_PANE; }
 
 /* Tinted layers write a per-vertex tint in CLR1. */
 int is_tinted_layer(int layer) { return layer == LAYER_TINT || layer == LAYER_TINT_OPAQUE || layer == LAYER_WATER || layer == LAYER_VINE; }

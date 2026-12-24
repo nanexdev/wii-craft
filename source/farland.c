@@ -410,8 +410,8 @@ static u32 tone(int tile, const AtlasGrid *grid)
 	return kept[at].rgb;
 }
 
-#define WATER_TONE 0xB1B1B1u /* the mean of water_still.png, which is 0.706 opaque */
-#define WATER_COVER 181u /* of 256 */
+#define WATER_TONE 0x2F43F4u /* the mean of water_still.png, which is 0.702 opaque */
+#define WATER_COVER 180u /* of 256 */
 
 static u32 find_block_colour(int block, int face, int biome)
 {

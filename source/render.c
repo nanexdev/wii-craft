@@ -879,6 +879,9 @@ void render_world(void)
 	setup_cutout_pipeline();
 	if (RENDER_PASS_MASK & (1u << 2)) draw_world_pass(LAYER_CUTOUT, 0);
 	if (RENDER_PASS_MASK & (1u << 6)) draw_world_pass(LAYER_WALL, 0);
+	GX_SetCullMode(GX_CULL_FRONT); /* the far side of a pane must not show through the holes of the near one */
+	if (RENDER_PASS_MASK & (1u << 6)) draw_world_pass(LAYER_PANE, 0);
+	GX_SetCullMode(GX_CULL_NONE);
 	mark_gpu_pass(GPU_PASS_CUTOUT);
 	setup_fluid_pipeline(&lava_texture, 0);
 	if (RENDER_PASS_MASK & (1u << 3)) draw_fluid_pass(LAYER_LAVA, lava_frame, LAVA_FRAME_COUNT, 0);

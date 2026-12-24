@@ -789,7 +789,7 @@ typedef enum {
 
 typedef enum { FLUID_WATER, FLUID_LAVA, FLUID_COUNT } FluidKind;
 
-typedef enum { LAYER_OPAQUE, LAYER_TINT, LAYER_TINT_OPAQUE, LAYER_CUTOUT, LAYER_LAVA, LAYER_LAVA_FLOW, LAYER_WATER, LAYER_WALL, LAYER_VINE, LAYER_BLEND, LAYER_COUNT } RenderLayer; /* LAYER_BLEND: stained glass, drawn over the world without writing depth */
+typedef enum { LAYER_OPAQUE, LAYER_TINT, LAYER_TINT_OPAQUE, LAYER_CUTOUT, LAYER_LAVA, LAYER_LAVA_FLOW, LAYER_WATER, LAYER_WALL, LAYER_VINE, LAYER_BLEND, LAYER_PANE, LAYER_COUNT } RenderLayer; /* LAYER_BLEND: stained glass, drawn over the world without writing depth. LAYER_PANE: clear glass panes, cut out like the wall layer but with back faces culled */
 
 /*
  * The cube layers (the first MESH_CUBE_LAYERS) draw with back faces culled, but the GPU still transforms every vertex of a
@@ -969,7 +969,7 @@ typedef struct {
 	f32 min_height; /* 1.7.10 BiomeGenBase minHeight (am) */
 	f32 max_height; /* 1.7.10 BiomeGenBase maxHeight (an) */
 	f32 temperature; /* 1.7.10 BiomeGenBase temperature */
-	u32 tint[TINT_KIND_COUNT]; /* TINT_GRASS, TINT_FOLIAGE, TINT_WATER as 0xRRGGBB */
+	u32 tint[TINT_KIND_COUNT]; /* TINT_GRASS, TINT_FOLIAGE, TINT_WATER as 0xRRGGBB. Water is blue in its own texture: the tint is waterColorMultiplier, white but in the swamp */
 	u8 water; /* holds water below sea level */
 	u8 snow_above; /* top becomes snow this far above sea level, 0 for never */
 	u8 top, filler, under, filler_depth, under_depth;

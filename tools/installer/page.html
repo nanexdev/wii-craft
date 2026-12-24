@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wii Blocks installer</title>
+<style>
+:root { color-scheme: light dark; --page: #f4f5f3; --card: #fff; --text: #1d211c; --soft: #5b6358; --line: #d5dad1; --go: #2f7d32; --go-text: #fff; --bad: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --page: #171a16; --card: #20241f; --text: #e9ece6; --soft: #a4ad9f; --line: #3a4138; --go: #7cc67f; --go-text: #10240f; --bad: #ff8a80; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 17px/1.5 system-ui, sans-serif; }
+main { max-width: 660px; margin: 0 auto; padding: 32px 16px 56px; }
+h1 { font-size: 1.8rem; margin: 0; }
+h2 { font-size: 1.15rem; margin: 0 0 8px; }
+p { margin: 0 0 12px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-top: 16px; }
+.soft, small { color: var(--soft); }
+button { font: inherit; font-weight: 600; border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px; background: transparent; color: inherit; cursor: pointer; margin: 0 8px 8px 0; }
+button.go { background: var(--go); border-color: var(--go); color: var(--go-text); }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, summary:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+#drop { border: 2px dashed var(--line); border-radius: 10px; padding: 20px; text-align: center; margin-bottom: 12px; }
+#drop.over { border-color: var(--go); }
+code { background: var(--page); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; overflow-wrap: anywhere; user-select: all; }
+ul, ol { margin: 0 0 12px; padding-left: 22px; }
+li { margin-bottom: 6px; }
+progress { width: 100%; height: 14px; accent-color: var(--go); }
+.bad { color: var(--bad); font-weight: 600; }
+pre { white-space: pre-wrap; font-size: .75rem; max-height: 300px; overflow: auto; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1>Wii Blocks installer</h1>
+<p class="soft">Version {{VERSION}}. This page makes the game's SD card files out of your own Minecraft 1.7.10. Everything happens on this computer: nothing is uploaded or installed.</p>
+
+<section id="pick">
+<h2>1. Give it your Minecraft folder</h2>
+<p>You need Minecraft Java Edition with version 1.7.10, started at least once so its sounds are there.</p>
+<div id="drop"><p>Drag your Minecraft folder here, or:</p>
+<button class="go" id="folder">Choose Minecraft folder</button>
+<input type="file" id="folder-input" webkitdirectory hidden></div>
+<p id="where"></p>
+<p><small>The browser may ask whether to "upload" the folder. That is only how browsers word it: the files stay on your computer.</small></p>
+<details><summary>I only have the 1.7.10.jar file</summary>
+<p>That works too, but the game will have no sound or music, because those are not in the jar.</p>
+<button id="jar">Choose 1.7.10.jar</button><input type="file" id="jar-input" accept=".jar,.zip" hidden></details>
+<p id="problem" class="bad" role="alert"></p>
+</section>
+
+<section id="work" hidden>
+<h2>2. Making the files</h2>
+<p id="doing" role="status"></p>
+<progress id="bar" max="1" value="0"></progress>
+<p><small>This takes a few minutes, mostly for the music. Keep this tab open.</small></p>
+</section>
+
+<section id="done" hidden>
+<h2>3. Put it on the SD card</h2>
+<p id="result"></p>
+<button class="go" id="save">Save wii-blocks-sd.zip</button>
+<ol>
+<li>Unzip it onto the SD card, so that <code>apps</code> and <code>wii-blocks</code> are at the top of the card, not inside another folder.</li>
+<li>Put the card in the Wii and start <b>Wii Blocks</b> from the Homebrew Channel.</li>
+</ol>
+<p><small>Updating? Unzip over the old files and let them be replaced. Your worlds are kept. The files made here contain Minecraft's art and sounds: keep them to yourself.</small></p>
+</section>
+
+<section>
+<details><summary>Licences</summary><pre>{{LICENSES}}</pre></details>
+</section>
+</main>
+
+<script id="assets-code">{{ASSETS_JS}}</script>
+<script id="worker-code" type="text/plain">
+/* Converts one sound at a time. */
+let made;
+onmessage = async ({ data }) => {
+	if (data.converter) { made = WebAssembly.instantiate(data.converter, { Math }); return; }
+	try {
+		const x = (await made).exports, [, channels, quality, rate, seconds] = data.how, file = new Uint8Array(data.file);
+		const at = x.begin(file.length);
+		new Uint8Array(x.memory.buffer).set(file, at);
+		const size = x.convert(at, file.length, channels, quality, rate, seconds);
+		if (!size) throw new Error('not a sound file');
+		const out = new Uint8Array(x.memory.buffer, x.convert_result(), size).slice();
+		postMessage({ out }, [out.buffer]);
+	} catch (e) { postMessage({ error: String(e) }); }
+};
+</script>
+<script>
+'use strict';
+const RECIPE = {{RECIPE}};
+const PACKED = { game: '{{GAME}}', meta: '{{META}}', converter: '{{CONVERTER}}', wii: '{{CONTROLS_WII}}', gc: '{{CONTROLS_GC}}' };
+const $ = id => document.getElementById(id);
+const unpack = name => inflate(Uint8Array.from(atob(PACKED[name]), c => c.charCodeAt(0)), 'deflate-raw');
+const bytes = async file => new Uint8Array(await file.arrayBuffer());
+
+/* Where Minecraft keeps its folder. */
+(() => {
+	const system = navigator.userAgent, where = $('where');
+	const [path, how] = /Windows/.test(system) ? ['%APPDATA%\\.minecraft', 'Copy this, paste it in the bar at the top of the window that opens, and press Enter:']
+		: /Mac/.test(system) ? ['~/Library/Application Support/minecraft', 'In the window that opens press Cmd+Shift+G and paste this:'] : ['~/.minecraft', 'It is a hidden folder in your home folder (Ctrl+H shows those):'];
+	const code = document.createElement('code');
+	code.textContent = path;
+	where.append(how + ' ', code);
+})();
+
+/*
+ * A player's files come either as a list with paths (the folder button) or as a tree to walk (a dropped folder). Both become look(path) => File or null, for paths from the
+ * folder that holds "assets", and jars(), every file that may be the 1.7.10 jar.
+ */
+const JARS = ['versions/1.7.10/1.7.10.jar', 'libraries/com/mojang/minecraft/1.7.10/minecraft-1.7.10-client.jar'];
+function fromList(list) {
+	const files = new Map();
+	for (const f of list) files.set(f.webkitRelativePath, f);
+	const index = [...files.keys()].find(p => /(^|\/)assets\/indexes\/1\.7\.10\.json$/.test(p));
+	const jar = [...files.keys()].find(p => JARS.some(j => p === j || p.endsWith('/' + j)));
+	const root = index && index.slice(0, index.length - 'assets/indexes/1.7.10.json'.length);
+	return { jar: jar ? files.get(jar) : null, look: index ? async p => files.get(root + p) || null : null };
+}
+async function fromTree(top) {
+	const get = (dir, path) => new Promise(done => dir.getFile(path, {}, entry => entry.file(done, () => done(null)), () => done(null)));
+	const folders = dir => new Promise(done => {
+		const reader = dir.createReader(), out = [];
+		const more = () => reader.readEntries(some => { if (!some.length) done(out); else { out.push(...some.filter(e => e.isDirectory)); more(); } }, () => done(out));
+		more();
+	});
+	/* the folder itself, or one up to three levels in: launchers keep theirs in different places */
+	let level = [top], jar = null, look = null;
+	for (let depth = 0; depth < 4 && level.length && !(jar && look); ++depth) {
+		const next = [];
+		for (const dir of level) {
+			for (const path of JARS) if (!jar) jar = await get(dir, path);
+			if (!look && await get(dir, 'assets/indexes/1.7.10.json')) look = p => get(dir, p);
+			if (depth < 3 && !/^(assets|libraries|versions|saves|resourcepacks|logs|mods|config|java|runtime)$/.test(dir.name)) next.push(...await folders(dir));
+		}
+		level = next.slice(0, 400);
+	}
+	return { jar, look };
+}
+
+let result = null, busy = false;
+function problem(text) { $('problem').textContent = text; }
+function doing(text, part) { $('doing').textContent = text; $('bar').value = part; }
+
+async function sounds(look, files) {
+	const objects = JSON.parse(await (await look('assets/indexes/1.7.10.json')).text()).objects, known = new Set(Object.values(objects).map(o => o.hash));
+	const url = URL.createObjectURL(new Blob([$('worker-code').textContent], { type: 'text/javascript' }));
+	const converter = await WebAssembly.compile(await unpack('converter')), jobs = RECIPE.sounds.slice();
+	const count = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
+	let missing = 0, total = 0, finished = 0;
+	const found = [];
+	for (const how of jobs) {
+		const file = known.has(how[0]) ? await look(`assets/objects/${how[0].slice(0, 2)}/${how[0]}`) : null;
+		if (file) { found.push({ how, file }); total += file.size; } else ++missing;
+	}
+	found.sort((a, b) => b.file.size - a.file.size); /* the long songs first, so that no worker ends up alone with one */
+	const one = async () => {
+		const worker = new Worker(url);
+		worker.postMessage({ converter });
+		try {
+			while (found.length) {
+				const { how, file } = found.shift(), data = await file.arrayBuffer();
+				const answer = await new Promise((done, fail) => {
+					worker.onmessage = e => done(e.data);
+					worker.onerror = e => fail(new Error(e.message || 'the sound converter stopped'));
+					worker.postMessage({ how, file: data }, [data]);
+				});
+				if (answer.out) for (const place of how[5]) files.push(['wii-blocks/' + place, answer.out]); else ++missing;
+				finished += file.size;
+				doing('Converting sounds and music…', 0.1 + 0.88 * finished / total);
+			}
+		} finally { worker.terminate(); }
+	};
+	await Promise.all(Array.from({ length: count }, one));
+	URL.revokeObjectURL(url);
+	return missing;
+}
+
+async function make({ jar, look }) {
+	if (!jar) return problem('Minecraft 1.7.10 is not in there. Start version 1.7.10 once in the Minecraft launcher, then choose the folder again.');
+	problem('');
+	busy = true;
+	$('done').hidden = true;
+	$('work').hidden = false;
+	try {
+		doing('Reading Minecraft 1.7.10…', 0);
+		let zip;
+		try { zip = openZip(await bytes(jar)); } catch (e) { throw new Error('That file is not a Minecraft jar.'); }
+		if (!zip.has('assets/minecraft/textures/blocks/double_plant_sunflower_front.png') || zip.has('assets/minecraft/textures/blocks/slime.png')) throw new Error('That is not the 1.7.10 jar. The game needs exactly version 1.7.10.');
+		const shop = new Workshop(zip, RECIPE, { menu_controls_wii: await unpack('wii'), menu_controls_gc: await unpack('gc') });
+		const files = [['apps/wii-blocks/boot.dol', await unpack('game')], ['apps/wii-blocks/meta.xml', await unpack('meta')]];
+		for (const [i, name] of RECIPE.sheets.entries()) {
+			doing('Making textures…', 0.1 * i / RECIPE.sheets.length);
+			await new Promise(done => setTimeout(done)); /* lets the page draw */
+			files.push([`wii-blocks/textures/${name}.tpl`, await shop.sheet(name)]);
+		}
+		const missing = look ? await sounds(look, files) : -1;
+		doing('Packing…', 1);
+		await new Promise(done => setTimeout(done, 50));
+		files.sort((a, b) => a[0] < b[0] ? -1 : 1);
+		result = new Blob(makeZip(files), { type: 'application/zip' });
+		$('result').textContent = `Ready: ${Math.round(result.size / 1e6)} MB. ` + (missing < 0 ? 'Without sound, because Minecraft\'s sounds were not found. Start 1.7.10 once and choose the whole folder to get them.'
+			: missing ? `${missing} sounds were missing and will be silent. Starting 1.7.10 once in the launcher downloads them.` : 'Textures, sounds and music are all in.');
+		$('done').hidden = false;
+		$('done').scrollIntoView({ behavior: 'smooth' });
+	} catch (e) {
+		console.error(e);
+		problem(e.message);
+	}
+	$('work').hidden = true;
+	busy = false;
+}
+
+$('folder').onclick = () => $('folder-input').click();
+$('jar').onclick = () => $('jar-input').click();
+$('folder-input').onchange = e => { if (!busy && e.target.files.length) make(fromList(e.target.files)); };
+$('jar-input').onchange = e => { if (!busy && e.target.files.length) make({ jar: e.target.files[0], look: null }); };
+$('save').onclick = () => {
+	const link = document.createElement('a');
+	link.href = URL.createObjectURL(result);
+	link.download = 'wii-blocks-sd.zip';
+	link.click();
+	setTimeout(() => URL.revokeObjectURL(link.href), 600000);
+};
+document.ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); };
+document.ondragleave = () => $('drop').classList.remove('over');
+document.ondrop = async e => {
+	e.preventDefault();
+	$('drop').classList.remove('over');
+	const item = e.dataTransfer.items[0], entry = item && item.webkitGetAsEntry && item.webkitGetAsEntry(), file = item && item.getAsFile();
+	if (busy || !entry) return;
+	problem('');
+	if (entry.isDirectory) { $('problem').textContent = 'Looking for Minecraft 1.7.10…'; make(await fromTree(entry)); } else make({ jar: file, look: null });
+};
+if (typeof DecompressionStream === 'undefined' || typeof WebAssembly === 'undefined') problem('This browser is too old. Use a current Firefox, Chrome, Edge or Safari.');
+</script>
+</body>
+</html>

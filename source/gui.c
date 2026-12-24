@@ -1314,8 +1314,6 @@ static void draw_hud_item(int item, f32 x, f32 y)
 	else draw_hud_block(item, x, y);
 }
 
-/* Legacy UI sheet size and panel layout, in GUI units. Sprite texels are given where the sprites are drawn. */
-
 /* Solid rectangle in the font sheet's white pixel (the '|' glyph's column), tinted by color. */
 static void gui_fill(f32 x, f32 y, f32 w, f32 h, GXColor color)
 {

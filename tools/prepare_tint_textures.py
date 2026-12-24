@@ -71,7 +71,7 @@ def main():
 	water = load_image(texture_dir, "water_still.png")
 	if water.width != TILE_SIZE or water.height % TILE_SIZE:
 		raise ValueError(f"water_still.png must be {TILE_SIZE} wide with whole frames, got {water.size}")
-	grayscale(water).save(output_dir / "water_strip.png")
+	water.save(output_dir / "water_strip.png")
 
 	lava = load_image(texture_dir, "lava_still.png")
 	if lava.height % lava.width:

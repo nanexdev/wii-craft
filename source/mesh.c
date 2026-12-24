@@ -594,7 +594,80 @@ static void plane_box(ModelBox *box, int x0, int y0, int z0, int x1, int y1, int
 	box->rot = (u8)rot;
 }
 
-/* RenderBlocks.renderBlockPane: glass panes and iron bars are planes through the middle of the block, with a strip two pixels wide of the edge art along the top and bottom of each arm and at a loose end. */
+/*
+ * RenderBlocks.renderBlockStainedGlassPane, which draws every pane made of glass, clear ones too (BlockPane.getRenderType: 41 for glass, 18 for iron bars): a shell two
+ * pixels thick. The glass picture runs with x or z on both sides and is never mirrored, the edge art is on top and bottom also between panes that stand on each other, and
+ * nothing is shaded by its side. Held against the jar quad by quad: tools/truth/Pane.java.
+ */
+typedef struct {
+	u8 face, edge; /* the face number, and whether it shows the edge art */
+	u8 lo[3], hi[3]; /* its corners, in sixteenths */
+	u8 along_z; /* the picture's u runs with z, else with x */
+	u8 back; /* u runs backwards */
+	u8 squeezed; /* the top of an east arm without a west one: the jar shows rows 9 to 0 of the edge art on it */
+} PaneQuad;
+#define PANE_QUADS_MAX 22
+
+static void pane_quad(PaneQuad *out, int face, int edge, int x0, int y0, int z0, int x1, int y1, int z1, int along_z, int back)
+{
+	*out = (PaneQuad){ (u8)face, (u8)edge, { (u8)x0, (u8)y0, (u8)z0 }, { (u8)x1, (u8)y1, (u8)z1 }, (u8)along_z, (u8)back, 0 };
+}
+
+/* links: west 1, east 2, north 4, south 8. covered: 1 with an opaque block on top, 2 with one below, whose side is never seen. */
+static int pane_quads(unsigned links, unsigned covered, PaneQuad *out)
+{
+	const int alone = !(links & 15u);
+	const int w = alone || (links & 1u), e = alone || (links & 2u), north = alone || (links & 4u), south = alone || (links & 8u);
+	const int x0 = w ? 0 : 7, x1 = e ? 16 : 9, z0 = north ? 0 : 7, z1 = south ? 16 : 9;
+	int n = 0, end;
+	/* the long sides, open where an arm leaves them. Without an arm on it, the side of the post closes the end of the one across. */
+	if (!north) pane_quad(&out[n++], 3, 0, x0, 0, 7, x1, 16, 7, 0, 0);
+	else {
+		if (w) pane_quad(&out[n++], 3, 0, 0, 0, 7, 7, 16, 7, 0, 0);
+		if (e) pane_quad(&out[n++], 3, 0, 9, 0, 7, 16, 16, 7, 0, 0);
+	}
+	if (!south) pane_quad(&out[n++], 2, 0, x0, 0, 9, x1, 16, 9, 0, 0);
+	else {
+		if (w) pane_quad(&out[n++], 2, 0, 0, 0, 9, 7, 16, 9, 0, 0);
+		if (e) pane_quad(&out[n++], 2, 0, 9, 0, 9, 16, 16, 9, 0, 0);
+	}
+	if (!w) pane_quad(&out[n++], 4, 0, 7, 0, z0, 7, 16, z1, 1, 0);
+	else {
+		if (north) pane_quad(&out[n++], 4, 0, 7, 0, 0, 7, 16, 7, 1, 0);
+		if (south) pane_quad(&out[n++], 4, 0, 7, 0, 9, 7, 16, 16, 1, 0);
+	}
+	if (!e) pane_quad(&out[n++], 5, 0, 9, 0, z0, 9, 16, z1, 1, !north && !south);
+	else {
+		if (north) pane_quad(&out[n++], 5, 0, 9, 0, 0, 9, 16, 7, 1, 0);
+		if (south) pane_quad(&out[n++], 5, 0, 9, 0, 9, 9, 16, 16, 1, 0);
+	}
+	if (alone) {
+		pane_quad(&out[n++], 4, 0, 0, 0, 7, 0, 16, 9, 1, 0);
+		pane_quad(&out[n++], 5, 0, 16, 0, 7, 16, 16, 9, 1, 1);
+		pane_quad(&out[n++], 3, 0, 7, 0, 0, 9, 16, 0, 0, 0);
+		pane_quad(&out[n++], 2, 0, 7, 0, 16, 9, 16, 16, 0, 0);
+	}
+	for (end = 0; end < 2; ++end) {
+		const int at = end ? 0 : 16;
+		if (covered >> end & 1u) continue;
+		if (w) pane_quad(&out[n++], end, 1, 0, at, 7, 7, at, 9, 1, end);
+		if (e) {
+			pane_quad(&out[n], end, 1, 9, at, 7, 16, at, 9, 1, end);
+			out[n++].squeezed = !end && (alone || !w);
+		}
+		pane_quad(&out[n++], end, 1, 7, at, z0, 9, at, z1, 0, 0);
+	}
+	return n;
+}
+
+static int glass_pane_quads(int block, int x, int y, int z, PaneQuad *out)
+{
+	return pane_quads(model_links(block, x, y, z), (is_opaque(block_at(x, y + 1, z)) ? 1u : 0u) | (is_opaque(block_at(x, y - 1, z)) ? 2u : 0u), out);
+}
+
+static int is_glass_pane(const BlockDef *def) { return (def->flags & BF_PANE) && (def->layer == LAYER_BLEND || def->layer == LAYER_PANE); }
+
+/* RenderBlocks.renderBlockPane: iron bars are planes through the middle of the block, with a strip two pixels wide of the edge art along the top and bottom of each arm and at a loose end. */
 static int pane_planes(int block, unsigned links, int x, int y, int z, ModelBox *out)
 {
 	const ModelBox *def = block_def(block)->model;
@@ -635,7 +708,7 @@ static int render_boxes(int block, int x, int y, int z, ModelBox *out, u8 *faces
 	unsigned links = model_links(block, x, y, z);
 	int count, box, axis, side;
 	*rise = rail_rise(block, links);
-	if ((def->flags & BF_PANE) && def->layer != LAYER_BLEND) {
+	if ((def->flags & BF_PANE) && !is_glass_pane(def)) {
 		count = pane_planes(block, links, x, y, z, out);
 	} else if (*rise) {
 		model_boxes(block, links, out);
@@ -661,7 +734,7 @@ static int render_boxes(int block, int x, int y, int z, ModelBox *out, u8 *faces
 		else if (b->min[2] == b->max[2]) faces_of[box] = 1u << 2;
 	}
 	/* a thick pane: no faces inside the joint of post and arms */
-	if ((def->flags & BF_PANE) && def->layer == LAYER_BLEND) {
+	if (is_glass_pane(def)) {
 		box = 1;
 		for (side = 0; side < 4; ++side)
 			if (!(links & 15u) || ((links >> side) & 1u)) {
@@ -703,8 +776,13 @@ static u32 model_quads(int block, int x, int y, int z)
 {
 	ModelBox boxes[FENCE_MAX_BOXES];
 	u8 faces_of[FENCE_MAX_BOXES];
-	int box, rise, count = render_boxes(block, x, y, z, boxes, faces_of, &rise);
+	int box, rise, count;
 	u32 quads = 0;
+	if (is_glass_pane(block_def(block))) {
+		PaneQuad pane[PANE_QUADS_MAX];
+		return (u32)glass_pane_quads(block, x, y, z, pane);
+	}
+	count = render_boxes(block, x, y, z, boxes, faces_of, &rise);
 	for (box = 0; box < count; ++box) quads += (u32)__builtin_popcount(faces_of[box]);
 	return quads;
 }
@@ -1011,7 +1089,7 @@ static void build_slice_masks(const WorldChunk *chunk, int local_x, u32 quads[ME
 			if (def->model_count) {
 				/* model boxes, all in the wall layer. What is drawn depends on neighbours, so count it as the emitter will. */
 				int world_x = chunk->chunk_x * CHUNK_SIZE + local_x, world_z = chunk->chunk_z * CHUNK_SIZE + local_z;
-				int model_layer = def->layer == LAYER_BLEND ? LAYER_BLEND : LAYER_WALL;
+				int model_layer = def->layer == LAYER_BLEND || def->layer == LAYER_PANE ? def->layer : LAYER_WALL;
 				quads[mesh_pass(model_layer, 0, band)] += (def->flags & BF_TORCH) || block == BLOCK_REDSTONE_TORCH_ON || block == BLOCK_REDSTONE_TORCH_OFF ? TORCH_QUADS
 					: (def->flags & BF_CROP) ? CROP_QUADS : model_quads(block, world_x, y, world_z) + (block == BLOCK_LEVER ? LEVER_STICK_QUADS : block == BLOCK_BREWING_STAND ? STAND_ARM_QUADS : 0u);
 				if (block == BLOCK_ENCHANTING_TABLE) enchant_table_register(world_x, y, world_z); /* its book is drawn each frame */
@@ -1520,6 +1598,24 @@ static GXColor smooth_face_light(int y, int local_z, int face, int corner)
 	return light;
 }
 
+static void emit_glass_pane(int block, int wx, int wy, int wz, f32 x, f32 y, f32 z)
+{
+	const BlockDef *def = block_def(block);
+	const GXColor light = light_color_at(wx, wy, wz);
+	PaneQuad quads[PANE_QUADS_MAX];
+	int n, i, count = glass_pane_quads(block, wx, wy, wz, quads);
+	for (n = 0; n < count; ++n) {
+		const PaneQuad *q = &quads[n];
+		const int tile = q->edge ? def->model->tile[0] : def->model->tile[1];
+		for (i = 0; i < 4; ++i) {
+			const u8 *corner = box_face_corners[q->face][i];
+			const int px = corner[0] ? q->hi[0] : q->lo[0], py = corner[1] ? q->hi[1] : q->lo[1], pz = corner[2] ? q->hi[2] : q->lo[2];
+			const int u = q->along_z ? pz : px, v = !q->edge ? 16 - py : q->squeezed ? (px == 9 ? 9 : 0) : q->along_z ? px : pz;
+			water_vertex(x + px / 16.0f, y + py / 16.0f, z + pz / 16.0f, light, atlas_u(tile, (q->back ? 16 - u : u) / 16.0f, &block_grid), atlas_v(tile, v / 16.0f, &block_grid));
+		}
+	}
+}
+
 /* Vanilla torch, renderTorchAtAngle: four planes through the stick (only the two centre texel columns hold colour), a 2x2 texel cap at 10/16 and a foot quad. Every quad goes out in both windings, for passes that cull. */
 static void crop_quad(const f32 p[4][3], const f32 uv[4][2], int tile, GXColor light)
 {
@@ -1921,10 +2017,14 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 				emit_torch(side_of[bdata_get(base_x + local_x, y, base_z + local_z) & 7], sprite_tile(block), (f32)local_x, (f32)y, (f32)local_z, light_color_at(base_x + local_x, y, base_z + local_z));
 			} else if (layer == LAYER_WALL && (block_def(block)->flags & BF_CROP)) {
 				emit_crop(block, base_x + local_x, y, base_z + local_z, (f32)local_x, (f32)y, (f32)local_z, light_color_at(base_x + local_x, y, base_z + local_z));
+			} else if (is_glass_pane(block_def(block))) {
+				emit_glass_pane(block, base_x + local_x, y, base_z + local_z, (f32)local_x, (f32)y, (f32)local_z);
 			} else if (layer == LAYER_WALL || layer == LAYER_BLEND) {
 				ModelBox boxes[FENCE_MAX_BOXES];
 				u8 faces_of[FENCE_MAX_BOXES];
 				int rise, box, count = render_boxes(block, base_x + local_x, y, base_z + local_z, boxes, faces_of, &rise);
+				const int bars = (block_def(block)->flags & BF_PANE) != 0; /* renderBlockPane shades no side */
+				const GXColor own = bars ? light_color_at(base_x + local_x, y, base_z + local_z) : (GXColor){ 0, 0, 0, 0 };
 				if (block == BLOCK_LEVER) emit_lever_stick(bdata_get(base_x + local_x, y, base_z + local_z), (f32)local_x, (f32)y, (f32)local_z, light_color_at(base_x + local_x, y, base_z + local_z));
 				if (block == BLOCK_BREWING_STAND) emit_stand_arms(bdata_get(base_x + local_x, y, base_z + local_z), (f32)local_x, (f32)y, (f32)local_z, light_color_at(base_x + local_x, y, base_z + local_z));
 				for (box = 0; box < count; ++box) {
@@ -1968,7 +2068,7 @@ static void emit_slice_faces(const WorldChunk *chunk, int local_x, int layer, in
 							/* a climbing rail is one quad, a block higher at its far end */
 							if (rise && (rise <= 3 ? faces[face][i][0] == (rise == 2) : faces[face][i][2] == (rise == 5))) py += 1.0f;
 							f32 pz = (f32)local_z + (faces[face][i][2] ? hi[2] : lo[2]);
-							water_vertex(px, py, pz, smooth_face_light(y, local_z, face, i), atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
+							water_vertex(px, py, pz, bars ? own : smooth_face_light(y, local_z, face, i), atlas_u(tile, s, &block_grid), atlas_v(tile, t, &block_grid));
 						}
 					}
 				}
@@ -2652,7 +2752,7 @@ static const char *mesh_step_name(void)
 {
 	static const char *const names[LAYER_COUNT] = {
 		"MESH OPAQUE", "MESH TINT", "MESH TINT OPAQUE", "MESH CUTOUT", "MESH LAVA",
-		"MESH LAVA FLOW", "MESH WATER", "MESH WALL", "MESH VINE", "MESH BLEND"
+		"MESH LAVA FLOW", "MESH WATER", "MESH WALL", "MESH VINE", "MESH BLEND", "MESH PANE"
 	};
 	int pass = mesh_step;
 	if (pass == -3) return "MESH MASKS";

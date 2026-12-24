@@ -191,9 +191,17 @@ def build_jobs(assets, objects, mobs_only=False):
 		jobs.append(("minecraft/sounds/music/game/nether/%s.ogg" % track, "music/nether/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
 	for track in END_TRACKS:
 		jobs.append(("minecraft/sounds/music/game/end/%s.ogg" % track, "music/end/%s.ogg" % track, 2, MUSIC_QUALITY, MUSIC_RATE))
+	for n in range(1, 5):
+		jobs.append(("minecraft/sounds/music/menu/menu%d.ogg" % n, "music/menu%d.ogg" % n, 2, MUSIC_QUALITY, MUSIC_RATE))
+	jobs.append(("minecraft/sounds/random/click.ogg", "sounds/click.ogg", 1, SFX_QUALITY, SFX_RATE))
 	for record in RECORDS:
 		jobs.append(("minecraft/sounds/records/%s.ogg" % record, "music/records/%s.ogg" % record, 2, MUSIC_QUALITY, MUSIC_RATE))
 	return jobs + build_mob_sound_jobs(assets, objects) + build_random_sound_jobs(objects)
+
+
+def longest(rel):
+	"""Seconds kept of a clip, None for all of it: only the longest of the mobs, such as the dragon's death, are cut."""
+	return 4 if rel.startswith("sounds/mob/") and not rel.startswith("sounds/mob/firework/") else None
 
 
 def transcode(src, dst, channels, quality, rate, limit=None):
@@ -237,7 +245,7 @@ def main():
 		src = os.path.join(assets, "objects", digest[:2], digest)
 		dst = os.path.join(out, rel)
 		os.makedirs(os.path.dirname(dst), exist_ok=True)
-		work.append((src, dst, channels, quality, rate, None if rel.startswith("sounds/mob/firework/") else 4 if rel.startswith("sounds/mob/") else None)) # only the longest, such as the dragon's death, are cut
+		work.append((src, dst, channels, quality, rate, longest(rel)))
 
 	with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
 		done = len(list(pool.map(lambda job: transcode(*job), work)))
